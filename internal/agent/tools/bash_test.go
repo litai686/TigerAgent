@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"charm.land/fantasy"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"

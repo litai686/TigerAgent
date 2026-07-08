@@ -5,7 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 
-	"charm.land/fantasy"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 	"github.com/charmbracelet/crush/internal/session"
 )
 

@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"io"
 
-	"charm.land/fantasy"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 )
 
 const (

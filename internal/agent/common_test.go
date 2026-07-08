@@ -8,8 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/openaicompat"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 	"charm.land/x/vcr"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
@@ -39,7 +38,7 @@ type fakeEnv struct {
 	lspClients  *csync.Map[string, *lsp.Client]
 }
 
-type builderFunc func(t *testing.T, r *vcr.Recorder) (fantasy.LanguageModel, error)
+type builderFunc func(t *testing.T, r *vcr.Recorder) (llm.ModelRunner, error)
 
 type modelPair struct {
 	name       string
@@ -48,16 +47,9 @@ type modelPair struct {
 }
 
 func hyperBuilder(model string) builderFunc {
-	return func(t *testing.T, r *vcr.Recorder) (fantasy.LanguageModel, error) {
-		provider, err := openaicompat.New(
-			openaicompat.WithBaseURL("https://hyper.charm.land/v1"),
-			openaicompat.WithAPIKey(os.Getenv("CRUSH_HYPER_API_KEY")),
-			openaicompat.WithHTTPClient(&http.Client{Transport: r}),
-		)
-		if err != nil {
-			return nil, err
-		}
-		return provider.LanguageModel(t.Context(), model)
+	return func(t *testing.T, r *vcr.Recorder) (llm.ModelRunner, error) {
+		apiKey := os.Getenv("CRUSH_HYPER_API_KEY")
+		return llm.New("https://hyper.charm.land/v1", apiKey, llm.WithHTTPClient(&http.Client{Transport: r})), nil
 	}
 }
 
@@ -96,79 +88,24 @@ func testEnv(t *testing.T) fakeEnv {
 	}
 }
 
-// fantasyRunner adapts a fantasy.LanguageModel into an llm.ModelRunner so the
-// config-driven native agent loop (runMainLoopWithLLM) can drive scripted test
-// models without a live HTTP transport. It forwards streamed text/reasoning/
-// finish parts to the llm.Handlers contract the loop expects. The underlying
-// model is scripted for unit tests, so the request payload is ignored; the
-// loop still receives a complete AgentResult ending in a stop/finish.
-type fantasyRunner struct {
-	model fantasy.LanguageModel
-}
+// testSessionAgent wires a scripted model (an llm.ModelRunner fake or a real
+// *llm.Client) directly as Model.Client, so the same native agent loop used in
+// production is exercised in tests without a fantasy.LanguageModel adapter.
 
-func (r *fantasyRunner) Stream(ctx context.Context, req *llm.Request, h llm.Handlers) error {
-	sr, err := r.model.Stream(ctx, fantasy.Call{})
-	if err != nil {
-		return err
-	}
-	for part := range sr {
-		switch part.Type {
-		case fantasy.StreamPartTypeTextDelta:
-			if h.TextDelta != nil {
-				if e := h.TextDelta("", part.Delta); e != nil {
-					return e
-				}
-			}
-		case fantasy.StreamPartTypeReasoningDelta:
-			if h.ReasoningDelta != nil {
-				if e := h.ReasoningDelta("", part.Delta); e != nil {
-					return e
-				}
-			}
-		case fantasy.StreamPartTypeFinish:
-			fr := llm.FinishReasonStop
-			if part.FinishReason == fantasy.FinishReasonToolCalls {
-				fr = llm.FinishReasonToolCalls
-			}
-			if h.StepFinish != nil {
-				usage := llm.Usage{}
-				if part.Usage.InputTokens > 0 || part.Usage.OutputTokens > 0 {
-					usage = llm.Usage{
-						PromptTokens:     int(part.Usage.InputTokens),
-						CompletionTokens: int(part.Usage.OutputTokens),
-					}
-				}
-				if e := h.StepFinish(llm.StepResult{FinishReason: fr, Usage: usage}); e != nil {
-					return e
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func testSessionAgent(env fakeEnv, large, small fantasy.LanguageModel, systemPrompt string, tools ...fantasy.AgentTool) SessionAgent {
+func testSessionAgent(env fakeEnv, large, small llm.ModelRunner, systemPrompt string, tools ...fantasy.AgentTool) SessionAgent {
 	largeModel := Model{
-		Model: large,
+		Client: large,
 		ModelInfo: config.ModelInfo{
 			ContextWindow:    200000,
 			DefaultMaxTokens: 10000,
 		},
 	}
 	smallModel := Model{
-		Model: small,
+		Client: small,
 		ModelInfo: config.ModelInfo{
 			ContextWindow:    200000,
 			DefaultMaxTokens: 10000,
 		},
-	}
-	// Drive the native agent loop through the fantasy model via the adapter so
-	// the same Run path is exercised in tests as in production.
-	if large != nil {
-		largeModel.Client = &fantasyRunner{model: large}
-	}
-	if small != nil {
-		smallModel.Client = &fantasyRunner{model: small}
 	}
 	agent := NewSessionAgent(SessionAgentOptions{
 		LargeModel:   largeModel,
@@ -182,7 +119,7 @@ func testSessionAgent(env fakeEnv, large, small fantasy.LanguageModel, systemPro
 	return agent
 }
 
-func coderAgent(r *vcr.Recorder, env fakeEnv, large, small fantasy.LanguageModel) (SessionAgent, error) {
+func coderAgent(r *vcr.Recorder, env fakeEnv, large, small llm.ModelRunner) (SessionAgent, error) {
 	fixedTime := func() time.Time {
 		t, _ := time.Parse("1/2/2006", "1/1/2025")
 		return t
@@ -214,14 +151,19 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small fantasy.LanguageModel
 	cfg.Config().Options.GlobalContextPaths = nil
 	cfg.Config().LSP = nil
 
-	systemPrompt, err := prompt.Build(context.TODO(), large.Provider(), large.Model(), cfg)
+	// large/small are now llm.ModelRunner fakes or a real *llm.Client; they do
+	// not expose provider/model metadata, so supply placeholders for the
+	// system-prompt build. (This path is an integration test skipped on Windows.)
+	const provider = "openai"
+	const modelID = "test-model"
+	systemPrompt, err := prompt.Build(context.TODO(), provider, modelID, cfg)
 	if err != nil {
 		return nil, err
 	}
 
 	// Get the model name for the bash tool
-	modelName := large.Model() // fallback to ID if Name not available
-	if model := cfg.Config().GetModel(large.Provider(), large.Model()); model != nil {
+	modelName := modelID
+	if model := cfg.Config().GetModel(provider, modelID); model != nil {
 		modelName = model.Name
 	}
 

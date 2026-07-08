@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"charm.land/fantasy"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -172,12 +172,21 @@ func createFileTree(sortedPaths []string, rootPath string) []*TreeNode {
 	root := []*TreeNode{}
 	pathMap := make(map[string]*TreeNode)
 
-	for _, path := range sortedPaths {
-		relativePath := strings.TrimPrefix(path, rootPath)
-		parts := strings.Split(relativePath, string(filepath.Separator))
-		currentPath := ""
-		var parentPath string
+	// fastwalk yields slash-form paths even on Windows, while the supplied
+	// rootPath may use the OS-native separator. Normalize both so the prefix
+	// trim and the path split behave identically across platforms; otherwise
+	// the tree collapses into a single flat node on Windows.
+	rootPath = filepath.ToSlash(rootPath)
+	if rootPath != "" && !strings.HasSuffix(rootPath, "/") {
+		rootPath += "/"
+	}
 
+	for _, p := range sortedPaths {
+		path := filepath.ToSlash(p)
+		relativePath := strings.TrimPrefix(path, rootPath)
+		relativePath = strings.TrimPrefix(relativePath, "/")
+
+		parts := strings.Split(relativePath, "/")
 		var cleanParts []string
 		for _, part := range parts {
 			if part != "" {
@@ -190,6 +199,8 @@ func createFileTree(sortedPaths []string, rootPath string) []*TreeNode {
 			continue
 		}
 
+		currentPath := ""
+		var parentPath string
 		for i, part := range parts {
 			if currentPath == "" {
 				currentPath = part
@@ -203,7 +214,7 @@ func createFileTree(sortedPaths []string, rootPath string) []*TreeNode {
 			}
 
 			isLastPart := i == len(parts)-1
-			isDir := !isLastPart || strings.HasSuffix(relativePath, string(filepath.Separator))
+			isDir := !isLastPart || strings.HasSuffix(relativePath, "/")
 			nodeType := NodeTypeFile
 			if isDir {
 				nodeType = NodeTypeDirectory

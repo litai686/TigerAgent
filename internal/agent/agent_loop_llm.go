@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"charm.land/fantasy"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/llm"
 	"github.com/charmbracelet/crush/internal/message"

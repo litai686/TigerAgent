@@ -2,14 +2,13 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/llm"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
@@ -28,17 +27,7 @@ type gatedStreamModel struct {
 	calls   atomic.Int64
 }
 
-func (m *gatedStreamModel) Provider() string { return "fake" }
-func (m *gatedStreamModel) Model() string    { return "fake-model" }
-
-func (m *gatedStreamModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
-	return &fantasy.Response{
-		Content:      fantasy.ResponseContent{fantasy.TextContent{Text: m.text}},
-		FinishReason: fantasy.FinishReasonStop,
-	}, nil
-}
-
-func (m *gatedStreamModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+func (m *gatedStreamModel) Stream(ctx context.Context, req *llm.Request, h llm.Handlers) error {
 	if m.calls.Add(1) == 1 {
 		close(m.entered)
 		select {
@@ -46,27 +35,17 @@ func (m *gatedStreamModel) Stream(ctx context.Context, call fantasy.Call) (fanta
 		case <-ctx.Done():
 		}
 	}
-	text := m.text
-	return func(yield func(fantasy.StreamPart) bool) {
-		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "1"}) {
-			return
+	if h.TextDelta != nil {
+		if e := h.TextDelta("", m.text); e != nil {
+			return e
 		}
-		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "1", Delta: text}) {
-			return
+	}
+	if h.StepFinish != nil {
+		if e := h.StepFinish(llm.StepResult{FinishReason: llm.FinishReasonStop}); e != nil {
+			return e
 		}
-		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "1"}) {
-			return
-		}
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop})
-	}, nil
-}
-
-func (m *gatedStreamModel) GenerateObject(ctx context.Context, call fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (m *gatedStreamModel) StreamObject(ctx context.Context, call fantasy.ObjectCall) (fantasy.ObjectStreamResponse, error) {
-	return nil, errors.New("not implemented")
+	}
+	return nil
 }
 
 // TestRun_QueuedRunIDPromptRunsRecursivelyAndPublishesRunComplete is the
@@ -90,8 +69,8 @@ func TestRun_QueuedRunIDPromptRunsRecursivelyAndPublishesRunComplete(t *testing.
 	small := &finishStreamModel{text: "title"}
 
 	sa := NewSessionAgent(SessionAgentOptions{
-		LargeModel:  Model{Model: large, Client: &fantasyRunner{model: large}, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
-		SmallModel:  Model{Model: small, Client: &fantasyRunner{model: small}, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		LargeModel:  Model{Client: large, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		SmallModel:  Model{Client: small, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
 		IsYolo:      true,
 		Sessions:    env.sessions,
 		Messages:    env.messages,

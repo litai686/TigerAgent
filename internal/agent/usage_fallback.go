@@ -3,7 +3,7 @@ package agent
 import (
 	"fmt"
 
-	"charm.land/fantasy"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 )
 
 func usageIsZero(usage fantasy.Usage) bool {

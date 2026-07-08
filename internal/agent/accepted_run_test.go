@@ -19,8 +19,8 @@ func newCancelTestAgent(t *testing.T) (*sessionAgent, fakeEnv) {
 	env := testEnv(t)
 	model := &finishStreamModel{text: "done"}
 	sa := NewSessionAgent(SessionAgentOptions{
-		LargeModel:  Model{Model: model, Client: &fantasyRunner{model: model}, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
-		SmallModel:  Model{Model: model, Client: &fantasyRunner{model: model}, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		LargeModel:  Model{Client: model, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		SmallModel:  Model{Client: model, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
 		Sessions:    env.sessions,
 		Messages:    env.messages,
 	}).(*sessionAgent)

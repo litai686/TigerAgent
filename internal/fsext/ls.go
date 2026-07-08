@@ -269,6 +269,12 @@ func (dl *directoryLister) shouldIgnore(path string, ignorePatterns []string, is
 
 // ListDirectory lists files and directories in the specified path.
 func ListDirectory(initialPath string, ignorePatterns []string, depth, limit int) ([]string, bool, error) {
+	// fastwalk is configured with DefaultToSlash, so walked paths arrive in
+	// forward-slash form even on Windows. Normalize the root once so the
+	// path != initialPath guard (which skips the root itself) compares
+	// against the same representation; otherwise the root directory would be
+	// listed as an extra entry on Windows.
+	initialPath = filepath.ToSlash(initialPath)
 	found := csync.NewSlice[string]()
 	dl := NewDirectoryLister(initialPath)
 

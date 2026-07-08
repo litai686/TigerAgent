@@ -3,7 +3,7 @@ package agent
 import (
 	"time"
 
-	"charm.land/fantasy"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 	"github.com/charmbracelet/crush/internal/event"
 )
 

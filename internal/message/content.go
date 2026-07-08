@@ -8,10 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/google"
-	"charm.land/fantasy/providers/openai"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -51,7 +48,7 @@ type ReasoningContent struct {
 	Signature        string                             `json:"signature"`
 	ThoughtSignature string                             `json:"thought_signature"` // Used for google
 	ToolID           string                             `json:"tool_id"`           // Used for openrouter google models
-	ResponsesData    *openai.ResponsesReasoningMetadata `json:"responses_data"`
+	ResponsesData    *ResponsesReasoningMetadata `json:"responses_data"`
 	StartedAt        int64                              `json:"started_at,omitempty"`
 	FinishedAt       int64                              `json:"finished_at,omitempty"`
 }
@@ -60,6 +57,18 @@ func (tc ReasoningContent) String() string {
 	return tc.Thinking
 }
 func (ReasoningContent) isPart() {}
+
+// ResponsesReasoningMetadata mirrors the OpenAI Responses API reasoning
+// metadata that was previously supplied by fantasy's openai provider. It is
+// kept as a plain struct with the same JSON shape so persisted session data
+// remains readable after the external fantasy module was removed. Crush now
+// talks to its own OpenAI-compatible transport, which does not consume this
+// provider-specific metadata.
+type ResponsesReasoningMetadata struct {
+	ItemID           string   `json:"item_id"`
+	EncryptedContent *string  `json:"encrypted_content"`
+	Summary          []string `json:"summary"`
+}
 
 type TextContent struct {
 	Text string `json:"text"`
@@ -330,7 +339,7 @@ func (m *Message) AppendReasoningSignature(signature string) {
 	m.Parts = append(m.Parts, ReasoningContent{Signature: signature})
 }
 
-func (m *Message) SetReasoningResponsesData(data *openai.ResponsesReasoningMetadata) {
+func (m *Message) SetReasoningResponsesData(data *ResponsesReasoningMetadata) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
 			m.Parts[i] = ReasoningContent{
@@ -548,22 +557,11 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 		}
 		reasoning := m.ReasoningContent()
 		if reasoning.Thinking != "" {
-			reasoningPart := fantasy.ReasoningPart{Text: reasoning.Thinking, ProviderOptions: fantasy.ProviderOptions{}}
-			if reasoning.Signature != "" {
-				reasoningPart.ProviderOptions[anthropic.Name] = &anthropic.ReasoningOptionMetadata{
-					Signature: reasoning.Signature,
-				}
-			}
-			if reasoning.ResponsesData != nil {
-				reasoningPart.ProviderOptions[openai.Name] = reasoning.ResponsesData
-			}
-			if reasoning.ThoughtSignature != "" {
-				reasoningPart.ProviderOptions[google.Name] = &google.ReasoningMetadata{
-					Signature: reasoning.ThoughtSignature,
-					ToolID:    reasoning.ToolID,
-				}
-			}
-			parts = append(parts, reasoningPart)
+			// OpenAI-only transport: reasoning is preserved as plain text. The
+			// previous provider-specific metadata (anthropic signature, OpenAI
+			// responses data, Google thought signature) is not consumable by
+			// the chat/completions protocol and is dropped here.
+			parts = append(parts, fantasy.ReasoningPart{Text: reasoning.Thinking})
 		}
 		for _, call := range m.ToolCalls() {
 			parts = append(parts, fantasy.ToolCallPart{

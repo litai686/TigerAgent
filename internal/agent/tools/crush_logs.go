@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 )
 
 const CrushLogsToolName = "crush_logs"

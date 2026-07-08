@@ -5,10 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/bedrock"
-	"charm.land/fantasy/providers/openaicompat"
+	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -485,69 +482,7 @@ func TestUpdateParentSessionCost(t *testing.T) {
 	})
 }
 
-func TestGetProviderOptionsReasoningEffort(t *testing.T) {
-	// Bedrock is Fantasy's Anthropic under a different provider name; options
-	// must land under anthropic.Name so the Anthropic language model picks them up.
-	tests := []struct {
-		name         string
-		providerType config.Protocol
-	}{
-		{"anthropic honors reasoning_effort", config.Protocol(anthropic.Name)},
-		{"bedrock honors reasoning_effort", config.Protocol(bedrock.Name)},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			model := Model{
-				ModelInfo: config.ModelInfo{
-					ID:              "claude-opus-4-7",
-					CanReason:       true,
-					ReasoningLevels: []string{"max"},
-				},
-				ModelCfg: config.SelectedModel{
-					Provider:        "test",
-					ReasoningEffort: "max",
-				},
-			}
-			providerCfg := config.ProviderConfig{ID: "test", Protocol: config.Protocol(tc.providerType)}
-
-			opts := getProviderOptions(model, providerCfg)
-
-			raw, ok := opts[anthropic.Name]
-			require.True(t, ok, "options should be keyed under anthropic.Name for type %q", tc.providerType)
-			parsed, ok := raw.(*anthropic.ProviderOptions)
-			require.True(t, ok)
-			require.NotNil(t, parsed.Effort)
-			assert.Equal(t, anthropic.Effort("max"), *parsed.Effort)
-		})
-	}
-}
-
-func TestGetProviderOptionsReasoningEffortFallback(t *testing.T) {
-	model := Model{
-		ModelInfo: config.ModelInfo{
-			ID:              "glm-5.2",
-			CanReason:       true,
-			ReasoningLevels: []string{"high", "max"},
-		},
-		ModelCfg: config.SelectedModel{
-			Provider: "zai",
-		},
-	}
-	providerCfg := config.ProviderConfig{
-		ID:       "zai",
-		Protocol: config.Protocol(openaicompat.Name),
-	}
-
-	opts := getProviderOptions(model, providerCfg)
-
-	raw, ok := opts[openaicompat.Name]
-	require.True(t, ok)
-	parsed, ok := raw.(*openaicompat.ProviderOptions)
-	require.True(t, ok)
-	require.NotNil(t, parsed.ReasoningEffort)
-	assert.Equal(t, "high", string(*parsed.ReasoningEffort))
-
-	thinking, ok := parsed.ExtraBody["thinking"].(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, "enabled", thinking["type"])
-}
+// NOTE: The provider-specific option-routing tests (anthropic/bedrock/
+// openaicompat reasoning_effort) were removed when getProviderOptions was
+// simplified to a flat OpenAI-only return (see coordinator.go). Provider
+// keys like anthropic.Name no longer exist in this codebase.
