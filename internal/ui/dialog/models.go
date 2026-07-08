@@ -3,13 +3,11 @@ package dialog
 import (
 	"cmp"
 	"fmt"
-	"slices"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -78,7 +76,6 @@ type Models struct {
 	isOnboarding bool
 
 	modelType ModelType
-	providers []catwalk.Provider
 
 	keyMap struct {
 		Tab      key.Binding
@@ -142,12 +139,6 @@ func NewModels(com *common.Common, isOnboarding bool) (*Models, error) {
 		key.WithHelp("↑", "previous item"),
 	)
 	m.keyMap.Close = CloseKey
-
-	var err error
-	m.providers, err = config.Providers(m.com.Config())
-	if err != nil {
-		return nil, fmt.Errorf("failed to get providers: %w", err)
-	}
 
 	if err := m.setProviderItems(); err != nil {
 		return nil, fmt.Errorf("failed to set provider items: %w", err)
@@ -359,21 +350,6 @@ func (m *Models) setProviderItems() error {
 	currentModel := cfg.Models[selectedType]
 	recentItems := cfg.RecentModels[selectedType]
 
-	// Track providers already added to avoid duplicates
-	addedProviders := make(map[string]bool)
-
-	// Get a list of known providers to compare against
-	knownProviders, err := config.Providers(cfg)
-	if err != nil {
-		return fmt.Errorf("failed to get providers: %w", err)
-	}
-
-	containsProviderFunc := func(id string) func(p catwalk.Provider) bool {
-		return func(p catwalk.Provider) bool {
-			return p.ID == catwalk.InferenceProvider(id)
-		}
-	}
-
 	// itemsMap contains the keys of added model items.
 	itemsMap := make(map[string]*ModelItem)
 	groups := []ModelGroup{}
@@ -382,80 +358,23 @@ func (m *Models) setProviderItems() error {
 			continue
 		}
 
-		// Check if this provider is not in the known providers list
-		if !slices.ContainsFunc(knownProviders, containsProviderFunc(id)) ||
-			!slices.ContainsFunc(m.providers, containsProviderFunc(id)) {
-			provider := p.ToProvider()
+		name := cmp.Or(p.Name, id)
 
-			// Add this unknown provider to the list
-			name := cmp.Or(p.Name, id)
-
-			addedProviders[id] = true
-
-			group := NewModelGroup(t, name, true)
-			for _, model := range p.Models {
-				item := NewModelItem(t, provider, model, m.modelType, false)
-				group.AppendItems(item)
-				itemsMap[item.ID()] = item
-				if model.ID == currentModel.Model && string(provider.ID) == currentModel.Provider {
-					selectedItemID = item.ID()
-				}
+		group := NewModelGroup(t, name, true)
+		for _, model := range p.Models {
+			if model.ID == "" {
+				continue
 			}
-			if len(group.Items) > 0 {
-				groups = append(groups, group)
-			}
-		}
-	}
-
-	// Now add known providers from the predefined list.
-	// Providers already has Hyper at the front of the list.
-	for _, provider := range m.providers {
-		providerID := string(provider.ID)
-		if addedProviders[providerID] {
-			continue
-		}
-
-		providerConfig, providerConfigured := cfg.Providers.Get(providerID)
-		if providerConfigured && providerConfig.Disable {
-			continue
-		}
-
-		displayProvider := provider
-		if providerConfigured {
-			displayProvider.Name = cmp.Or(providerConfig.Name, displayProvider.Name)
-			modelIndex := make(map[string]int, len(displayProvider.Models))
-			for i, model := range displayProvider.Models {
-				modelIndex[model.ID] = i
-			}
-			for _, model := range providerConfig.Models {
-				if model.ID == "" {
-					continue
-				}
-				if idx, ok := modelIndex[model.ID]; ok {
-					if model.Name != "" {
-						displayProvider.Models[idx].Name = model.Name
-					}
-					continue
-				}
-				model.Name = cmp.Or(model.Name, model.ID)
-				displayProvider.Models = append(displayProvider.Models, model)
-				modelIndex[model.ID] = len(displayProvider.Models) - 1
-			}
-		}
-
-		name := cmp.Or(displayProvider.Name, providerID)
-
-		group := NewModelGroup(t, name, providerConfigured)
-		for _, model := range displayProvider.Models {
-			item := NewModelItem(t, provider, model, m.modelType, false)
+			item := NewModelItem(t, p, model, m.modelType, false)
 			group.AppendItems(item)
 			itemsMap[item.ID()] = item
-			if model.ID == currentModel.Model && string(provider.ID) == currentModel.Provider {
+			if model.ID == currentModel.Model && p.ID == currentModel.Provider {
 				selectedItemID = item.ID()
 			}
 		}
-
-		groups = append(groups, group)
+		if len(group.Items) > 0 {
+			groups = append(groups, group)
+		}
 	}
 
 	if len(recentItems) > 0 {

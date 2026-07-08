@@ -77,37 +77,6 @@ crush models gpt5`,
 			}
 		}
 
-		// Add known but unconfigured providers from catwalk.
-		for _, kp := range cfg.KnownProviders() {
-			providerID := string(kp.ID)
-			if _, exists := entries[providerID]; exists {
-				continue
-			}
-			entry := &providerEntry{
-				name:       kp.Name,
-				configured: false,
-			}
-			for _, model := range kp.Models {
-				if term != "" {
-					matched := false
-					for _, s := range []string{providerID, kp.Name, model.ID, model.Name} {
-						if strings.Contains(strings.ToLower(s), term) {
-							matched = true
-							break
-						}
-					}
-					if !matched {
-						continue
-					}
-				}
-				entry.models = append(entry.models, model.ID)
-			}
-			if len(entry.models) > 0 {
-				slices.Sort(entry.models)
-				entries[providerID] = entry
-			}
-		}
-
 		var providerIDs []string
 		for id := range entries {
 			providerIDs = append(providerIDs, id)

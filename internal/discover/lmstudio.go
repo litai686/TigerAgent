@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-
-	"charm.land/catwalk/pkg/catwalk"
 )
 
 func init() {
@@ -44,7 +42,7 @@ type lmstudioInstanceConfig struct {
 // name on discovered models.
 type lmstudioEnricher struct{}
 
-func (e *lmstudioEnricher) EnrichModels(ctx context.Context, cfg Config, resolver Resolver, models []catwalk.Model) ([]catwalk.Model, error) {
+func (e *lmstudioEnricher) EnrichModels(ctx context.Context, cfg Config, resolver Resolver, models []Model) ([]Model, error) {
 	resp, err := doRequest(ctx, http.MethodGet, stripV1Suffix(cfg.BaseURL), "/api/v1/models", cfg.APIKey, cfg.ExtraHeaders, resolver, nil)
 	if err != nil {
 		return models, nil
@@ -86,9 +84,6 @@ func (e *lmstudioEnricher) EnrichModels(ctx context.Context, cfg Config, resolve
 		if models[i].Name == models[i].ID && meta.DisplayName != "" {
 			models[i].Name = meta.DisplayName
 		}
-
-		// TODO: populate vision/tool-use flags when catwalk.Model
-		// gains dedicated fields for them.
 	}
 
 	return models, nil

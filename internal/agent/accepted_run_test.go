@@ -4,20 +4,25 @@ import (
 	"context"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// newCancelTestAgent builds a DB-backed sessionAgent with no model. The
-// tests here exercise the dispatch/cancel/persist paths, none of which
-// reach agent.Stream, so a model is unnecessary.
+// newCancelTestAgent builds a DB-backed sessionAgent with a scripted model
+// wired through the fantasyRunner adapter, so the dispatch/cancel/persist
+// paths that do reach agent.Stream exercise the same native loop as
+// production. Tests that never stream simply ignore the model.
 func newCancelTestAgent(t *testing.T) (*sessionAgent, fakeEnv) {
 	t.Helper()
 	env := testEnv(t)
+	model := &finishStreamModel{text: "done"}
 	sa := NewSessionAgent(SessionAgentOptions{
-		Sessions: env.sessions,
-		Messages: env.messages,
+		LargeModel:  Model{Model: model, Client: &fantasyRunner{model: model}, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		SmallModel:  Model{Model: model, Client: &fantasyRunner{model: model}, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		Sessions:    env.sessions,
+		Messages:    env.messages,
 	}).(*sessionAgent)
 	return sa, env
 }

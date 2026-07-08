@@ -36,5 +36,28 @@
         "semanticTokens": true
       }
     }
+  },
+  "providers": {
+    "local": {
+      "type": "openai-compat",
+      "name": "Local",
+      "base_url": "http://127.0.0.1:1010/v1",
+      "models": [
+        {
+          "id": "localModel",
+          "name": "Local Model"
+        }
+      ]
+    }
+  },
+  "models": {
+    "large": {
+      "provider": "local",
+      "model": "localModel"
+    },
+    "small": {
+      "provider": "local",
+      "model": "localModel"
+    }
   }
 }

@@ -3,7 +3,6 @@ package model
 import (
 	"testing"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -51,7 +50,7 @@ func TestCurrentModelSupportsImages(t *testing.T) {
 		providers := csync.NewMap[string, config.ProviderConfig]()
 		providers.Set("test-provider", config.ProviderConfig{
 			ID: "test-provider",
-			Models: []catwalk.Model{
+			Models: []config.ModelInfo{
 				{ID: "test-model", SupportsImages: true},
 			},
 		})

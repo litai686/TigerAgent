@@ -10,6 +10,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// toNative normalizes glob results, which use forward slashes on every
+// platform (the glob implementation runs paths through filepath.ToSlash),
+// to the OS-native separator so they can be compared against paths built
+// with filepath.Join. It is a no-op on platforms where the separator is
+// already '/'.
+func toNative(paths []string) []string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = filepath.FromSlash(p)
+	}
+	return out
+}
+
 func TestGlobWithDoubleStar(t *testing.T) {
 	t.Run("finds files matching pattern", func(t *testing.T) {
 		testDir := t.TempDir()
@@ -28,7 +41,7 @@ func TestGlobWithDoubleStar(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, truncated)
 
-		require.Equal(t, matches, []string{mainGo})
+		require.Equal(t, toNative(matches), []string{mainGo})
 	})
 
 	t.Run("finds directories matching pattern", func(t *testing.T) {
@@ -51,7 +64,7 @@ func TestGlobWithDoubleStar(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, truncated)
 
-		require.Equal(t, matches, []string{pkgDir})
+		require.Equal(t, toNative(matches), []string{pkgDir})
 	})
 
 	t.Run("finds nested directories with wildcard patterns", func(t *testing.T) {
@@ -147,7 +160,7 @@ func TestGlobWithDoubleStar(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, truncated)
 
-		require.Equal(t, []string{file1}, matches)
+		require.Equal(t, []string{file1}, toNative(matches))
 	})
 
 	t.Run("returns results sorted by modification time (newest first)", func(t *testing.T) {
@@ -175,7 +188,7 @@ func TestGlobWithDoubleStar(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, truncated)
 
-		require.Equal(t, []string{file3, file2, file1}, matches)
+		require.Equal(t, []string{file3, file2, file1}, toNative(matches))
 	})
 
 	t.Run("handles empty directory", func(t *testing.T) {
@@ -185,7 +198,7 @@ func TestGlobWithDoubleStar(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, truncated)
 		// Even empty directories should return the directory itself
-		require.Equal(t, []string{testDir}, matches)
+		require.Equal(t, []string{testDir}, toNative(matches))
 	})
 
 	t.Run("handles non-existent search path", func(t *testing.T) {
@@ -232,7 +245,7 @@ func TestGlobWithDoubleStar(t *testing.T) {
 		matches, truncated, err = GlobGitignoreAware("*.txt", testDir, 0)
 		require.NoError(t, err)
 		require.False(t, truncated)
-		require.Equal(t, []string{goodFile}, matches)
+		require.Equal(t, []string{goodFile}, toNative(matches))
 	})
 
 	t.Run("handles mixed file and directory matching with sorting", func(t *testing.T) {
@@ -264,6 +277,6 @@ func TestGlobWithDoubleStar(t *testing.T) {
 
 		// Results should be sorted by mod time, but we set the oldestFile
 		// to have the most recent mod time
-		require.Equal(t, []string{oldestFile, middleDir, newestFile}, matches)
+		require.Equal(t, []string{oldestFile, middleDir, newestFile}, toNative(matches))
 	})
 }

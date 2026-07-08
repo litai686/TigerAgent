@@ -2,14 +2,16 @@ package version
 
 import (
 	"os"
-	"runtime/debug"
 	"strconv"
 )
 
-// Build-time parameters set via -ldflags.
+// Version is the application version. It is a plain global string of the
+// form "v0.0.1-<short-git-hash>" and is written into this file at build
+// time by build.ps1 (Windows) / build.sh (Linux, macOS). The committed
+// default below is used for `go run` / `go build` without the scripts.
+var Version = "v0.0.1-dev"
 
 var (
-	Version = "devel"
 	Commit  = "unknown"
 	// BuildID is a unique identifier for this build. For release builds it
 	// equals Commit; for development builds (go run / go build without
@@ -18,19 +20,7 @@ var (
 	BuildID = ""
 )
 
-// A user may install crush using `go install github.com/charmbracelet/crush@latest`.
-// without -ldflags, in which case the version above is unset. As a workaround
-// we use the embedded build version that *is* set when using `go install` (and
-// is only set for `go install` and not for `go build`).
 func init() {
-	info, ok := debug.ReadBuildInfo()
-	if ok {
-		mainVersion := info.Main.Version
-		if mainVersion != "" && mainVersion != "(devel)" {
-			Version = mainVersion
-		}
-	}
-
 	// Derive BuildID when not set via ldflags.
 	if BuildID == "" {
 		BuildID = deriveBuildID()

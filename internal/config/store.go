@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
 	hyperp "github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/lock"
@@ -76,7 +75,6 @@ type ConfigStore struct {
 	globalDataPath     string   // ~/.local/share/crush/crush.json
 	workspacePath      string   // .crush/crush.json
 	loadedPaths        []string // config files that were successfully loaded
-	knownProviders     []catwalk.Provider
 	overrides          RuntimeOverrides
 	trackedConfigPaths []string                // unique, normalized config file paths
 	snapshots          map[string]fileSnapshot // path -> snapshot at last capture
@@ -142,11 +140,6 @@ func (s *ConfigStore) Resolve(key string) (string, error) {
 		return "", fmt.Errorf("no variable resolver configured")
 	}
 	return s.resolver.ResolveValue(key)
-}
-
-// KnownProviders returns the list of known providers.
-func (s *ConfigStore) KnownProviders() []catwalk.Provider {
-	return s.knownProviders
 }
 
 // SetupAgents configures the coder and task agents on the config.
@@ -470,7 +463,7 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 			providerConfig.APIKey = v.AccessToken
 			providerConfig.OAuthToken = v
 			switch providerID {
-			case string(catwalk.InferenceProviderCopilot):
+			case "copilot":
 				providerConfig.SetupGitHubCopilot()
 			}
 		}
@@ -478,35 +471,18 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 
 	cfg := s.Config()
 	providerConfig, exists = cfg.Providers.Get(providerID)
-	if exists {
-		setKeyOrToken()
-		cfg.Providers.Set(providerID, providerConfig)
-		return nil
-	}
-
-	var foundProvider *catwalk.Provider
-	for _, p := range s.knownProviders {
-		if string(p.ID) == providerID {
-			foundProvider = &p
-			break
-		}
-	}
-
-	if foundProvider != nil {
+	if !exists {
+		// Provider is not yet present in the config; create a minimal
+		// entry. configureProviders enriches it with protocol, base URL,
+		// and models on the next reload.
 		providerConfig = ProviderConfig{
 			ID:           providerID,
-			Name:         foundProvider.Name,
-			BaseURL:      foundProvider.APIEndpoint,
-			Type:         foundProvider.Type,
 			Disable:      false,
 			ExtraHeaders: make(map[string]string),
 			ExtraParams:  make(map[string]string),
-			Models:       foundProvider.Models,
 		}
-		setKeyOrToken()
-	} else {
-		return fmt.Errorf("provider with ID %s not found in known providers", providerID)
 	}
+	setKeyOrToken()
 	cfg.Providers.Set(providerID, providerConfig)
 	return nil
 }
@@ -596,7 +572,7 @@ func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, 
 	slog.Info("Successfully refreshed OAuth token", "provider", providerID)
 	providerConfig.OAuthToken = refreshedToken
 	providerConfig.APIKey = refreshedToken.AccessToken
-	if providerID == string(catwalk.InferenceProviderCopilot) {
+	if providerID == "copilot" {
 		providerConfig.SetupGitHubCopilot()
 	}
 	cfg.Providers.Set(providerID, providerConfig)
@@ -638,7 +614,7 @@ func (s *ConfigStore) exchange(ctx context.Context, providerID, refreshToken str
 		return s.exchangeToken(ctx, providerID, refreshToken)
 	}
 	switch providerID {
-	case string(catwalk.InferenceProviderCopilot):
+	case "copilot":
 		return copilot.RefreshToken(ctx, refreshToken)
 	case hyperp.Name:
 		return hyper.ExchangeToken(ctx, refreshToken)
@@ -662,7 +638,7 @@ func (s *ConfigStore) refreshLockPath(providerID string) string {
 func (s *ConfigStore) applyToken(providerConfig ProviderConfig, token *oauth.Token, providerID string) error {
 	providerConfig.OAuthToken = token
 	providerConfig.APIKey = token.AccessToken
-	if providerID == string(catwalk.InferenceProviderCopilot) {
+	if providerID == "copilot" {
 		providerConfig.SetupGitHubCopilot()
 	}
 	s.Config().Providers.Set(providerID, providerConfig)
@@ -766,7 +742,7 @@ func (s *ConfigStore) ImportCopilot() (*oauth.Token, bool) {
 		return nil, false
 	}
 
-	if err := s.SetProviderAPIKey(ScopeGlobal, string(catwalk.InferenceProviderCopilot), token); err != nil {
+	if err := s.SetProviderAPIKey(ScopeGlobal, "copilot", token); err != nil {
 		return token, false
 	}
 
@@ -972,12 +948,8 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Reconfigure providers
 	env := env.New()
 	resolver := NewShellVariableResolver(env)
-	providers, err := Providers(cfg)
-	if err != nil {
-		return fmt.Errorf("failed to load providers during reload: %w", err)
-	}
 
-	if err := cfg.configureProviders(ctx, s, env, resolver, providers); err != nil {
+	if err := cfg.configureProviders(ctx, s, env, resolver); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
@@ -985,7 +957,6 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	oldConfig := s.Config()
 	oldLoadedPaths := s.loadedPaths
 	oldResolver := s.resolver
-	oldKnownProviders := s.knownProviders
 	oldOverrides := s.overrides
 	oldWorkspacePath := s.workspacePath
 
@@ -993,7 +964,6 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	s.setConfig(cfg)
 	s.loadedPaths = loadedPaths
 	s.resolver = resolver
-	s.knownProviders = providers
 	s.overrides = overrides
 	s.workspacePath = workspacePath
 
@@ -1002,7 +972,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured after reload")
 	} else {
-		resolved, resolveErr := resolveSelectedModels(cfg, providers)
+		resolved, resolveErr := resolveSelectedModels(cfg)
 		if resolveErr != nil {
 			setupErr = fmt.Errorf("failed to configure selected models during reload: %w", resolveErr)
 		} else {
@@ -1017,7 +987,6 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		s.setConfig(oldConfig)
 		s.loadedPaths = oldLoadedPaths
 		s.resolver = oldResolver
-		s.knownProviders = oldKnownProviders
 		s.overrides = oldOverrides
 		s.workspacePath = oldWorkspacePath
 		return setupErr

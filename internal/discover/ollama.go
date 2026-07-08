@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-
-	"charm.land/catwalk/pkg/catwalk"
 )
 
 func init() {
@@ -24,7 +22,7 @@ type ollamaShowResponse struct {
 // endpoint and populates context window on discovered models.
 type ollamaEnricher struct{}
 
-func (e *ollamaEnricher) EnrichModels(ctx context.Context, cfg Config, resolver Resolver, models []catwalk.Model) ([]catwalk.Model, error) {
+func (e *ollamaEnricher) EnrichModels(ctx context.Context, cfg Config, resolver Resolver, models []Model) ([]Model, error) {
 	// Collect indices that need enrichment.
 	var needEnrichment []int
 	for i := range models {

@@ -54,3 +54,7 @@ manpages/
 completions/crush.*sh
 .prettierignore
 .task
+
+# Tool/agent working directories
+.workbuddy/
+.mimocode/

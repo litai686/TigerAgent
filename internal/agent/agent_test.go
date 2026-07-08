@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/x/vcr"
 	"github.com/charmbracelet/crush/internal/agent/tools"
@@ -869,7 +868,7 @@ func TestWorkaroundProviderMediaLimitations_TextOnlyModel(t *testing.T) {
 	// a text placeholder and not create a synthetic user message.
 	largeModel := Model{
 		ModelCfg: config.SelectedModel{Provider: "openai"},
-		CatwalkCfg: catwalk.Model{
+		ModelInfo: config.ModelInfo{
 			SupportsImages: false,
 		},
 	}
@@ -913,7 +912,7 @@ func TestWorkaroundProviderMediaLimitations_VisionModel(t *testing.T) {
 	// user message with FilePart.
 	largeModel := Model{
 		ModelCfg: config.SelectedModel{Provider: "openai"},
-		CatwalkCfg: catwalk.Model{
+		ModelInfo: config.ModelInfo{
 			SupportsImages: true,
 		},
 	}
@@ -965,8 +964,8 @@ func TestWorkaroundProviderMediaLimitations_AnthropicProvider(t *testing.T) {
 	// Anthropic provider — should return messages unchanged regardless of
 	// SupportsImages, since Anthropic handles media in tool results natively.
 	largeModel := Model{
-		ModelCfg: config.SelectedModel{Provider: string(catwalk.InferenceProviderAnthropic)},
-		CatwalkCfg: catwalk.Model{
+		ModelCfg: config.SelectedModel{Provider: "anthropic"},
+		ModelInfo: config.ModelInfo{
 			SupportsImages: true,
 		},
 	}

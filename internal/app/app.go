@@ -15,7 +15,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent"
@@ -493,23 +492,15 @@ func (app *App) GetDefaultSmallModel(providerID string) config.SelectedModel {
 	cfg := app.config.Config()
 	largeModelCfg := cfg.Models[config.SelectedModelTypeLarge]
 
-	// Find the provider in the known providers list to get its default small model.
-	knownProviders, _ := config.Providers(cfg)
-	var knownProvider *catwalk.Provider
-	for _, p := range knownProviders {
-		if string(p.ID) == providerID {
-			knownProvider = &p
-			break
-		}
-	}
-
-	// For unknown/local providers, use the large model as small.
-	if knownProvider == nil {
-		slog.Warn("Using large model as small model for unknown provider", "provider", providerID, "model", largeModelCfg.Model)
+	// Find the provider in the user-configured providers to get its default
+	// small model. For unknown/local providers, use the large model as small.
+	providerCfg, ok := cfg.Providers.Get(providerID)
+	if !ok || providerCfg.DefaultSmallModelID == "" {
+		slog.Warn("Using large model as small model for provider", "provider", providerID, "model", largeModelCfg.Model)
 		return largeModelCfg
 	}
 
-	defaultSmallModelID := knownProvider.DefaultSmallModelID
+	defaultSmallModelID := providerCfg.DefaultSmallModelID
 	model := cfg.GetModel(providerID, defaultSmallModelID)
 	if model == nil {
 		slog.Warn("Default small model not found, using large model", "provider", providerID, "model", largeModelCfg.Model)

@@ -20,30 +20,12 @@ func main() {
 
 	s := styles.CharmtonePantera()
 	opts := logo.Opts{
-		FieldColor:   s.Logo.FieldColor,
-		TitleColorA:  s.Logo.TitleColorA,
-		TitleColorB:  s.Logo.TitleColorB,
-		CharmColor:   s.Logo.CharmColor,
-		VersionColor: s.Logo.VersionColor,
-		Width:        w,
-		Unstable:     true,
+		BrandColorA: s.Logo.TitleColorA,
+		BrandColorB: s.Logo.TitleColorB,
+		TextColor:   s.Logo.VersionColor,
+		Width:       w,
 	}
 
-	renderCompact := func(hyper bool) string {
-		opts.Hyper = hyper
-		return logo.Render(s.Logo.GradCanvas, "v1.0.0", true, opts)
-	}
-
-	renderWide := func(hyper bool) string {
-		opts.Hyper = hyper
-		return logo.Render(s.Logo.GradCanvas, "v1.0.0", false, opts)
-	}
-
-	lipgloss.Println(
-		lipgloss.JoinHorizontal(lipgloss.Top, renderCompact(false), "  ", renderCompact(true)),
-	)
-
-	for i := range 6 {
-		lipgloss.Println(renderWide(i > 0))
-	}
+	result := logo.Render(s.Logo.GradCanvas, "v1.0.0", opts)
+	lipgloss.Println(result)
 }

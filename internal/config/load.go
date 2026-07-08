@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
-	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/discover"
 	"github.com/charmbracelet/crush/internal/env"
@@ -32,8 +29,6 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
-
-const defaultCatwalkURL = "https://catwalk.charm.land"
 
 // Load loads the configuration from the default paths and returns a
 // ConfigStore that owns both the pure-data Config and all runtime state.
@@ -99,13 +94,9 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 		assignIfNil(&cfg.Options.TUI.Transparent, true)
 	}
 
-	// Load known providers, this loads the config from catwalk
-	providers, err := Providers(cfg)
-	if err != nil {
-		return nil, err
-	}
-	store.knownProviders = providers
-
+	// Configure providers. In pure config-driven mode there is no
+	// embedded/remote vendor catalog: every provider is taken directly
+	// from the user's crush.json and finalized below.
 	env := env.New()
 	// Configure providers
 	valueResolver := NewShellVariableResolver(env)
@@ -116,7 +107,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	store.writeMu.Lock()
 	defer store.writeMu.Unlock()
 
-	if err := cfg.configureProviders(context.Background(), store, env, valueResolver, store.knownProviders); err != nil {
+	if err := cfg.configureProviders(context.Background(), store, env, valueResolver); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
 
@@ -125,7 +116,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 		return store, nil
 	}
 
-	resolved, err := resolveSelectedModels(cfg, store.knownProviders)
+	resolved, err := resolveSelectedModels(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to configure selected models: %w", err)
 	}
@@ -193,180 +184,16 @@ func PushPopCrushEnv() func() {
 	return restore
 }
 
-func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env env.Env, resolver VariableResolver, knownProviders []catwalk.Provider) error {
-	knownProviderNames := make(map[string]bool)
+func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env env.Env, resolver VariableResolver) error {
 	restore := PushPopCrushEnv()
 	defer restore()
 
-	// When disable_default_providers is enabled, skip all default/embedded
-	// providers entirely. Users must fully specify any providers they want.
-	// We skip to the custom provider validation loop which handles all
-	// user-configured providers uniformly.
-	if c.Options.DisableDefaultProviders {
-		knownProviders = nil
-	}
-
-	for _, p := range knownProviders {
-		knownProviderNames[string(p.ID)] = true
-		config, configExists := c.Providers.Get(string(p.ID))
-		// if the user configured a known provider we need to allow it to override a couple of parameters
-		if configExists {
-			if config.BaseURL != "" {
-				p.APIEndpoint = config.BaseURL
-			}
-			if config.APIKey != "" {
-				p.APIKey = config.APIKey
-			}
-			if len(config.Models) > 0 {
-				models := []catwalk.Model{}
-				seen := make(map[string]bool)
-
-				for _, model := range config.Models {
-					if seen[model.ID] {
-						continue
-					}
-					seen[model.ID] = true
-					if model.Name == "" {
-						model.Name = model.ID
-					}
-					models = append(models, model)
-				}
-				for _, model := range p.Models {
-					if seen[model.ID] {
-						continue
-					}
-					seen[model.ID] = true
-					if model.Name == "" {
-						model.Name = model.ID
-					}
-					models = append(models, model)
-				}
-
-				p.Models = models
-			}
-		}
-
-		headers := map[string]string{}
-		if len(p.DefaultHeaders) > 0 {
-			maps.Copy(headers, p.DefaultHeaders)
-		}
-		if len(config.ExtraHeaders) > 0 {
-			maps.Copy(headers, config.ExtraHeaders)
-		}
-		// Provider headers use the same error contract as MCP headers:
-		// a failing $(...) aborts the provider load with a clear
-		// message, and a header that resolves to the empty string
-		// (unset bare $VAR under lenient nounset, $(echo), or literal
-		// "") is dropped from the outgoing request.
-		for k, v := range headers {
-			resolved, err := resolver.ResolveValue(v)
-			if err != nil {
-				return fmt.Errorf("resolving provider %s header %q: %w", p.ID, k, err)
-			}
-			if resolved == "" {
-				delete(headers, k)
-				continue
-			}
-			headers[k] = resolved
-		}
-		prepared := ProviderConfig{
-			ID:                 string(p.ID),
-			Name:               p.Name,
-			BaseURL:            p.APIEndpoint,
-			APIKey:             p.APIKey,
-			APIKeyTemplate:     p.APIKey, // Store original template for re-resolution
-			OAuthToken:         config.OAuthToken,
-			Type:               p.Type,
-			Disable:            config.Disable,
-			SystemPromptPrefix: config.SystemPromptPrefix,
-			ExtraHeaders:       headers,
-			ExtraBody:          config.ExtraBody,
-			ExtraParams:        make(map[string]string),
-			Models:             p.Models,
-		}
-
-		switch {
-		case p.ID == catwalk.InferenceProviderAnthropic && config.OAuthToken != nil:
-			// Claude Code subscription is not supported anymore. Remove to show onboarding.
-			// RemoveConfigField persists the deletion to disk. The in-memory
-			// state is kept consistent by the Providers.Del call below; any
-			// concurrent reload that races with this write will also see the
-			// removal because it re-reads from disk.
-			store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
-			c.Providers.Del(string(p.ID))
-			continue
-		case p.ID == catwalk.InferenceProviderCopilot && config.OAuthToken != nil:
-			prepared.SetupGitHubCopilot()
-		}
-
-		switch p.ID {
-		// Handle specific providers that require additional configuration
-		case catwalk.InferenceProviderVertexAI:
-			var (
-				project  = env.Get("VERTEXAI_PROJECT")
-				location = env.Get("VERTEXAI_LOCATION")
-			)
-			if project == "" || location == "" {
-				if configExists {
-					slog.Warn("Skipping Vertex AI provider due to missing credentials")
-					c.Providers.Del(string(p.ID))
-				}
-				continue
-			}
-			prepared.ExtraParams["project"] = project
-			prepared.ExtraParams["location"] = location
-		case catwalk.InferenceProviderAzure:
-			endpoint, err := resolver.ResolveValue(p.APIEndpoint)
-			if err != nil || endpoint == "" {
-				if configExists {
-					slog.Warn("Skipping Azure provider due to missing API endpoint", "provider", p.ID, "error", err)
-					c.Providers.Del(string(p.ID))
-				}
-				continue
-			}
-			prepared.BaseURL = endpoint
-			prepared.ExtraParams["apiVersion"] = env.Get("AZURE_OPENAI_API_VERSION")
-		case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
-			if p.APIKey == "" && !hasAWSCredentials(env) {
-				if configExists {
-					slog.Warn("Skipping Bedrock provider due to missing AWS credentials")
-					c.Providers.Del(string(p.ID))
-				}
-				continue
-			}
-		case catwalk.InferenceProvider("hyper"):
-			if apiKey := env.Get("HYPER_API_KEY"); apiKey != "" {
-				prepared.APIKey = apiKey
-				prepared.APIKeyTemplate = apiKey
-			} else {
-				v, err := resolver.ResolveValue(p.APIKey)
-				if v == "" || err != nil {
-					if configExists {
-						slog.Warn("Skipping Hyper provider due to missing API key", "provider", p.ID)
-						c.Providers.Del(string(p.ID))
-					}
-					continue
-				}
-			}
-		default:
-			// if the provider api or endpoint are missing we skip them
-			v, err := resolver.ResolveValue(p.APIKey)
-			if v == "" || err != nil {
-				if configExists {
-					slog.Warn("Skipping provider due to missing API key", "provider", p.ID)
-					c.Providers.Del(string(p.ID))
-				}
-				continue
-			}
-		}
-		c.Providers.Set(string(p.ID), prepared)
-	}
-
-	// Discover models concurrently for custom providers that need it.
-	// A provider needs discovery when discover_models is explicitly true,
-	// or when the models list is empty (auto-trigger, unless opted out).
+	// Discover models concurrently for providers that need it. A provider
+	// needs discovery when discover_models is explicitly true, or when its
+	// models list is empty (auto-trigger, unless opted out). Discovered
+	// models are merged with the user-configured ones below.
 	type discoveryResult struct {
-		models []catwalk.Model
+		models []ModelInfo
 		err    error
 	}
 
@@ -376,9 +203,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 
 	discoverCtx, discoverCancel := context.WithTimeout(ctx, 3*time.Second)
 	for id, pc := range c.Providers.Seq2() {
-		if knownProviderNames[id] {
-			continue
-		}
 		if pc.Disable || pc.BaseURL == "" {
 			continue
 		}
@@ -388,58 +212,52 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			continue
 		}
 		providerID := cmp.Or(pc.ID, id)
-		cfg := discover.Config{
-			ID:             providerID,
-			BaseURL:        pc.BaseURL,
-			APIKey:         pc.APIKey,
-			ExtraHeaders:   pc.ExtraHeaders,
-			ExistingModels: pc.Models,
+		modelIDs := make([]string, 0, len(pc.Models))
+		for _, m := range pc.Models {
+			modelIDs = append(modelIDs, m.ID)
 		}
-		providerType := cmp.Or(pc.Type, catwalk.TypeOpenAICompat)
+		cfg := discover.Config{
+			ID:               providerID,
+			BaseURL:          pc.BaseURL,
+			APIKey:           pc.APIKey,
+			ExtraHeaders:     pc.ExtraHeaders,
+			ExistingModelIDs: modelIDs,
+		}
+		providerType := cmp.Or(pc.Protocol, ProtocolOpenAICompat)
 		wg.Go(func() {
-			models, err := discover.DiscoverModels(discoverCtx, cfg, resolver)
-			if err == nil && len(models) > 0 {
+			discovered, err := discover.DiscoverModels(discoverCtx, cfg, resolver)
+			if err == nil && len(discovered) > 0 {
 				if enricher := discover.GetEnricher(string(providerType)); enricher != nil {
-					models, _ = enricher.EnrichModels(discoverCtx, cfg, resolver, models)
+					discovered, _ = enricher.EnrichModels(discoverCtx, cfg, resolver, discovered)
 				}
 			}
 			mu.Lock()
-			discoveryResults[id] = discoveryResult{models: models, err: err}
+			discoveryResults[id] = discoveryResult{models: discoverToModelInfo(discovered), err: err}
 			mu.Unlock()
 		})
 	}
 	wg.Wait()
 	discoverCancel()
 
-	// Validate the custom providers.
-	for id, providerConfig := range c.Providers.Seq2() {
-		if knownProviderNames[id] {
-			continue
-		}
-
+	// Validate and finalize every provider. In pure config-driven mode
+	// there is no embedded/remote vendor catalog: each provider is taken
+	// directly from the user's crush.json, and the special handling below
+	// mirrors the per-vendor setup the catalog used to supply.
+	for id, pc := range c.Providers.Seq2() {
 		// Make sure the provider ID is set.
-		providerConfig.ID = id
-		providerConfig.Name = cmp.Or(providerConfig.Name, id) // Use ID as name if not set
-		// Default to OpenAI if not set.
-		providerConfig.Type = cmp.Or(providerConfig.Type, catwalk.TypeOpenAICompat)
-		if !slices.Contains(catwalk.KnownProviderTypes(), providerConfig.Type) &&
-			providerConfig.Type != hyper.Name &&
-			!discover.IsKnownCustomProvider(string(providerConfig.Type)) {
+		pc.ID = id
+		pc.Name = cmp.Or(pc.Name, id) // Use ID as name if not set
+		// Default to OpenAI-compatible if not set.
+		pc.Protocol = cmp.Or(pc.Protocol, ProtocolOpenAICompat)
+		if !slices.Contains(KnownProviderTypes(), pc.Protocol) &&
+			!discover.IsKnownCustomProvider(string(pc.Protocol)) {
 			slog.Warn("Skipping custom provider due to unsupported provider type", "provider", id)
 			c.Providers.Del(id)
 			continue
 		}
 
-		if providerConfig.Disable {
+		if pc.Disable {
 			slog.Debug("Skipping custom provider due to disable flag", "provider", id)
-			c.Providers.Del(id)
-			continue
-		}
-		if providerConfig.APIKey == "" {
-			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
-		}
-		if providerConfig.BaseURL == "" {
-			slog.Warn("Skipping custom provider due to missing API endpoint", "provider", id)
 			c.Providers.Del(id)
 			continue
 		}
@@ -448,49 +266,114 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		if result, ok := discoveryResults[id]; ok {
 			if result.err != nil {
 				slog.Warn("Model discovery failed", "provider", id, "error", result.err)
-				if len(providerConfig.Models) == 0 {
-					slog.Warn("Skipping provider with no models after failed discovery", "provider", id)
-					c.Providers.Del(id)
-					continue
-				}
 			} else if len(result.models) > 0 {
-				providerConfig.Models = result.models
+				pc.Models = mergeModels(pc.Models, result.models)
 				slog.Info("Discovered models for provider", "provider", id, "count", len(result.models))
 			}
 		}
 
-		if len(providerConfig.Models) == 0 {
-			slog.Warn("Skipping custom provider because the provider has no models", "provider", id)
+		if len(pc.Models) == 0 {
+			slog.Warn("Skipping provider because the provider has no models", "provider", id)
 			c.Providers.Del(id)
 			continue
 		}
 
-		apiKey, err := resolver.ResolveValue(providerConfig.APIKey)
-		if apiKey == "" || err != nil {
-			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
-		}
-		baseURL, err := resolver.ResolveValue(providerConfig.BaseURL)
-		if baseURL == "" || err != nil {
-			slog.Warn("Skipping custom provider due to missing API endpoint", "provider", id, "error", err)
-			c.Providers.Del(id)
-			continue
+		pc.ExtraParams = make(map[string]string)
+
+		// Provider-type specific configuration.
+		switch pc.ID {
+		case "anthropic":
+			if pc.OAuthToken != nil {
+				// Claude Code subscription is not supported anymore.
+				// Remove to show onboarding. RemoveConfigField persists
+				// the deletion to disk; the in-memory state is kept
+				// consistent by the Del call below.
+				store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
+				c.Providers.Del(id)
+				continue
+			}
+		case "copilot":
+			if pc.OAuthToken != nil {
+				pc.SetupGitHubCopilot()
+			}
+		case "vertexai":
+			project := env.Get("VERTEXAI_PROJECT")
+			location := env.Get("VERTEXAI_LOCATION")
+			if project == "" || location == "" {
+				slog.Warn("Skipping Vertex AI provider due to missing credentials", "provider", id)
+				c.Providers.Del(id)
+				continue
+			}
+			pc.ExtraParams["project"] = project
+			pc.ExtraParams["location"] = location
+		case "azure":
+			endpoint, err := resolver.ResolveValue(pc.BaseURL)
+			if err != nil || endpoint == "" {
+				slog.Warn("Skipping Azure provider due to missing API endpoint", "provider", id, "error", err)
+				c.Providers.Del(id)
+				continue
+			}
+			pc.BaseURL = endpoint
+			pc.ExtraParams["apiVersion"] = env.Get("AZURE_OPENAI_API_VERSION")
+		case "bedrock", "bedrock-europe":
+			if pc.APIKey == "" && !hasAWSCredentials(env) {
+				slog.Warn("Skipping Bedrock provider due to missing AWS credentials", "provider", id)
+				c.Providers.Del(id)
+				continue
+			}
+		case "hyper":
+			if apiKey := env.Get("HYPER_API_KEY"); apiKey != "" {
+				pc.APIKey = apiKey
+				pc.APIKeyTemplate = apiKey
+			} else {
+				v, err := resolver.ResolveValue(pc.APIKey)
+				if v == "" || err != nil {
+					slog.Warn("Skipping Hyper provider due to missing API key", "provider", id)
+					c.Providers.Del(id)
+					continue
+				}
+			}
+		default:
+			// OpenAI-compatible and other standard providers. A custom base
+			// URL points at a self-hosted/local server that may not require
+			// an API key, and cloud providers without an explicit base URL
+			// get a default applied at request time. Only skip when there is
+			// neither an API key nor a base URL, or when custom-only mode
+			// requires every provider to fully specify its endpoint.
+			v, err := resolver.ResolveValue(pc.APIKey)
+			hasKey := v != "" && err == nil
+			if !hasKey && pc.BaseURL == "" {
+				slog.Warn("Skipping provider due to missing API key and API endpoint", "provider", id)
+				c.Providers.Del(id)
+				continue
+			}
+			if !hasKey {
+				slog.Debug("Provider has no API key; assuming a local/self-hosted endpoint", "provider", id)
+			} else if c.Options != nil && c.Options.DisableDefaultProviders && pc.BaseURL == "" {
+				slog.Warn("Skipping provider due to missing API endpoint", "provider", id)
+				c.Providers.Del(id)
+				continue
+			}
 		}
 
-		// Custom-provider headers share the MCP error contract; see
-		// the known-provider loop above.
-		for k, v := range providerConfig.ExtraHeaders {
+		// Headers share the MCP error contract: a failing $(...) aborts
+		// the provider load, and an empty resolution drops the header.
+		for k, v := range pc.ExtraHeaders {
 			resolved, err := resolver.ResolveValue(v)
 			if err != nil {
 				return fmt.Errorf("resolving provider %s header %q: %w", id, k, err)
 			}
 			if resolved == "" {
-				delete(providerConfig.ExtraHeaders, k)
+				delete(pc.ExtraHeaders, k)
 				continue
 			}
-			providerConfig.ExtraHeaders[k] = resolved
+			pc.ExtraHeaders[k] = resolved
 		}
 
-		c.Providers.Set(id, providerConfig)
+		// Store the raw API key as the re-resolution template.
+		pc.APIKeyTemplate = pc.APIKey
+
+		c.Providers.Set(id, pc)
 	}
 
 	if c.Providers.Len() == 0 && c.Options.DisableDefaultProviders {
@@ -498,6 +381,46 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	}
 
 	return nil
+}
+
+// discoverToModelInfo converts discovered models into the config-driven
+// ModelInfo representation.
+func discoverToModelInfo(models []discover.Model) []ModelInfo {
+	out := make([]ModelInfo, 0, len(models))
+	for _, m := range models {
+		out = append(out, ModelInfo{
+			ID:                     m.ID,
+			Name:                   m.Name,
+			ContextWindow:          m.ContextWindow,
+			DefaultMaxTokens:       m.DefaultMaxTokens,
+			DefaultReasoningEffort: m.DefaultReasoningEffort,
+			ReasoningLevels:        m.ReasoningLevels,
+			SupportsImages:         m.SupportsImages,
+			CanReason:              m.CanReason,
+			CostPer1MIn:            m.CostPer1MIn,
+			CostPer1MOut:           m.CostPer1MOut,
+		})
+	}
+	return out
+}
+
+// mergeModels appends discovered models to the existing list, skipping any
+// whose ID is already present (user-specified models win).
+func mergeModels(existing, discovered []ModelInfo) []ModelInfo {
+	seen := make(map[string]bool, len(existing))
+	out := make([]ModelInfo, 0, len(existing)+len(discovered))
+	for _, m := range existing {
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	for _, m := range discovered {
+		if seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	return out
 }
 
 func (c *Config) setDefaults(workingDir, dataDir string) {
@@ -653,51 +576,14 @@ func (c *Config) applyLSPDefaults() {
 	}
 }
 
-func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (largeModel SelectedModel, smallModel SelectedModel, err error) {
-	if len(knownProviders) == 0 && c.Providers.Len() == 0 {
+func (c *Config) defaultModelSelection() (largeModel SelectedModel, smallModel SelectedModel, err error) {
+	if c.Providers.Len() == 0 {
 		err = fmt.Errorf("no providers configured, please configure at least one provider")
 		return largeModel, smallModel, err
 	}
 
-	// Use the first provider enabled based on the known providers order
-	// if no provider found that is known use the first provider configured
-	for _, p := range knownProviders {
-		providerConfig, ok := c.Providers.Get(string(p.ID))
-		if !ok || providerConfig.Disable {
-			continue
-		}
-		defaultLargeModel := c.GetModel(string(p.ID), p.DefaultLargeModelID)
-		if defaultLargeModel == nil {
-			slog.Warn("Default large model %s not found for provider %s", p.DefaultLargeModelID, p.ID)
-			if len(providerConfig.Models) == 0 {
-				return largeModel, smallModel, fmt.Errorf("default large model %s not found for provider %s", p.DefaultLargeModelID, p.ID)
-			}
-			defaultLargeModel = &providerConfig.Models[0]
-		}
-		largeModel = SelectedModel{
-			Provider:        string(p.ID),
-			Model:           defaultLargeModel.ID,
-			MaxTokens:       defaultLargeModel.DefaultMaxTokens,
-			ReasoningEffort: defaultLargeModel.DefaultReasoningEffort,
-		}
-
-		defaultSmallModel := c.GetModel(string(p.ID), p.DefaultSmallModelID)
-		if defaultSmallModel == nil {
-			slog.Warn("Default small model %s not found for provider %s", p.DefaultSmallModelID, p.ID)
-			if len(providerConfig.Models) == 0 {
-				return largeModel, smallModel, fmt.Errorf("default small model %s not found for provider %s", p.DefaultSmallModelID, p.ID)
-			}
-			defaultSmallModel = &providerConfig.Models[0]
-		}
-		smallModel = SelectedModel{
-			Provider:        string(p.ID),
-			Model:           defaultSmallModel.ID,
-			MaxTokens:       defaultSmallModel.DefaultMaxTokens,
-			ReasoningEffort: defaultSmallModel.DefaultReasoningEffort,
-		}
-		return largeModel, smallModel, err
-	}
-
+	// Without an embedded vendor catalog, fall back to the first enabled
+	// provider (sorted by ID for stable ordering).
 	enabledProviders := c.EnabledProviders()
 	slices.SortFunc(enabledProviders, func(a, b ProviderConfig) int {
 		return strings.Compare(a.ID, b.ID)
@@ -742,9 +628,9 @@ type resolvedModels struct {
 // invalid. It is pure resolution logic: it does not mutate the store or
 // touch disk. The caller assigns the results to c.Models and persists any
 // fallback corrections as appropriate.
-func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (resolvedModels, error) {
+func resolveSelectedModels(cfg *Config) (resolvedModels, error) {
 	var result resolvedModels
-	defaultLarge, defaultSmall, err := cfg.defaultModelSelection(knownProviders)
+	defaultLarge, defaultSmall, err := cfg.defaultModelSelection()
 	if err != nil {
 		return result, fmt.Errorf("failed to select default models: %w", err)
 	}
@@ -835,18 +721,11 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 	}
 
 	// When small isn't explicitly configured and the provider isn't a
-	// known built-in, use the large model as the small model. This
+	// configured provider, use the large model as the small model. This
 	// prevents two different models from being requested concurrently
 	// for local/openai-compat providers.
 	if !smallModelConfigured {
-		isKnownProvider := false
-		for _, kp := range knownProviders {
-			if string(kp.ID) == small.Provider {
-				isKnownProvider = true
-				break
-			}
-		}
-		if !isKnownProvider {
+		if _, ok := cfg.Providers.Get(small.Provider); !ok {
 			slog.Warn("Using large model as small model for unknown provider", "provider", large.Provider, "model", large.Model)
 			small = large
 		}

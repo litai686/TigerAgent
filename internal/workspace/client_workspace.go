@@ -223,8 +223,8 @@ func (w *ClientWorkspace) AgentModel() AgentModel {
 		return AgentModel{}
 	}
 	return AgentModel{
-		CatwalkCfg: info.Model,
-		ModelCfg:   info.ModelCfg,
+		ModelInfo: info.Model,
+		ModelCfg:  info.ModelCfg,
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/openaicompat"
 	"charm.land/x/vcr"
@@ -19,6 +18,7 @@ import (
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/history"
+	"github.com/charmbracelet/crush/internal/llm"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -96,20 +96,79 @@ func testEnv(t *testing.T) fakeEnv {
 	}
 }
 
+// fantasyRunner adapts a fantasy.LanguageModel into an llm.ModelRunner so the
+// config-driven native agent loop (runMainLoopWithLLM) can drive scripted test
+// models without a live HTTP transport. It forwards streamed text/reasoning/
+// finish parts to the llm.Handlers contract the loop expects. The underlying
+// model is scripted for unit tests, so the request payload is ignored; the
+// loop still receives a complete AgentResult ending in a stop/finish.
+type fantasyRunner struct {
+	model fantasy.LanguageModel
+}
+
+func (r *fantasyRunner) Stream(ctx context.Context, req *llm.Request, h llm.Handlers) error {
+	sr, err := r.model.Stream(ctx, fantasy.Call{})
+	if err != nil {
+		return err
+	}
+	for part := range sr {
+		switch part.Type {
+		case fantasy.StreamPartTypeTextDelta:
+			if h.TextDelta != nil {
+				if e := h.TextDelta("", part.Delta); e != nil {
+					return e
+				}
+			}
+		case fantasy.StreamPartTypeReasoningDelta:
+			if h.ReasoningDelta != nil {
+				if e := h.ReasoningDelta("", part.Delta); e != nil {
+					return e
+				}
+			}
+		case fantasy.StreamPartTypeFinish:
+			fr := llm.FinishReasonStop
+			if part.FinishReason == fantasy.FinishReasonToolCalls {
+				fr = llm.FinishReasonToolCalls
+			}
+			if h.StepFinish != nil {
+				usage := llm.Usage{}
+				if part.Usage.InputTokens > 0 || part.Usage.OutputTokens > 0 {
+					usage = llm.Usage{
+						PromptTokens:     int(part.Usage.InputTokens),
+						CompletionTokens: int(part.Usage.OutputTokens),
+					}
+				}
+				if e := h.StepFinish(llm.StepResult{FinishReason: fr, Usage: usage}); e != nil {
+					return e
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func testSessionAgent(env fakeEnv, large, small fantasy.LanguageModel, systemPrompt string, tools ...fantasy.AgentTool) SessionAgent {
 	largeModel := Model{
 		Model: large,
-		CatwalkCfg: catwalk.Model{
+		ModelInfo: config.ModelInfo{
 			ContextWindow:    200000,
 			DefaultMaxTokens: 10000,
 		},
 	}
 	smallModel := Model{
 		Model: small,
-		CatwalkCfg: catwalk.Model{
+		ModelInfo: config.ModelInfo{
 			ContextWindow:    200000,
 			DefaultMaxTokens: 10000,
 		},
+	}
+	// Drive the native agent loop through the fantasy model via the adapter so
+	// the same Run path is exercised in tests as in production.
+	if large != nil {
+		largeModel.Client = &fantasyRunner{model: large}
+	}
+	if small != nil {
+		smallModel.Client = &fantasyRunner{model: small}
 	}
 	agent := NewSessionAgent(SessionAgentOptions{
 		LargeModel:   largeModel,

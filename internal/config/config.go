@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
@@ -94,8 +93,8 @@ type ProviderConfig struct {
 	Name string `json:"name,omitempty" jsonschema:"description=Human-readable name for the provider,example=OpenAI"`
 	// The provider's API endpoint.
 	BaseURL string `json:"base_url,omitempty" jsonschema:"description=Base URL for the provider's API,format=uri,example=https://api.openai.com/v1"`
-	// The provider type, e.g. "openai", "anthropic", etc. if empty it defaults to openai.
-	Type catwalk.Type `json:"type,omitempty" jsonschema:"description=Provider type that determines the API format,default=openai"`
+	// The provider type, e.g. "openai", "anthropic", etc. if empty it defaults to openai-compat.
+	Protocol Protocol `json:"type,omitempty" jsonschema:"description=Provider protocol that determines the API format,default=openai-compat"`
 	// The provider's API key.
 	APIKey string `json:"api_key,omitempty" jsonschema:"description=API key for authentication with the provider,example=$OPENAI_API_KEY"`
 	// The original API key template before resolution (for re-resolution on auth errors).
@@ -141,37 +140,14 @@ type ProviderConfig struct {
 	AutoDiscoverModels *bool `json:"discover_models,omitempty" jsonschema:"description=Auto-discover models from /v1/models endpoint. When true with existing models they are merged (yours win),default=true"`
 
 	// The provider models
-	Models []catwalk.Model `json:"models,omitempty" jsonschema:"description=List of models available from this provider"`
-}
+	Models []ModelInfo `json:"models,omitempty" jsonschema:"description=List of models available from this provider"`
 
-// ToProvider converts the [ProviderConfig] to a [catwalk.Provider].
-func (c *ProviderConfig) ToProvider() catwalk.Provider {
-	// Convert config provider to provider.Provider format
-	provider := catwalk.Provider{
-		Name:   c.Name,
-		ID:     catwalk.InferenceProvider(c.ID),
-		Models: make([]catwalk.Model, len(c.Models)),
-	}
-
-	// Convert models
-	for i, model := range c.Models {
-		provider.Models[i] = catwalk.Model{
-			ID:                     model.ID,
-			Name:                   model.Name,
-			CostPer1MIn:            model.CostPer1MIn,
-			CostPer1MOut:           model.CostPer1MOut,
-			CostPer1MInCached:      model.CostPer1MInCached,
-			CostPer1MOutCached:     model.CostPer1MOutCached,
-			ContextWindow:          model.ContextWindow,
-			DefaultMaxTokens:       model.DefaultMaxTokens,
-			CanReason:              model.CanReason,
-			ReasoningLevels:        model.ReasoningLevels,
-			DefaultReasoningEffort: model.DefaultReasoningEffort,
-			SupportsImages:         model.SupportsImages,
-		}
-	}
-
-	return provider
+	// DefaultSmallModelID / DefaultLargeModelID are optional per-provider
+	// defaults used when the user selects one model but has not pinned the
+	// other. They replace the vendor-catalog defaults that previously lived
+	// in catwalk.
+	DefaultSmallModelID string `json:"default_small_model,omitempty" jsonschema:"description=Model ID to use as the small model when the user has not pinned one"`
+	DefaultLargeModelID string `json:"default_large_model,omitempty" jsonschema:"description=Model ID to use as the large model when the user has not pinned one"`
 }
 
 func (c *ProviderConfig) SetupGitHubCopilot() {
@@ -681,7 +657,7 @@ func (c *Config) IsConfigured() bool {
 	return len(c.EnabledProviders()) > 0
 }
 
-func (c *Config) GetModel(provider, model string) *catwalk.Model {
+func (c *Config) GetModel(provider, model string) *ModelInfo {
 	if providerConfig, ok := c.Providers.Get(provider); ok {
 		for _, m := range providerConfig.Models {
 			if m.ID == model {
@@ -703,7 +679,7 @@ func (c *Config) GetProviderForModel(modelType SelectedModelType) *ProviderConfi
 	return nil
 }
 
-func (c *Config) GetModelByType(modelType SelectedModelType) *catwalk.Model {
+func (c *Config) GetModelByType(modelType SelectedModelType) *ModelInfo {
 	model, ok := c.Models[modelType]
 	if !ok {
 		return nil
@@ -711,7 +687,7 @@ func (c *Config) GetModelByType(modelType SelectedModelType) *catwalk.Model {
 	return c.GetModel(model.Provider, model.Model)
 }
 
-func (c *Config) LargeModel() *catwalk.Model {
+func (c *Config) LargeModel() *ModelInfo {
 	model, ok := c.Models[SelectedModelTypeLarge]
 	if !ok {
 		return nil
@@ -719,7 +695,7 @@ func (c *Config) LargeModel() *catwalk.Model {
 	return c.GetModel(model.Provider, model.Model)
 }
 
-func (c *Config) SmallModel() *catwalk.Model {
+func (c *Config) SmallModel() *ModelInfo {
 	model, ok := c.Models[SelectedModelTypeSmall]
 	if !ok {
 		return nil
@@ -812,17 +788,17 @@ func (c *Config) SetupAgents() {
 
 func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 	var (
-		providerID = catwalk.InferenceProvider(c.ID)
+		providerID = c.ID
 		testURL    = ""
 		headers    = make(map[string]string)
 		apiKey, _  = resolver.ResolveValue(c.APIKey)
 	)
 
 	switch providerID {
-	case catwalk.InferenceProviderMiniMax, catwalk.InferenceProviderMiniMaxChina:
+	case "minimax", "minimax-china":
 		// NOTE: MiniMax has no good endpoint we can use to validate the API key.
 		return nil
-	case catwalk.InferenceProviderAlibabaSingapore:
+	case "alibaba-singapore":
 		// NOTE: Alibaba has no good endpoint we can use to validate the API key.
 		// Let's at least check the pattern.
 		if !strings.HasPrefix(apiKey, "sk-") {
@@ -831,27 +807,27 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 		return nil
 	}
 
-	switch c.Type {
-	case catwalk.TypeOpenAI, catwalk.TypeOpenAICompat, catwalk.TypeOpenRouter:
+	switch c.Protocol {
+	case ProtocolOpenAI, ProtocolOpenAICompat, ProtocolOpenRouter:
 		baseURL, _ := resolver.ResolveValue(c.BaseURL)
 		baseURL = cmp.Or(baseURL, "https://api.openai.com/v1")
 
 		switch providerID {
-		case catwalk.InferenceProviderOpenRouter:
+		case "openrouter":
 			testURL = baseURL + "/credits"
-		case catwalk.InferenceProviderOpenCodeGo:
+		case "opencode-go":
 			testURL = strings.Replace(baseURL, "/go", "", 1) + "/models"
 		default:
 			testURL = baseURL + "/models"
 		}
 
 		headers["Authorization"] = "Bearer " + apiKey
-	case catwalk.TypeAnthropic:
+	case ProtocolAnthropic:
 		baseURL, _ := resolver.ResolveValue(c.BaseURL)
 		baseURL = cmp.Or(baseURL, "https://api.anthropic.com/v1")
 
 		switch providerID {
-		case catwalk.InferenceKimiCoding:
+		case "kimi-coding":
 			testURL = baseURL + "/v1/models"
 		default:
 			testURL = baseURL + "/models"
@@ -859,11 +835,11 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 
 		headers["x-api-key"] = apiKey
 		headers["anthropic-version"] = "2023-06-01"
-	case catwalk.TypeGoogle:
+	case ProtocolGoogle:
 		baseURL, _ := resolver.ResolveValue(c.BaseURL)
 		baseURL = cmp.Or(baseURL, "https://generativelanguage.googleapis.com")
 		testURL = baseURL + "/v1beta/models?key=" + url.QueryEscape(apiKey)
-	case catwalk.TypeBedrock:
+	case ProtocolBedrock:
 		// NOTE: Bedrock has a `/foundation-models` endpoint that we could in
 		// theory use, but apparently the authorization is region-specific,
 		// so it's not so trivial.
@@ -871,7 +847,7 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 			return nil
 		}
 		return errors.New("not a valid bedrock api key")
-	case catwalk.TypeVercel:
+	case ProtocolVercel:
 		// NOTE: Vercel does not validate API keys on the `/models` endpoint.
 		if strings.HasPrefix(apiKey, "vck_") { // Vercel API keys
 			return nil
@@ -901,7 +877,7 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 	defer resp.Body.Close()
 
 	switch providerID {
-	case catwalk.InferenceProviderZAI:
+	case "zai":
 		if resp.StatusCode == http.StatusUnauthorized {
 			return fmt.Errorf("failed to connect to provider %s: %s", c.ID, resp.Status)
 		}

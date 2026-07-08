@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/bedrock"
@@ -64,7 +63,7 @@ func newTestCoordinator(t *testing.T, env fakeEnv, providerID string, providerCf
 func newMockAgent(providerID string, maxTokens int64, runFunc func(context.Context, SessionAgentCall) (*fantasy.AgentResult, error)) *mockSessionAgent {
 	return &mockSessionAgent{
 		model: Model{
-			CatwalkCfg: catwalk.Model{
+			ModelInfo: config.ModelInfo{
 				DefaultMaxTokens: maxTokens,
 			},
 			ModelCfg: config.SelectedModel{
@@ -218,7 +217,7 @@ func TestRunSubAgent(t *testing.T) {
 
 		agent := &mockSessionAgent{
 			model: Model{
-				CatwalkCfg: catwalk.Model{
+				ModelInfo: config.ModelInfo{
 					DefaultMaxTokens: 4096,
 				},
 				ModelCfg: config.SelectedModel{
@@ -491,15 +490,15 @@ func TestGetProviderOptionsReasoningEffort(t *testing.T) {
 	// must land under anthropic.Name so the Anthropic language model picks them up.
 	tests := []struct {
 		name         string
-		providerType catwalk.Type
+		providerType config.Protocol
 	}{
-		{"anthropic honors reasoning_effort", catwalk.Type(anthropic.Name)},
-		{"bedrock honors reasoning_effort", catwalk.Type(bedrock.Name)},
+		{"anthropic honors reasoning_effort", config.Protocol(anthropic.Name)},
+		{"bedrock honors reasoning_effort", config.Protocol(bedrock.Name)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			model := Model{
-				CatwalkCfg: catwalk.Model{
+				ModelInfo: config.ModelInfo{
 					ID:              "claude-opus-4-7",
 					CanReason:       true,
 					ReasoningLevels: []string{"max"},
@@ -509,7 +508,7 @@ func TestGetProviderOptionsReasoningEffort(t *testing.T) {
 					ReasoningEffort: "max",
 				},
 			}
-			providerCfg := config.ProviderConfig{ID: "test", Type: tc.providerType}
+			providerCfg := config.ProviderConfig{ID: "test", Protocol: config.Protocol(tc.providerType)}
 
 			opts := getProviderOptions(model, providerCfg)
 
@@ -525,7 +524,7 @@ func TestGetProviderOptionsReasoningEffort(t *testing.T) {
 
 func TestGetProviderOptionsReasoningEffortFallback(t *testing.T) {
 	model := Model{
-		CatwalkCfg: catwalk.Model{
+		ModelInfo: config.ModelInfo{
 			ID:              "glm-5.2",
 			CanReason:       true,
 			ReasoningLevels: []string{"high", "max"},
@@ -535,8 +534,8 @@ func TestGetProviderOptionsReasoningEffortFallback(t *testing.T) {
 		},
 	}
 	providerCfg := config.ProviderConfig{
-		ID:   string(catwalk.InferenceProviderZAI),
-		Type: openaicompat.Name,
+		ID:       "zai",
+		Protocol: config.Protocol(openaicompat.Name),
 	}
 
 	opts := getProviderOptions(model, providerCfg)

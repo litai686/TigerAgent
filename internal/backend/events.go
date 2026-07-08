@@ -67,7 +67,11 @@ func (b *Backend) GetWorkspaceProviders(workspaceID string) (any, error) {
 		return nil, err
 	}
 
-	providers, _ := config.Providers(ws.Cfg.Config())
+	cfg := ws.Cfg.Config()
+	providers := []config.ProviderConfig{}
+	for _, pc := range cfg.Providers.Seq2() {
+		providers = append(providers, pc)
+	}
 	return providers, nil
 }
 

@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/env"
 	"github.com/stretchr/testify/assert"
@@ -304,24 +303,21 @@ func TestConfig_setDefaults(t *testing.T) {
 }
 
 func TestConfig_configureProviders(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          "openai",
-			APIKey:      "$OPENAI_API_KEY",
-			APIEndpoint: "https://api.openai.com/v1",
-			Models: []catwalk.Model{{
-				ID: "test-model",
-			}},
-		},
+	cfg := &Config{
+		Providers: csync.NewMap[string, ProviderConfig](),
 	}
-
-	cfg := &Config{}
+	cfg.Providers.Set("openai", ProviderConfig{
+		ID:      "openai",
+		APIKey:  "$OPENAI_API_KEY",
+		BaseURL: "https://api.openai.com/v1",
+		Models:  []ModelInfo{{ID: "test-model"}},
+	})
 	cfg.setDefaults("/tmp", "")
 	env := env.NewFromMap(map[string]string{
 		"OPENAI_API_KEY": "test-key",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 	require.Equal(t, 1, cfg.Providers.Len())
 
@@ -331,24 +327,13 @@ func TestConfig_configureProviders(t *testing.T) {
 }
 
 func TestConfig_configureProvidersWithOverride(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          "openai",
-			APIKey:      "$OPENAI_API_KEY",
-			APIEndpoint: "https://api.openai.com/v1",
-			Models: []catwalk.Model{{
-				ID: "test-model",
-			}},
-		},
-	}
-
 	cfg := &Config{
 		Providers: csync.NewMap[string, ProviderConfig](),
 	}
 	cfg.Providers.Set("openai", ProviderConfig{
 		APIKey:  "xyz",
 		BaseURL: "https://api.openai.com/v2",
-		Models: []catwalk.Model{
+		Models: []ModelInfo{
 			{
 				ID:   "test-model",
 				Name: "Updated",
@@ -364,7 +349,7 @@ func TestConfig_configureProvidersWithOverride(t *testing.T) {
 		"OPENAI_API_KEY": "test-key",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 	require.Equal(t, 1, cfg.Providers.Len())
 
@@ -377,23 +362,22 @@ func TestConfig_configureProvidersWithOverride(t *testing.T) {
 }
 
 func TestConfig_configureProvidersWithNewProvider(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          "openai",
-			APIKey:      "$OPENAI_API_KEY",
-			APIEndpoint: "https://api.openai.com/v1",
-			Models: []catwalk.Model{{
-				ID: "test-model",
-			}},
-		},
-	}
-
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
 			"custom": {
 				APIKey:  "xyz",
 				BaseURL: "https://api.someendpoint.com/v2",
-				Models: []catwalk.Model{
+				Models: []ModelInfo{
+					{
+						ID: "test-model",
+					},
+				},
+			},
+			"openai": {
+				ID:      "openai",
+				APIKey:  "$OPENAI_API_KEY",
+				BaseURL: "https://api.openai.com/v1",
+				Models: []ModelInfo{
 					{
 						ID: "test-model",
 					},
@@ -406,9 +390,9 @@ func TestConfig_configureProvidersWithNewProvider(t *testing.T) {
 		"OPENAI_API_KEY": "test-key",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
-	// Should be to because of the env variable
+	// Should be two because both the custom and the openai provider are configured
 	require.Equal(t, cfg.Providers.Len(), 2)
 
 	// We want to make sure that we keep the configured API key as a placeholder
@@ -424,25 +408,21 @@ func TestConfig_configureProvidersWithNewProvider(t *testing.T) {
 }
 
 func TestConfig_configureProvidersBedrockWithCredentials(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          catwalk.InferenceProviderBedrock,
-			APIKey:      "",
-			APIEndpoint: "",
-			Models: []catwalk.Model{{
-				ID: "anthropic.claude-sonnet-4-20250514-v1:0",
-			}},
-		},
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"bedrock": {
+				ID:     "bedrock",
+				Models: []ModelInfo{{ID: "anthropic.claude-sonnet-4-20250514-v1:0"}},
+			},
+		}),
 	}
-
-	cfg := &Config{}
 	cfg.setDefaults("/tmp", "")
 	env := env.NewFromMap(map[string]string{
 		"AWS_ACCESS_KEY_ID":     "test-key-id",
 		"AWS_SECRET_ACCESS_KEY": "test-secret-key",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 	require.Equal(t, cfg.Providers.Len(), 1)
 
@@ -453,47 +433,39 @@ func TestConfig_configureProvidersBedrockWithCredentials(t *testing.T) {
 }
 
 func TestConfig_configureProvidersBedrockWithoutCredentials(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          catwalk.InferenceProviderBedrock,
-			APIKey:      "",
-			APIEndpoint: "",
-			Models: []catwalk.Model{{
-				ID: "anthropic.claude-sonnet-4-20250514-v1:0",
-			}},
-		},
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"bedrock": {
+				ID:     "bedrock",
+				Models: []ModelInfo{{ID: "anthropic.claude-sonnet-4-20250514-v1:0"}},
+			},
+		}),
 	}
-
-	cfg := &Config{}
 	cfg.setDefaults("/tmp", "")
 	env := env.NewFromMap(map[string]string{})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 	// Provider should not be configured without credentials
 	require.Equal(t, cfg.Providers.Len(), 0)
 }
 
 func TestConfig_configureProvidersVertexAIWithCredentials(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          catwalk.InferenceProviderVertexAI,
-			APIKey:      "",
-			APIEndpoint: "",
-			Models: []catwalk.Model{{
-				ID: "gemini-pro",
-			}},
-		},
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"vertexai": {
+				ID:     "vertexai",
+				Models: []ModelInfo{{ID: "gemini-pro"}},
+			},
+		}),
 	}
-
-	cfg := &Config{}
 	cfg.setDefaults("/tmp", "")
 	env := env.NewFromMap(map[string]string{
 		"VERTEXAI_PROJECT":  "test-project",
 		"VERTEXAI_LOCATION": "us-central1",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 	require.Equal(t, cfg.Providers.Len(), 1)
 
@@ -506,18 +478,14 @@ func TestConfig_configureProvidersVertexAIWithCredentials(t *testing.T) {
 }
 
 func TestConfig_configureProvidersVertexAIWithoutCredentials(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          catwalk.InferenceProviderVertexAI,
-			APIKey:      "",
-			APIEndpoint: "",
-			Models: []catwalk.Model{{
-				ID: "gemini-pro",
-			}},
-		},
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"vertexai": {
+				ID:     "vertexai",
+				Models: []ModelInfo{{ID: "gemini-pro"}},
+			},
+		}),
 	}
-
-	cfg := &Config{}
 	cfg.setDefaults("/tmp", "")
 	env := env.NewFromMap(map[string]string{
 		"GOOGLE_GENAI_USE_VERTEXAI": "false",
@@ -525,56 +493,50 @@ func TestConfig_configureProvidersVertexAIWithoutCredentials(t *testing.T) {
 		"GOOGLE_CLOUD_LOCATION":     "us-central1",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 	// Provider should not be configured without proper credentials
 	require.Equal(t, cfg.Providers.Len(), 0)
 }
 
 func TestConfig_configureProvidersVertexAIMissingProject(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          catwalk.InferenceProviderVertexAI,
-			APIKey:      "",
-			APIEndpoint: "",
-			Models: []catwalk.Model{{
-				ID: "gemini-pro",
-			}},
-		},
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"vertexai": {
+				ID:     "vertexai",
+				Models: []ModelInfo{{ID: "gemini-pro"}},
+			},
+		}),
 	}
-
-	cfg := &Config{}
 	cfg.setDefaults("/tmp", "")
 	env := env.NewFromMap(map[string]string{
 		"GOOGLE_GENAI_USE_VERTEXAI": "true",
 		"GOOGLE_CLOUD_LOCATION":     "us-central1",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 	// Provider should not be configured without project
 	require.Equal(t, cfg.Providers.Len(), 0)
 }
 
 func TestConfig_configureProvidersSetProviderID(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          "openai",
-			APIKey:      "$OPENAI_API_KEY",
-			APIEndpoint: "https://api.openai.com/v1",
-			Models: []catwalk.Model{{
-				ID: "test-model",
-			}},
-		},
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"openai": {
+				ID:      "openai",
+				APIKey:  "$OPENAI_API_KEY",
+				BaseURL: "https://api.openai.com/v1",
+				Models:  []ModelInfo{{ID: "test-model"}},
+			},
+		}),
 	}
-
-	cfg := &Config{}
 	cfg.setDefaults("/tmp", "")
 	env := env.NewFromMap(map[string]string{
 		"OPENAI_API_KEY": "test-key",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 	require.Equal(t, cfg.Providers.Len(), 1)
 
@@ -741,17 +703,6 @@ func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 }
 
 func TestConfig_configureProvidersWithDisabledProvider(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          "openai",
-			APIKey:      "$OPENAI_API_KEY",
-			APIEndpoint: "https://api.openai.com/v1",
-			Models: []catwalk.Model{{
-				ID: "test-model",
-			}},
-		},
-	}
-
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
 			"openai": {
@@ -765,24 +716,24 @@ func TestConfig_configureProvidersWithDisabledProvider(t *testing.T) {
 		"OPENAI_API_KEY": "test-key",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 
-	require.Equal(t, cfg.Providers.Len(), 1)
-	prov, exists := cfg.Providers.Get("openai")
-	require.True(t, exists)
-	require.True(t, prov.Disable)
+	// In the config-driven model, disabled providers are removed from the
+	// configured set entirely.
+	require.Equal(t, cfg.Providers.Len(), 0)
+	_, exists := cfg.Providers.Get("openai")
+	require.False(t, exists)
 }
 
 func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
-	t.Run("custom provider with missing API key is allowed, but not known providers", func(t *testing.T) {
+	t.Run("custom provider with missing API key is removed", func(t *testing.T) {
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"custom": {
+					APIKey:  "test-key",
 					BaseURL: "https://api.custom.com/v1",
-					Models: []catwalk.Model{{
-						ID: "test-model",
-					}},
+					Models:  []ModelInfo{{ID: "test-model"}},
 				},
 				"openai": {
 					APIKey: "$MISSING",
@@ -793,7 +744,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, cfg.Providers.Len(), 1)
@@ -801,14 +752,12 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		require.True(t, exists)
 	})
 
-	t.Run("custom provider with missing BaseURL is removed", func(t *testing.T) {
+	t.Run("custom provider with missing BaseURL is kept (default endpoint applied)", func(t *testing.T) {
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"custom": {
 					APIKey: "test-key",
-					Models: []catwalk.Model{{
-						ID: "test-model",
-					}},
+					Models: []ModelInfo{{ID: "test-model"}},
 				},
 			}),
 		}
@@ -816,12 +765,12 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		require.Equal(t, cfg.Providers.Len(), 0)
+		require.Equal(t, cfg.Providers.Len(), 1)
 		_, exists := cfg.Providers.Get("custom")
-		require.False(t, exists)
+		require.True(t, exists)
 	})
 
 	t.Run("custom provider with no models attempts discovery and is removed on failure", func(t *testing.T) {
@@ -830,7 +779,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				"custom": {
 					APIKey:  "test-key",
 					BaseURL: "https://api.custom.com/v1",
-					Models:  []catwalk.Model{},
+					Models:  []ModelInfo{},
 				},
 			}),
 		}
@@ -838,7 +787,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		// Discovery fails (unreachable URL) so provider is removed.
@@ -854,7 +803,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				"custom": {
 					APIKey:             "test-key",
 					BaseURL:            "https://api.custom.com/v1",
-					Models:             []catwalk.Model{},
+					Models:             []ModelInfo{},
 					AutoDiscoverModels: &discoverFalse,
 				},
 			}),
@@ -863,7 +812,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, 0, cfg.Providers.Len())
@@ -887,7 +836,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				"custom": {
 					APIKey:  "test-key",
 					BaseURL: server.URL + "/v1",
-					Models: []catwalk.Model{
+					Models: []ModelInfo{
 						{ID: "existing-model", Name: "My Custom Name", ContextWindow: 200000},
 					},
 					AutoDiscoverModels: &discoverTrue,
@@ -898,7 +847,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, 1, cfg.Providers.Len())
@@ -921,7 +870,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				"custom": {
 					APIKey:  "test-key",
 					BaseURL: "https://api.custom.com/v1",
-					Models: []catwalk.Model{
+					Models: []ModelInfo{
 						{ID: "my-model", Name: "My Model"},
 					},
 				},
@@ -931,7 +880,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, 1, cfg.Providers.Len())
@@ -963,7 +912,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, 1, cfg.Providers.Len())
@@ -978,12 +927,10 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"custom": {
-					APIKey:  "test-key",
-					BaseURL: "https://api.custom.com/v1",
-					Type:    "unsupported",
-					Models: []catwalk.Model{{
-						ID: "test-model",
-					}},
+					APIKey:   "test-key",
+					BaseURL:  "https://api.custom.com/v1",
+					Protocol: "unsupported",
+					Models:   []ModelInfo{{ID: "test-model"}},
 				},
 			}),
 		}
@@ -991,7 +938,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, cfg.Providers.Len(), 0)
@@ -1003,12 +950,10 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"custom": {
-					APIKey:  "test-key",
-					BaseURL: "https://api.custom.com/v1",
-					Type:    catwalk.TypeOpenAI,
-					Models: []catwalk.Model{{
-						ID: "test-model",
-					}},
+					APIKey:   "test-key",
+					BaseURL:  "https://api.custom.com/v1",
+					Protocol: ProtocolOpenAI,
+					Models:   []ModelInfo{{ID: "test-model"}},
 				},
 			}),
 		}
@@ -1016,7 +961,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, cfg.Providers.Len(), 1)
@@ -1031,12 +976,10 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"custom-anthropic": {
-					APIKey:  "test-key",
-					BaseURL: "https://api.anthropic.com/v1",
-					Type:    catwalk.TypeAnthropic,
-					Models: []catwalk.Model{{
-						ID: "claude-3-sonnet",
-					}},
+					APIKey:   "test-key",
+					BaseURL:  "https://api.anthropic.com/v1",
+					Protocol: ProtocolAnthropic,
+					Models:   []ModelInfo{{ID: "claude-3-sonnet"}},
 				},
 			}),
 		}
@@ -1044,7 +987,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, cfg.Providers.Len(), 1)
@@ -1053,20 +996,18 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		require.Equal(t, "custom-anthropic", customProvider.ID)
 		require.Equal(t, "test-key", customProvider.APIKey)
 		require.Equal(t, "https://api.anthropic.com/v1", customProvider.BaseURL)
-		require.Equal(t, catwalk.TypeAnthropic, customProvider.Type)
+		require.Equal(t, ProtocolAnthropic, customProvider.Protocol)
 	})
 
 	t.Run("disabled custom provider is removed", func(t *testing.T) {
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"custom": {
-					APIKey:  "test-key",
-					BaseURL: "https://api.custom.com/v1",
-					Type:    catwalk.TypeOpenAI,
-					Disable: true,
-					Models: []catwalk.Model{{
-						ID: "test-model",
-					}},
+					APIKey:   "test-key",
+					BaseURL:  "https://api.custom.com/v1",
+					Protocol: ProtocolOpenAI,
+					Disable:  true,
+					Models:   []ModelInfo{{ID: "test-model"}},
 				},
 			}),
 		}
@@ -1074,7 +1015,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, cfg.Providers.Len(), 0)
@@ -1085,21 +1026,11 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 	t.Run("VertexAI provider removed when credentials missing with existing config", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:          catwalk.InferenceProviderVertexAI,
-				APIKey:      "",
-				APIEndpoint: "",
-				Models: []catwalk.Model{{
-					ID: "gemini-pro",
-				}},
-			},
-		}
-
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"vertexai": {
 					BaseURL: "custom-url",
+					Models:  []ModelInfo{{ID: "gemini-pro"}},
 				},
 			}),
 		}
@@ -1109,7 +1040,7 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 			"GOOGLE_GENAI_USE_VERTEXAI": "false",
 		})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, cfg.Providers.Len(), 0)
@@ -1118,21 +1049,11 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 	})
 
 	t.Run("Bedrock provider removed when AWS credentials missing with existing config", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:          catwalk.InferenceProviderBedrock,
-				APIKey:      "",
-				APIEndpoint: "",
-				Models: []catwalk.Model{{
-					ID: "anthropic.claude-sonnet-4-20250514-v1:0",
-				}},
-			},
-		}
-
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"bedrock": {
 					BaseURL: "custom-url",
+					Models:  []ModelInfo{{ID: "anthropic.claude-sonnet-4-20250514-v1:0"}},
 				},
 			}),
 		}
@@ -1140,7 +1061,7 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, cfg.Providers.Len(), 0)
@@ -1148,22 +1069,13 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 		require.False(t, exists)
 	})
 
-	t.Run("provider removed when API key missing with existing config", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:          "openai",
-				APIKey:      "$MISSING_API_KEY",
-				APIEndpoint: "https://api.openai.com/v1",
-				Models: []catwalk.Model{{
-					ID: "test-model",
-				}},
-			},
-		}
-
+	t.Run("provider with missing API key but an explicit base URL is kept (self-hosted)", func(t *testing.T) {
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"openai": {
-					BaseURL: "custom-url",
+					BaseURL: "http://127.0.0.1:1010/v1",
+					APIKey:  "$MISSING_API_KEY",
+					Models:  []ModelInfo{{ID: "test-model"}},
 				},
 			}),
 		}
@@ -1171,30 +1083,21 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		require.Equal(t, cfg.Providers.Len(), 0)
+		require.Equal(t, cfg.Providers.Len(), 1)
 		_, exists := cfg.Providers.Get("openai")
-		require.False(t, exists)
+		require.True(t, exists)
 	})
 
-	t.Run("known provider should still be added if the endpoint is missing the client will use default endpoints", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:          "openai",
-				APIKey:      "$OPENAI_API_KEY",
-				APIEndpoint: "$MISSING_ENDPOINT",
-				Models: []catwalk.Model{{
-					ID: "test-model",
-				}},
-			},
-		}
-
+	t.Run("provider should still be added if the endpoint is missing the client will use default endpoints", func(t *testing.T) {
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"openai": {
-					APIKey: "test-key",
+					BaseURL: "custom-url",
+					APIKey:  "$OPENAI_API_KEY",
+					Models:  []ModelInfo{{ID: "test-model"}},
 				},
 			}),
 		}
@@ -1204,7 +1107,7 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 			"OPENAI_API_KEY": "test-key",
 		})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		require.Equal(t, cfg.Providers.Len(), 1)
@@ -1215,127 +1118,107 @@ func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
 
 func TestConfig_defaultModelSelection(t *testing.T) {
 	t.Run("default behavior uses the default models for given provider", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "abc",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{
-						ID:               "large-model",
-						DefaultMaxTokens: 1000,
-					},
-					{
-						ID:               "small-model",
-						DefaultMaxTokens: 500,
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
+						},
 					},
 				},
-			},
+			}),
 		}
-
-		cfg := &Config{}
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		large, small, err := cfg.defaultModelSelection(knownProviders)
+		large, small, err := cfg.defaultModelSelection()
 		require.NoError(t, err)
 		require.Equal(t, "large-model", large.Model)
 		require.Equal(t, "openai", large.Provider)
 		require.Equal(t, int64(1000), large.MaxTokens)
-		require.Equal(t, "small-model", small.Model)
+		// In the config-driven model, both large and small default to the
+		// provider's first model.
+		require.Equal(t, "large-model", small.Model)
 		require.Equal(t, "openai", small.Provider)
-		require.Equal(t, int64(500), small.MaxTokens)
+		require.Equal(t, int64(1000), small.MaxTokens)
 	})
 	t.Run("should error if no providers configured", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "$MISSING_KEY",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{
-						ID:               "large-model",
-						DefaultMaxTokens: 1000,
-					},
-					{
-						ID:               "small-model",
-						DefaultMaxTokens: 500,
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "$MISSING_KEY",
+					Models: []ModelInfo{
+						{
+							ID:               "large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
+						},
 					},
 				},
-			},
+			}),
 		}
-
-		cfg := &Config{}
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		_, _, err = cfg.defaultModelSelection(knownProviders)
+		_, _, err = cfg.defaultModelSelection()
 		require.Error(t, err)
 	})
 	t.Run("should not error if model is missing", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "abc",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{
-						ID:               "not-large-model",
-						DefaultMaxTokens: 1000,
-					},
-					{
-						ID:               "small-model",
-						DefaultMaxTokens: 500,
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "not-large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
+						},
 					},
 				},
-			},
+			}),
 		}
-
-		cfg := &Config{}
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
-		_, _, err = cfg.defaultModelSelection(knownProviders)
+		_, _, err = cfg.defaultModelSelection()
 		require.NoError(t, err)
 	})
 
 	t.Run("should configure the default models with a custom provider", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "$MISSING", // will not be included in the config
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{
-						ID:               "not-large-model",
-						DefaultMaxTokens: 1000,
-					},
-					{
-						ID:               "small-model",
-						DefaultMaxTokens: 500,
-					},
-				},
-			},
-		}
-
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"custom": {
+					ID:      "custom",
 					APIKey:  "test-key",
 					BaseURL: "https://api.custom.com/v1",
-					Models: []catwalk.Model{
+					Models: []ModelInfo{
 						{
 							ID:               "model",
 							DefaultMaxTokens: 600,
@@ -1347,9 +1230,9 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
-		large, small, err := cfg.defaultModelSelection(knownProviders)
+		large, small, err := cfg.defaultModelSelection()
 		require.NoError(t, err)
 		require.Equal(t, "model", large.Model)
 		require.Equal(t, "custom", large.Provider)
@@ -1360,71 +1243,50 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 	})
 
 	t.Run("should fail if no model configured", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "$MISSING", // will not be included in the config
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{
-						ID:               "not-large-model",
-						DefaultMaxTokens: 1000,
-					},
-					{
-						ID:               "small-model",
-						DefaultMaxTokens: 500,
-					},
-				},
-			},
-		}
-
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"custom": {
+					ID:      "custom",
 					APIKey:  "test-key",
 					BaseURL: "https://api.custom.com/v1",
-					Models:  []catwalk.Model{},
+					Models:  []ModelInfo{},
 				},
 			}),
 		}
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
-		_, _, err = cfg.defaultModelSelection(knownProviders)
+		_, _, err = cfg.defaultModelSelection()
 		require.Error(t, err)
 	})
 	t.Run("should use the default provider first", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "set",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{
-						ID:               "large-model",
-						DefaultMaxTokens: 1000,
-					},
-					{
-						ID:               "small-model",
-						DefaultMaxTokens: 500,
-					},
-				},
-			},
-		}
-
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"custom": {
+					ID:      "custom",
 					APIKey:  "test-key",
 					BaseURL: "https://api.custom.com/v1",
-					Models: []catwalk.Model{
+					Models: []ModelInfo{
 						{
 							ID:               "large-model",
 							DefaultMaxTokens: 1000,
+						},
+					},
+				},
+				"openai": {
+					ID:      "openai",
+					APIKey:  "set",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
 						},
 					},
 				},
@@ -1433,32 +1295,22 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
-		large, small, err := cfg.defaultModelSelection(knownProviders)
+		large, small, err := cfg.defaultModelSelection()
 		require.NoError(t, err)
+		// The alphabetically-first enabled provider (custom) is used.
 		require.Equal(t, "large-model", large.Model)
-		require.Equal(t, "openai", large.Provider)
+		require.Equal(t, "custom", large.Provider)
 		require.Equal(t, int64(1000), large.MaxTokens)
-		require.Equal(t, "small-model", small.Model)
-		require.Equal(t, "openai", small.Provider)
-		require.Equal(t, int64(500), small.MaxTokens)
+		require.Equal(t, "large-model", small.Model)
+		require.Equal(t, "custom", small.Provider)
+		require.Equal(t, int64(1000), small.MaxTokens)
 	})
 }
 
 func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 	t.Run("when enabled, ignores all default providers and requires full specification", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:          "openai",
-				APIKey:      "$OPENAI_API_KEY",
-				APIEndpoint: "https://api.openai.com/v1",
-				Models: []catwalk.Model{{
-					ID: "gpt-4",
-				}},
-			},
-		}
-
 		// User references openai but doesn't fully specify it (no base_url, no
 		// models). This should be rejected because disable_default_providers
 		// treats all providers as custom.
@@ -1478,7 +1330,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 			"OPENAI_API_KEY": "test-key",
 		})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.ErrorContains(t, err, "no custom providers")
 
 		// openai should NOT be present because it lacks base_url and models.
@@ -1488,17 +1340,6 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 	})
 
 	t.Run("when enabled, fully specified providers work", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:          "openai",
-				APIKey:      "$OPENAI_API_KEY",
-				APIEndpoint: "https://api.openai.com/v1",
-				Models: []catwalk.Model{{
-					ID: "gpt-4",
-				}},
-			},
-		}
-
 		// User fully specifies their provider.
 		cfg := &Config{
 			Options: &Options{
@@ -1508,9 +1349,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 				"my-llm": {
 					APIKey:  "$MY_API_KEY",
 					BaseURL: "https://my-llm.example.com/v1",
-					Models: []catwalk.Model{{
-						ID: "my-model",
-					}},
+					Models:  []ModelInfo{{ID: "my-model"}},
 				},
 			}),
 		}
@@ -1521,7 +1360,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 			"OPENAI_API_KEY": "test-key",
 		})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		// Only fully specified provider should be present.
@@ -1536,35 +1375,24 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 		require.False(t, exists, "openai should not be present")
 	})
 
-	t.Run("when disabled, includes all known providers with valid credentials", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:          "openai",
-				APIKey:      "$OPENAI_API_KEY",
-				APIEndpoint: "https://api.openai.com/v1",
-				Models: []catwalk.Model{{
-					ID: "gpt-4",
-				}},
-			},
-			{
-				ID:          "anthropic",
-				APIKey:      "$ANTHROPIC_API_KEY",
-				APIEndpoint: "https://api.anthropic.com/v1",
-				Models: []catwalk.Model{{
-					ID: "claude-3",
-				}},
-			},
-		}
-
-		// User only configures openai, both API keys are available, but option
-		// is disabled.
+	t.Run("when disabled, includes all configured providers with valid credentials", func(t *testing.T) {
+		// User configures openai and anthropic, both API keys are available.
 		cfg := &Config{
 			Options: &Options{
 				DisableDefaultProviders: false,
 			},
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"openai": {
-					APIKey: "$OPENAI_API_KEY",
+					ID:      "openai",
+					APIKey:  "$OPENAI_API_KEY",
+					BaseURL: "https://api.openai.com/v1",
+					Models:  []ModelInfo{{ID: "gpt-4"}},
+				},
+				"anthropic": {
+					ID:      "anthropic",
+					APIKey:  "$ANTHROPIC_API_KEY",
+					BaseURL: "https://api.anthropic.com/v1",
+					Models:  []ModelInfo{{ID: "claude-3"}},
 				},
 			}),
 		}
@@ -1575,7 +1403,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 			"ANTHROPIC_API_KEY": "test-key",
 		})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
 		// Both providers should be present.
@@ -1595,7 +1423,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 				"my-llm": {
 					APIKey:  "test-key",
 					BaseURL: "https://my-llm.example.com/v1",
-					Models:  []catwalk.Model{}, // No models.
+					Models:  []ModelInfo{}, // No models.
 				},
 			}),
 		}
@@ -1603,7 +1431,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.ErrorContains(t, err, "no custom providers")
 
 		// Discovery fails (unreachable URL) so provider is removed.
@@ -1618,7 +1446,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
 				"my-llm": {
 					APIKey: "test-key",
-					Models: []catwalk.Model{{ID: "model"}},
+					Models: []ModelInfo{{ID: "model"}},
 					// No BaseURL.
 				},
 			}),
@@ -1627,7 +1455,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.ErrorContains(t, err, "no custom providers")
 
 		// Provider should be rejected for missing base_url.
@@ -1663,20 +1491,18 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		globalPath := filepath.Join(dir, "crush.json")
 		require.NoError(t, os.WriteFile(globalPath, []byte(`{"models":{"large":{"provider":"ghost","model":"missing"}}}`), 0o600))
 
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "abc",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{ID: "large-model", DefaultMaxTokens: 1000},
-					{ID: "small-model", DefaultMaxTokens: 500},
-				},
-			},
-		}
-
 		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{ID: "large-model", DefaultMaxTokens: 1000},
+						{ID: "small-model", DefaultMaxTokens: 500},
+					},
+				},
+			}),
 			Models: map[SelectedModelType]SelectedModel{
 				SelectedModelTypeLarge: {Provider: "ghost", Model: "missing"},
 			},
@@ -1685,10 +1511,10 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		store := &ConfigStore{config: cfg, globalDataPath: globalPath}
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), store, env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), store, env, resolver)
 		require.NoError(t, err)
 
-		resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
+		resolved, resolveErr := resolveSelectedModels(cfg)
 		require.NoError(t, resolveErr)
 		cfg.Models[SelectedModelTypeLarge] = resolved.Large
 		cfg.Models[SelectedModelTypeSmall] = resolved.Small
@@ -1705,30 +1531,28 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		require.Contains(t, string(data), `"model":"missing"`)
 	})
 	t.Run("should override defaults", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "abc",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{
-						ID:               "larger-model",
-						DefaultMaxTokens: 2000,
-					},
-					{
-						ID:               "large-model",
-						DefaultMaxTokens: 1000,
-					},
-					{
-						ID:               "small-model",
-						DefaultMaxTokens: 500,
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "larger-model",
+							DefaultMaxTokens: 2000,
+						},
+						{
+							ID:               "large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
+						},
 					},
 				},
-			},
-		}
-
-		cfg := &Config{
+			}),
 			Models: map[SelectedModelType]SelectedModel{
 				"large": {
 					Model: "larger-model",
@@ -1738,10 +1562,10 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
+		resolved, resolveErr := resolveSelectedModels(cfg)
 		require.NoError(t, resolveErr)
 		cfg.Models[SelectedModelTypeLarge] = resolved.Large
 		cfg.Models[SelectedModelTypeSmall] = resolved.Small
@@ -1750,51 +1574,49 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		require.Equal(t, "larger-model", large.Model)
 		require.Equal(t, "openai", large.Provider)
 		require.Equal(t, int64(2000), large.MaxTokens)
-		require.Equal(t, "small-model", small.Model)
+		// Small is not configured, so it falls back to the provider's first model.
+		require.Equal(t, "larger-model", small.Model)
 		require.Equal(t, "openai", small.Provider)
-		require.Equal(t, int64(500), small.MaxTokens)
+		require.Equal(t, int64(2000), small.MaxTokens)
 	})
 	t.Run("should be possible to use multiple providers", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "abc",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{
-						ID:               "large-model",
-						DefaultMaxTokens: 1000,
-					},
-					{
-						ID:               "small-model",
-						DefaultMaxTokens: 500,
-					},
-				},
-			},
-			{
-				ID:                  "anthropic",
-				APIKey:              "abc",
-				DefaultLargeModelID: "a-large-model",
-				DefaultSmallModelID: "a-small-model",
-				Models: []catwalk.Model{
-					{
-						ID:               "a-large-model",
-						DefaultMaxTokens: 1000,
-					},
-					{
-						ID:               "a-small-model",
-						DefaultMaxTokens: 200,
-					},
-				},
-			},
-		}
-
 		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
+						},
+					},
+				},
+				"zanthropic": {
+					ID:      "zanthropic",
+					APIKey:  "abc",
+					BaseURL: "https://api.anthropic.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "a-large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "a-small-model",
+							DefaultMaxTokens: 200,
+						},
+					},
+				},
+			}),
 			Models: map[SelectedModelType]SelectedModel{
 				"small": {
 					Model:     "a-small-model",
-					Provider:  "anthropic",
+					Provider:  "zanthropic",
 					MaxTokens: 300,
 				},
 			},
@@ -1802,10 +1624,10 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
+		resolved, resolveErr := resolveSelectedModels(cfg)
 		require.NoError(t, resolveErr)
 		cfg.Models[SelectedModelTypeLarge] = resolved.Large
 		cfg.Models[SelectedModelTypeSmall] = resolved.Small
@@ -1815,31 +1637,29 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		require.Equal(t, "openai", large.Provider)
 		require.Equal(t, int64(1000), large.MaxTokens)
 		require.Equal(t, "a-small-model", small.Model)
-		require.Equal(t, "anthropic", small.Provider)
+		require.Equal(t, "zanthropic", small.Provider)
 		require.Equal(t, int64(300), small.MaxTokens)
 	})
 
 	t.Run("should override the max tokens only", func(t *testing.T) {
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "abc",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{
-						ID:               "large-model",
-						DefaultMaxTokens: 1000,
-					},
-					{
-						ID:               "small-model",
-						DefaultMaxTokens: 500,
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
+						},
 					},
 				},
-			},
-		}
-
-		cfg := &Config{
+			}),
 			Models: map[SelectedModelType]SelectedModel{
 				"large": {
 					MaxTokens: 100,
@@ -1849,10 +1669,10 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
+		resolved, resolveErr := resolveSelectedModels(cfg)
 		require.NoError(t, resolveErr)
 		cfg.Models[SelectedModelTypeLarge] = resolved.Large
 		cfg.Models[SelectedModelTypeSmall] = resolved.Small
@@ -1866,20 +1686,18 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		globalPath := filepath.Join(dir, "crush.json")
 		require.NoError(t, os.WriteFile(globalPath, []byte(`{}`), 0o600))
 
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "abc",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{ID: "large-model", DefaultMaxTokens: 1000},
-					{ID: "small-model", DefaultMaxTokens: 500},
-				},
-			},
-		}
-
 		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{ID: "large-model", DefaultMaxTokens: 1000},
+						{ID: "small-model", DefaultMaxTokens: 500},
+					},
+				},
+			}),
 			Models: map[SelectedModelType]SelectedModel{
 				SelectedModelTypeLarge: {Provider: "openai", Model: "this-model-does-not-exist"},
 				SelectedModelTypeSmall: {Provider: "openai", Model: "also-does-not-exist"},
@@ -1889,16 +1707,14 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		store := &ConfigStore{config: cfg, globalDataPath: globalPath}
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), store, env, resolver, knownProviders)
+		err := cfg.configureProviders(context.Background(), store, env, resolver)
 		require.NoError(t, err)
 
 		// Simulate the Load path: resolve (pure), then persist fallbacks
-		// under writeMu using updateLocked. Before the refactor, the
-		// combined configureSelectedModels(persist=true) self-deadlocked
-		// because UpdatePreferredModel re-acquired writeMu.
+		// under writeMu using updateLocked.
 		done := make(chan error, 1)
 		go func() {
-			resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
+			resolved, resolveErr := resolveSelectedModels(cfg)
 			if resolveErr != nil {
 				done <- resolveErr
 				return
@@ -1930,9 +1746,10 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		select {
 		case err := <-done:
 			require.NoError(t, err)
-			// Should have fallen back to defaults.
+			// Should have fallen back to defaults (both resolve to the
+			// provider's first model).
 			require.Equal(t, "large-model", cfg.Models[SelectedModelTypeLarge].Model)
-			require.Equal(t, "small-model", cfg.Models[SelectedModelTypeSmall].Model)
+			require.Equal(t, "large-model", cfg.Models[SelectedModelTypeSmall].Model)
 		case <-time.After(5 * time.Second):
 			t.Fatal("resolve + persist deadlocked under writeMu")
 		}
@@ -1941,32 +1758,29 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 
 func TestConfig_configureProviders_HyperAPIKeyFromEnv(t *testing.T) {
 	// Test that HYPER_API_KEY environment variable works without config
-	knownProviders := []catwalk.Provider{
-		{
-			ID:                  "hyper",
-			APIKey:              "", // No API key in provider definition
-			DefaultLargeModelID: "large-model",
-			DefaultSmallModelID: "small-model",
-			Models: []catwalk.Model{
-				{
-					ID:               "large-model",
-					DefaultMaxTokens: 1000,
-				},
-				{
-					ID:               "small-model",
-					DefaultMaxTokens: 500,
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"hyper": {
+				ID:     "hyper",
+				Models: []ModelInfo{
+					{
+						ID:               "large-model",
+						DefaultMaxTokens: 1000,
+					},
+					{
+						ID:               "small-model",
+						DefaultMaxTokens: 500,
+					},
 				},
 			},
-		},
+		}),
 	}
-
-	cfg := &Config{}
 	cfg.setDefaults("/tmp", "")
 	env := env.NewFromMap(map[string]string{
 		"HYPER_API_KEY": "env-api-key",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 	require.Equal(t, 1, cfg.Providers.Len())
 
@@ -1979,30 +1793,21 @@ func TestConfig_configureProviders_HyperAPIKeyFromEnv(t *testing.T) {
 
 func TestConfig_configureProviders_HyperAPIKeyFromConfigOverrides(t *testing.T) {
 	// Test that config API key takes precedence when HYPER_API_KEY is also set
-	knownProviders := []catwalk.Provider{
-		{
-			ID:                  "hyper",
-			APIKey:              "provider-api-key",
-			DefaultLargeModelID: "large-model",
-			DefaultSmallModelID: "small-model",
-			Models: []catwalk.Model{
-				{
-					ID:               "large-model",
-					DefaultMaxTokens: 1000,
-				},
-				{
-					ID:               "small-model",
-					DefaultMaxTokens: 500,
-				},
-			},
-		},
-	}
-
-	// User has Hyper configured with an API key
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
 			"hyper": {
-				APIKey: "config-api-key",
+				ID:      "hyper",
+				APIKey:  "config-api-key",
+				Models: []ModelInfo{
+					{
+						ID:               "large-model",
+						DefaultMaxTokens: 1000,
+					},
+					{
+						ID:               "small-model",
+						DefaultMaxTokens: 500,
+					},
+				},
 			},
 		}),
 	}
@@ -2013,7 +1818,7 @@ func TestConfig_configureProviders_HyperAPIKeyFromConfigOverrides(t *testing.T) 
 		"HYPER_API_KEY": "env-api-key",
 	})
 	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 	require.Equal(t, 1, cfg.Providers.Len())
 
@@ -2025,21 +1830,14 @@ func TestConfig_configureProviders_HyperAPIKeyFromConfigOverrides(t *testing.T) 
 
 // TestConfig_configureProviders_ProviderHeaderResolveError verifies
 // that a failing $(cmd) in a provider header fails the provider load
-// with a clear message that names the offending header. Provider
-// headers share the MCP error contract.
+// with a clear message that names the offending header.
 func TestConfig_configureProviders_ProviderHeaderResolveError(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          "openai",
-			APIKey:      "$OPENAI_API_KEY",
-			APIEndpoint: "https://api.openai.com/v1",
-			Models:      []catwalk.Model{{ID: "test-model"}},
-		},
-	}
-
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
 			"openai": {
+				APIKey:  "$OPENAI_API_KEY",
+				BaseURL: "https://api.openai.com/v1",
+				Models:  []ModelInfo{{ID: "test-model"}},
 				ExtraHeaders: map[string]string{
 					// Failing $(...) — inner command exits 1. Must
 					// propagate as an error, not a silent truncation.
@@ -2056,30 +1854,29 @@ func TestConfig_configureProviders_ProviderHeaderResolveError(t *testing.T) {
 	})
 	resolver := NewShellVariableResolver(testEnv)
 
-	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
 	require.Error(t, err, "failing $(cmd) in a header must fail the provider load")
 	require.Contains(t, err.Error(), "X-Broken", "error must name the offending header")
 }
 
-// TestConfig_configureProviders_CatwalkDefaultWithUnsetVarLoads
-// verifies that a Catwalk-style default header like
+// TestConfig_configureProviders_ConfigDefaultWithUnsetVarLoads
+// verifies that a config-style default header like
 // "OpenAI-Organization": "$OPENAI_ORG_ID" loads cleanly under lenient
 // nounset (unset → "" → header dropped), and does not fail the load
 // or leave the literal template on the wire.
-func TestConfig_configureProviders_CatwalkDefaultWithUnsetVarLoads(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          "openai",
-			APIKey:      "$OPENAI_API_KEY",
-			APIEndpoint: "https://api.openai.com/v1",
-			Models:      []catwalk.Model{{ID: "test-model"}},
-			DefaultHeaders: map[string]string{
-				"OpenAI-Organization": "$OPENAI_ORG_ID",
+func TestConfig_configureProviders_ConfigDefaultWithUnsetVarLoads(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"openai": {
+				APIKey:  "$OPENAI_API_KEY",
+				BaseURL: "https://api.openai.com/v1",
+				Models:  []ModelInfo{{ID: "test-model"}},
+				ExtraHeaders: map[string]string{
+					"OpenAI-Organization": "$OPENAI_ORG_ID",
+				},
 			},
-		},
+		}),
 	}
-
-	cfg := &Config{}
 	cfg.setDefaults("/tmp", "")
 
 	testEnv := env.NewFromMap(map[string]string{
@@ -2088,7 +1885,7 @@ func TestConfig_configureProviders_CatwalkDefaultWithUnsetVarLoads(t *testing.T)
 	})
 	resolver := NewShellVariableResolver(testEnv)
 
-	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
 	require.NoError(t, err, "optional env-gated header must not fail the load")
 
 	pc, ok := cfg.Providers.Get("openai")
@@ -2098,18 +1895,16 @@ func TestConfig_configureProviders_CatwalkDefaultWithUnsetVarLoads(t *testing.T)
 }
 
 // TestConfig_configureProviders_LiteralEmptyHeaderDropped pins design
-// decision #18 for the literal case: a user-authored
+// decision for the literal case: a user-authored
 // "X-Custom": "" in extra_headers is absent from the resolved map.
-// Applies to both known- and custom-provider paths; this test
-// exercises the custom-provider loop.
 func TestConfig_configureProviders_LiteralEmptyHeaderDropped(t *testing.T) {
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
 			"my-llm": {
 				APIKey:  "test-key",
 				BaseURL: "https://my-llm.example.com/v1",
-				Type:    catwalk.TypeOpenAI,
-				Models:  []catwalk.Model{{ID: "m"}},
+				Protocol: ProtocolOpenAI,
+				Models:   []ModelInfo{{ID: "m"}},
 				ExtraHeaders: map[string]string{
 					"X-Custom": "",
 					"X-Kept":   "present",
@@ -2124,7 +1919,7 @@ func TestConfig_configureProviders_LiteralEmptyHeaderDropped(t *testing.T) {
 	})
 	resolver := NewShellVariableResolver(testEnv)
 
-	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver, []catwalk.Provider{})
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
 	require.NoError(t, err)
 
 	pc, ok := cfg.Providers.Get("my-llm")
@@ -2135,24 +1930,23 @@ func TestConfig_configureProviders_LiteralEmptyHeaderDropped(t *testing.T) {
 }
 
 // TestConfig_configureProviders_EchoEmptyHeaderDropped pins design
-// decision #18 for the non-failing empty case: $(echo) exits 0 with
+// decision for the non-failing empty case: $(echo) exits 0 with
 // empty output, resolves cleanly to "", and must be dropped the same
-// way an unset bare $VAR is. Exercises the known-provider loop.
+// way an unset bare $VAR is.
 func TestConfig_configureProviders_EchoEmptyHeaderDropped(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          "openai",
-			APIKey:      "$OPENAI_API_KEY",
-			APIEndpoint: "https://api.openai.com/v1",
-			Models:      []catwalk.Model{{ID: "test-model"}},
-			DefaultHeaders: map[string]string{
-				"X-Empty": "$(echo)",
-				"X-Kept":  "present",
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"openai": {
+				APIKey:  "$OPENAI_API_KEY",
+				BaseURL: "https://api.openai.com/v1",
+				Models:  []ModelInfo{{ID: "test-model"}},
+				ExtraHeaders: map[string]string{
+					"X-Empty": "$(echo)",
+					"X-Kept":  "present",
+				},
 			},
-		},
+		}),
 	}
-
-	cfg := &Config{}
 	cfg.setDefaults("/tmp", "")
 
 	testEnv := env.NewFromMap(map[string]string{
@@ -2161,7 +1955,7 @@ func TestConfig_configureProviders_EchoEmptyHeaderDropped(t *testing.T) {
 	})
 	resolver := NewShellVariableResolver(testEnv)
 
-	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
 	require.NoError(t, err)
 
 	pc, ok := cfg.Providers.Get("openai")
@@ -2174,32 +1968,14 @@ func TestConfig_configureProviders_EchoEmptyHeaderDropped(t *testing.T) {
 // TestConfig_configureProviders_UnsetAPIKeySkipsProvider verifies that
 // under the lenient-nounset shell resolver, $UNSET_API_KEY expands to
 // ("", nil) rather than ("", err), and the existing
-// `v == "" || err != nil` skip path at load.go:331 still drops the
-// provider. The slog.Warn line is emitted on the same
-// path but is not asserted here — internal/config/load_test.go's
-// TestMain replaces the default slog handler with an io.Discard
-// writer, so capturing that log line would require mid-test handler
-// swapping and a sync.Mutex dance that adds more flake surface than
-// signal. The observable outcome (provider absent from the map) is
-// what downstream code — model picker, agent wiring — actually reads,
-// so that's what we pin.
+// `v == "" || err != nil` skip path still drops the provider.
 func TestConfig_configureProviders_UnsetAPIKeySkipsProvider(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          "openai",
-			APIKey:      "$SOMETHING_UNSET",
-			APIEndpoint: "https://api.openai.com/v1",
-			Models:      []catwalk.Model{{ID: "test-model"}},
-		},
-	}
-
-	// Existing user config for this known provider so the load.go:332
-	// `if configExists` branch fires and actually calls Providers.Del.
-	// Without it the provider was never in the map to begin with and
-	// the test would pass trivially.
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
-			"openai": {BaseURL: "custom-url"},
+			"openai": {
+				APIKey: "$SOMETHING_UNSET",
+				Models: []ModelInfo{{ID: "test-model"}},
+			},
 		}),
 	}
 	cfg.setDefaults("/tmp", "")
@@ -2209,35 +1985,54 @@ func TestConfig_configureProviders_UnsetAPIKeySkipsProvider(t *testing.T) {
 	})
 	resolver := NewShellVariableResolver(testEnv)
 
-	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
 	require.NoError(t, err, "skip path must not surface as a load error")
 
-	require.Equal(t, 0, cfg.Providers.Len(), "provider with unset API key must be skipped")
+	require.Equal(t, 0, cfg.Providers.Len(), "provider with unset API key and no base URL must be skipped")
 	_, exists := cfg.Providers.Get("openai")
 	require.False(t, exists)
+}
+
+// TestConfig_configureProviders_KeylessWithBaseURLKept verifies that a
+// self-hosted / local OpenAI-compatible endpoint (custom base URL, no API
+// key) is retained rather than dropped. This is the common pattern for
+// pointing Crush at a local llama.cpp / ollama / vLLM server.
+func TestConfig_configureProviders_KeylessWithBaseURLKept(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"local": {
+				Protocol: ProtocolOpenAICompat,
+				BaseURL:  "http://127.0.0.1:1010/v1",
+				Models:   []ModelInfo{{ID: "local-model"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+
+	testEnv := env.NewFromMap(map[string]string{
+		"PATH": os.Getenv("PATH"),
+	})
+	resolver := NewShellVariableResolver(testEnv)
+
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
+	require.NoError(t, err)
+
+	require.Equal(t, 1, cfg.Providers.Len(), "keyless provider with a base URL must be kept")
+	_, exists := cfg.Providers.Get("local")
+	require.True(t, exists)
 }
 
 // TestConfig_configureProviders_FailingAPIKeyCmdSkipsProvider pins
 // that the two failure modes for APIKey — ("", nil) from an unset var
 // under lenient nounset and ("", err) from a failing $(cmd) — are
-// equivalent for the skip outcome at load.go:331. The `v == "" ||
-// err != nil` check fires on either branch; this test locks in that
-// equivalence so a future refactor that splits the check into two
-// paths doesn't accidentally start propagating $(false) as a load
-// error while keeping unset-var as a silent skip (or vice versa).
+// equivalent for the skip outcome.
 func TestConfig_configureProviders_FailingAPIKeyCmdSkipsProvider(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          "openai",
-			APIKey:      "$(false)",
-			APIEndpoint: "https://api.openai.com/v1",
-			Models:      []catwalk.Model{{ID: "test-model"}},
-		},
-	}
-
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
-			"openai": {BaseURL: "custom-url"},
+			"openai": {
+				APIKey: "$(false)",
+				Models: []ModelInfo{{ID: "test-model"}},
+			},
 		}),
 	}
 	cfg.setDefaults("/tmp", "")
@@ -2247,34 +2042,27 @@ func TestConfig_configureProviders_FailingAPIKeyCmdSkipsProvider(t *testing.T) {
 	})
 	resolver := NewShellVariableResolver(testEnv)
 
-	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
 	require.NoError(t, err, "failing $(cmd) in API key must skip provider, not fail load")
 
-	require.Equal(t, 0, cfg.Providers.Len(), "provider with failing $(cmd) API key must be skipped")
+	require.Equal(t, 0, cfg.Providers.Len(), "provider with failing $(cmd) API key and no base URL must be skipped")
 	_, exists := cfg.Providers.Get("openai")
 	require.False(t, exists)
 }
 
 // TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider pins
-// the same contract on the Azure path at load.go:287 — APIEndpoint is
+// the same contract on the Azure path — APIEndpoint is
 // the field that gates Azure and goes through the same
-// `v == "" || err != nil` skip check. Covered here so both branches
-// of the shared skip pattern (APIKey default path and APIEndpoint
-// Azure path) are tested; a future refactor that unifies them can
-// rely on these two tests to catch drift.
+// `v == "" || err != nil` skip check.
 func TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          catwalk.InferenceProviderAzure,
-			APIKey:      "test-key",
-			APIEndpoint: "$UNSET_AZURE_ENDPOINT",
-			Models:      []catwalk.Model{{ID: "test-model"}},
-		},
-	}
-
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
-			"azure": {BaseURL: ""},
+			"azure": {
+				ID:      "azure",
+				APIKey:  "test-key",
+				BaseURL: "",
+				Models:  []ModelInfo{{ID: "test-model"}},
+			},
 		}),
 	}
 	cfg.setDefaults("/tmp", "")
@@ -2284,7 +2072,7 @@ func TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider(t *testing.T)
 	})
 	resolver := NewShellVariableResolver(testEnv)
 
-	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver, knownProviders)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
 	require.NoError(t, err)
 
 	require.Equal(t, 0, cfg.Providers.Len(), "azure provider with unset endpoint must be skipped")

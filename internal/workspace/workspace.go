@@ -9,7 +9,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/history"
@@ -52,8 +51,8 @@ type LSPEvent struct {
 
 // AgentModel holds the model information exposed to the UI.
 type AgentModel struct {
-	CatwalkCfg catwalk.Model
-	ModelCfg   config.SelectedModel
+	ModelInfo config.ModelInfo
+	ModelCfg  config.SelectedModel
 }
 
 // Workspace is the main abstraction consumed by the TUI and CLI. It

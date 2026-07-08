@@ -182,8 +182,8 @@ func (w *AppWorkspace) AgentModel() AgentModel {
 	}
 	m := w.app.AgentCoordinator.Model()
 	return AgentModel{
-		CatwalkCfg: m.CatwalkCfg,
-		ModelCfg:   m.ModelCfg,
+		ModelInfo: m.ModelInfo,
+		ModelCfg:  m.ModelCfg,
 	}
 }
 

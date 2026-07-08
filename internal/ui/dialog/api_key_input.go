@@ -10,7 +10,6 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -36,7 +35,7 @@ type APIKeyInput struct {
 	com          *common.Common
 	isOnboarding bool
 
-	provider  catwalk.Provider
+	provider  config.ProviderConfig
 	model     config.SelectedModel
 	modelType config.SelectedModelType
 
@@ -58,7 +57,7 @@ var _ Dialog = (*APIKeyInput)(nil)
 func NewAPIKeyInput(
 	com *common.Common,
 	isOnboarding bool,
-	provider catwalk.Provider,
+	provider config.ProviderConfig,
 	model config.SelectedModel,
 	modelType config.SelectedModelType,
 ) (*APIKeyInput, tea.Cmd) {
@@ -285,11 +284,11 @@ func (m *APIKeyInput) verifyAPIKey() tea.Msg {
 	start := time.Now()
 
 	providerConfig := config.ProviderConfig{
-		ID:      string(m.provider.ID),
-		Name:    m.provider.Name,
-		APIKey:  m.input.Value(),
-		Type:    m.provider.Type,
-		BaseURL: m.provider.APIEndpoint,
+		ID:       m.provider.ID,
+		Name:     m.provider.Name,
+		APIKey:   m.input.Value(),
+		Protocol: m.provider.Protocol,
+		BaseURL:  m.provider.BaseURL,
 	}
 	err := providerConfig.TestConnection(m.com.Workspace.Resolver())
 
@@ -307,7 +306,7 @@ func (m *APIKeyInput) verifyAPIKey() tea.Msg {
 }
 
 func (m *APIKeyInput) saveKeyAndContinue() Action {
-	err := m.com.Workspace.SetProviderAPIKey(config.ScopeGlobal, string(m.provider.ID), m.input.Value())
+	err := m.com.Workspace.SetProviderAPIKey(config.ScopeGlobal, m.provider.ID, m.input.Value())
 	if err != nil {
 		return ActionCmd{util.ReportError(fmt.Errorf("failed to save API key: %w", err))}
 	}

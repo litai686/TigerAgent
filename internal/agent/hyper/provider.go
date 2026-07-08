@@ -4,35 +4,14 @@ package hyper
 import (
 	"cmp"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"charm.land/catwalk/pkg/catwalk"
 )
-
-//go:generate wget -O provider.json https://hyper.charm.land/v1/provider
-
-//go:embed provider.json
-var embedded []byte
-
-// Embedded returns the embedded Hyper provider.
-var Embedded = sync.OnceValue(func() catwalk.Provider {
-	var provider catwalk.Provider
-	if err := json.Unmarshal(embedded, &provider); err != nil {
-		slog.Error("Could not use embedded provider data", "err", err)
-	}
-	if e := os.Getenv("HYPER_URL"); e != "" {
-		provider.APIEndpoint = e + "/api/v1/fantasy"
-	}
-	return provider
-})
 
 const (
 	// Name is the default name of this meta provider.

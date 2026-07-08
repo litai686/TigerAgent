@@ -9,7 +9,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/oauth"
@@ -44,7 +43,7 @@ type OAuth struct {
 	com          *common.Common
 	isOnboarding bool
 
-	provider      catwalk.Provider
+	provider      config.ProviderConfig
 	model         config.SelectedModel
 	modelType     config.SelectedModelType
 	oAuthProvider OAuthProvider
@@ -75,7 +74,7 @@ var _ Dialog = (*OAuth)(nil)
 func newOAuth(
 	com *common.Common,
 	isOnboarding bool,
-	provider catwalk.Provider,
+	provider config.ProviderConfig,
 	model config.SelectedModel,
 	modelType config.SelectedModelType,
 	oAuthProvider OAuthProvider,
@@ -367,7 +366,7 @@ func (d *OAuth) copyCodeAndOpenURL() tea.Cmd {
 }
 
 func (m *OAuth) saveKeyAndContinue() Action {
-	err := m.com.Workspace.SetProviderAPIKey(config.ScopeGlobal, string(m.provider.ID), m.token)
+	err := m.com.Workspace.SetProviderAPIKey(config.ScopeGlobal, m.provider.ID, m.token)
 	if err != nil {
 		return ActionCmd{util.ReportError(fmt.Errorf("failed to save API key: %w", err))}
 	}

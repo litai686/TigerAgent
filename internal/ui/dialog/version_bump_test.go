@@ -3,7 +3,7 @@ package dialog
 import (
 	"testing"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -102,8 +102,8 @@ func TestModelItem_MutatorsBumpVersion(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	prov := catwalk.Provider{ID: "openai", Name: "OpenAI"}
-	model := catwalk.Model{ID: "gpt-4", Name: "GPT-4"}
+	prov := config.ProviderConfig{ID: "openai", Name: "OpenAI"}
+	model := config.ModelInfo{ID: "gpt-4", Name: "GPT-4"}
 	item := NewModelItem(&sty, prov, model, ModelTypeLarge, true)
 
 	requireBump(t, "SetFocused[true]", item, func() {

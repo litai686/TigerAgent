@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -65,8 +64,8 @@ func TestCrushInfo_Providers(t *testing.T) {
 	t.Parallel()
 
 	providers := csync.NewMap[string, config.ProviderConfig]()
-	providers.Set("openai", config.ProviderConfig{Models: make([]catwalk.Model, 8)})
-	providers.Set("anthropic", config.ProviderConfig{Models: make([]catwalk.Model, 12)})
+	providers.Set("openai", config.ProviderConfig{Models: make([]config.ModelInfo, 8)})
+	providers.Set("anthropic", config.ProviderConfig{Models: make([]config.ModelInfo, 12)})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
 	output := buildCrushInfo(cfg, nil, nil, nil, nil)
@@ -84,8 +83,8 @@ func TestCrushInfo_DisabledProvidersOmitted(t *testing.T) {
 	t.Parallel()
 
 	providers := csync.NewMap[string, config.ProviderConfig]()
-	providers.Set("openai", config.ProviderConfig{Disable: true, Models: make([]catwalk.Model, 8)})
-	providers.Set("anthropic", config.ProviderConfig{Models: make([]catwalk.Model, 12)})
+	providers.Set("openai", config.ProviderConfig{Disable: true, Models: make([]config.ModelInfo, 8)})
+	providers.Set("anthropic", config.ProviderConfig{Models: make([]config.ModelInfo, 12)})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
 	output := buildCrushInfo(cfg, nil, nil, nil, nil)
@@ -234,7 +233,7 @@ func TestCrushInfo_NoSecrets(t *testing.T) {
 	providers := csync.NewMap[string, config.ProviderConfig]()
 	providers.Set("openai", config.ProviderConfig{
 		APIKey: "sk-super-secret-key-12345",
-		Models: make([]catwalk.Model, 8),
+		Models: make([]config.ModelInfo, 8),
 	})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
@@ -248,9 +247,9 @@ func TestCrushInfo_DeterministicOrdering(t *testing.T) {
 	t.Parallel()
 
 	providers := csync.NewMap[string, config.ProviderConfig]()
-	providers.Set("zebra", config.ProviderConfig{Models: make([]catwalk.Model, 1)})
-	providers.Set("alpha", config.ProviderConfig{Models: make([]catwalk.Model, 2)})
-	providers.Set("middle", config.ProviderConfig{Models: make([]catwalk.Model, 3)})
+	providers.Set("zebra", config.ProviderConfig{Models: make([]config.ModelInfo, 1)})
+	providers.Set("alpha", config.ProviderConfig{Models: make([]config.ModelInfo, 2)})
+	providers.Set("middle", config.ProviderConfig{Models: make([]config.ModelInfo, 3)})
 
 	states := map[string]mcp.ClientInfo{
 		"z-mcp": {Name: "z-mcp", State: mcp.StateConnected, Counts: mcp.Counts{Tools: 1}},

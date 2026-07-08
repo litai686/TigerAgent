@@ -1,0 +1,211 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// sseServer returns an httptest server that replays the given SSE chunks and
+// then [DONE].
+func sseServer(t *testing.T, chunks ...string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		for _, c := range chunks {
+			_, _ = w.Write([]byte("data: " + c + "\n\n"))
+		}
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+}
+
+func textChunk(content, reasoning, finish string) string {
+	v := map[string]any{
+		"choices": []map[string]any{
+			{"delta": map[string]any{}, "finish_reason": finish},
+		},
+	}
+	if content != "" {
+		v["choices"].([]map[string]any)[0]["delta"] = map[string]any{"content": content}
+	}
+	if reasoning != "" {
+		v["choices"].([]map[string]any)[0]["delta"] = map[string]any{"reasoning_content": reasoning}
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func toolChunk(args string, finish string) string {
+	v := map[string]any{
+		"choices": []map[string]any{
+			{
+				"delta": map[string]any{
+					"tool_calls": []map[string]any{
+						{"index": 0, "id": "call_1", "function": map[string]any{"name": "read_file", "arguments": args}},
+					},
+				},
+				"finish_reason": finish,
+			},
+		},
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func usageChunk() string {
+	v := map[string]any{
+		"choices": []map[string]any{},
+		"usage":   map[string]any{"prompt_tokens": 5, "completion_tokens": 3},
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestStream_TextAndReasoning(t *testing.T) {
+	srv := sseServer(t,
+		textChunk("", "", ""),
+		textChunk("Hello ", "", ""),
+		textChunk("world", "", ""),
+		textChunk("", "thinking", ""),
+		textChunk("", "", "stop"),
+		usageChunk(),
+	)
+	defer srv.Close()
+
+	c := New(srv.URL, "test-key")
+	var text, reasoning strings.Builder
+	var finish FinishReason
+	var usage Usage
+	h := Handlers{
+		TextDelta:    func(_ string, s string) error { text.WriteString(s); return nil },
+		ReasoningDelta: func(_ string, s string) error { reasoning.WriteString(s); return nil },
+		StepFinish:   func(s StepResult) error { finish = s.FinishReason; usage = s.Usage; return nil },
+	}
+
+	req := &Request{Model: "gpt-test", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+	if err := c.Stream(context.Background(), req, h); err != nil {
+		t.Fatalf("stream error: %v", err)
+	}
+	if got := text.String(); got != "Hello world" {
+		t.Errorf("text = %q, want %q", got, "Hello world")
+	}
+	if got := reasoning.String(); got != "thinking" {
+		t.Errorf("reasoning = %q, want %q", got, "thinking")
+	}
+	if finish != FinishReasonStop {
+		t.Errorf("finish = %q, want stop", finish)
+	}
+	if usage.PromptTokens != 5 || usage.CompletionTokens != 3 {
+		t.Errorf("usage = %+v, want {5 3}", usage)
+	}
+}
+
+func TestStream_ToolCall(t *testing.T) {
+	// Arguments arrive in two pieces to exercise incremental accumulation.
+	srv := sseServer(t,
+		toolChunk(`{"path"`, ""),
+		toolChunk(`:"/etc/hosts"}`, "tool_calls"),
+		usageChunk(),
+	)
+	defer srv.Close()
+
+	c := New(srv.URL, "test-key")
+	var started, called bool
+	var name, input string
+	h := Handlers{
+		ToolInputStart: func(_, n string) error { started = true; name = n; return nil },
+		ToolCall: func(tc ToolCallContent) error {
+			called = true
+			name = tc.ToolName
+			input = string(tc.Input)
+			return nil
+		},
+		StepFinish: func(s StepResult) error {
+			if s.FinishReason != FinishReasonToolCalls {
+				t.Errorf("finish = %q, want tool_calls", s.FinishReason)
+			}
+			return nil
+		},
+	}
+
+	req := &Request{Model: "gpt-test", Messages: []Message{{Role: RoleUser, RawText: "read"}}}
+	if err := c.Stream(context.Background(), req, h); err != nil {
+		t.Fatalf("stream error: %v", err)
+	}
+	if !started || !called {
+		t.Fatalf("tool start/call not fired: start=%v call=%v", started, called)
+	}
+	if name != "read_file" {
+		t.Errorf("tool name = %q, want read_file", name)
+	}
+	want := `{"path":"/etc/hosts"}`
+	if strings.TrimSpace(input) != want {
+		t.Errorf("tool input = %q, want %q", input, want)
+	}
+}
+
+func TestStream_ServerError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"message":"boom"}}`))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "bad")
+	h := Handlers{}
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleUser, RawText: "x"}}}
+	err := c.Stream(context.Background(), req, h)
+	if err == nil {
+		t.Fatal("expected error for 500")
+	}
+	if e, ok := err.(*Error); !ok || !e.Retryable {
+		t.Errorf("expected retryable *Error, got %v", err)
+	}
+}
+
+func TestToWire_MessageShapes(t *testing.T) {
+	c := New("http://x", "")
+	req := &Request{
+		Model: "m",
+		Messages: []Message{
+			{Role: RoleSystem, RawText: "sys"},
+			{Role: RoleUser, Content: []ContentPart{{Type: PartText, Text: "hi"}}},
+			{Role: RoleUser, Content: []ContentPart{
+				{Type: PartText, Text: "look"},
+				{Type: PartImage, ImageURL: "https://x/i.png"},
+			}},
+			{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "c1", Name: "f", Input: json.RawMessage(`{"a":1}`)}}},
+			{Role: RoleTool, ToolCallID: "c1", RawText: "result"},
+		},
+		Tools: []Tool{{Name: "f", Description: "d", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+	}
+	w := c.toWire(req)
+	if len(w.Messages) != 5 {
+		t.Fatalf("messages = %d, want 5", len(w.Messages))
+	}
+	if w.Messages[0].Content != "sys" {
+		t.Errorf("system content not string: %#v", w.Messages[0].Content)
+	}
+	// Image message must be an array with an image_url part.
+	arr, ok := w.Messages[2].Content.([]wireContentPart)
+	if !ok || arr[1].ImageURL == nil || arr[1].ImageURL.URL != "https://x/i.png" {
+		t.Errorf("user image content wrong: %#v", w.Messages[2].Content)
+	}
+	if len(w.Messages[3].ToolCalls) != 1 || w.Messages[3].ToolCalls[0].Function.Arguments != `{"a":1}` {
+		t.Errorf("assistant tool_calls wrong: %#v", w.Messages[3].ToolCalls)
+	}
+	if w.Messages[4].ToolCallID != "c1" {
+		t.Errorf("tool message id wrong: %#v", w.Messages[4])
+	}
+	if len(w.Tools) != 1 || w.Tools[0].Function.Parameters == nil {
+		t.Errorf("tools wrong: %#v", w.Tools)
+	}
+}

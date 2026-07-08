@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,7 +38,7 @@ func TestDiscoverModels(t *testing.T) {
 	require.Equal(t, "model-b", models[1].ID)
 }
 
-func TestDiscoverModels_ExistingModelsWin(t *testing.T) {
+func TestDiscoverModels_SkipsExistingModelIDs(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
@@ -55,22 +54,17 @@ func TestDiscoverModels_ExistingModelsWin(t *testing.T) {
 		ID:      "test",
 		BaseURL: server.URL + "/v1",
 		APIKey:  "test-key",
-		ExistingModels: []catwalk.Model{
-			{ID: "model-a", Name: "My Custom Name", ContextWindow: 200000, CanReason: true},
-		},
+		// model-a is already configured by the user, so discovery
+		// must skip it and return only the newly discovered model-b.
+		ExistingModelIDs: []string{"model-a"},
 	}
 
 	models, err := DiscoverModels(context.Background(), cfg, &mockResolver{})
 	require.NoError(t, err)
-	require.Len(t, models, 2)
+	require.Len(t, models, 1)
 
-	require.Equal(t, "model-a", models[0].ID)
-	require.Equal(t, "My Custom Name", models[0].Name)
-	require.Equal(t, int64(200000), models[0].ContextWindow)
-	require.True(t, models[0].CanReason)
-
-	require.Equal(t, "model-b", models[1].ID)
-	require.Equal(t, "model-b", models[1].Name)
+	require.Equal(t, "model-b", models[0].ID)
+	require.Equal(t, "model-b", models[0].Name)
 }
 
 func TestDiscoverModels_HTTPError(t *testing.T) {

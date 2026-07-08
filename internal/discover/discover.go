@@ -8,9 +8,37 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"charm.land/catwalk/pkg/catwalk"
 )
+
+// Model is the catwalk-free representation of a discovered model. The
+// discover package intentionally defines its own model type rather than
+// reusing config.ModelInfo because config imports discover (so discover
+// cannot import config without creating an import cycle). config
+// converts between the two at the call boundary.
+type Model struct {
+	// ID is the model identifier returned by the provider's /models endpoint.
+	ID string `json:"id"`
+	// Name is a human-readable label; defaults to ID when empty.
+	Name string `json:"name,omitempty"`
+
+	// ContextWindow is the total token window (prompt + completion).
+	ContextWindow int64 `json:"context_window,omitempty"`
+	// DefaultMaxTokens caps a single response when not set by the user.
+	DefaultMaxTokens int64 `json:"default_max_tokens,omitempty"`
+	// DefaultReasoningEffort is the provider's default reasoning level.
+	DefaultReasoningEffort string `json:"default_reasoning_effort,omitempty"`
+	// ReasoningLevels enumerates the reasoning levels the model accepts.
+	ReasoningLevels []string `json:"reasoning_levels,omitempty"`
+
+	// SupportsImages indicates the model accepts image inputs.
+	SupportsImages bool `json:"supports_images,omitempty"`
+	// CanReason indicates the model supports a reasoning/thinking mode.
+	CanReason bool `json:"can_reason,omitempty"`
+
+	// CostPer1MIn / CostPer1MOut are used for usage cost estimation.
+	CostPer1MIn  float64 `json:"cost_per_1m_in,omitempty"`
+	CostPer1MOut float64 `json:"cost_per_1m_out,omitempty"`
+}
 
 // httpClient is shared across all discovery and enrichment calls. It
 // has a reasonable timeout so individual requests cannot block forever
@@ -80,9 +108,10 @@ type Config struct {
 	BaseURL      string
 	APIKey       string
 	ExtraHeaders map[string]string
-	// Existing models from config — IDs present in this list are skipped
-	// during discovery (user-specified models win).
-	ExistingModels []catwalk.Model
+	// ExistingModelIDs holds the model IDs already configured by the
+	// user. IDs present in this list are skipped during discovery so
+	// user-specified models take precedence.
+	ExistingModelIDs []string
 }
 
 // Resolver resolves variable references (e.g. $ENV_VAR) in config values.
@@ -102,9 +131,9 @@ type modelsResponse struct {
 // DiscoverModels fetches available models from the provider's /models endpoint.
 // It uses the provided context for cancellation and timeout; callers should set
 // a deadline (e.g. context.WithTimeout) to avoid blocking indefinitely.
-// Models whose IDs already appear in cfg.ExistingModels are skipped —
+// Models whose IDs already appear in cfg.ExistingModelIDs are skipped —
 // user-specified models take precedence.
-func DiscoverModels(ctx context.Context, cfg Config, resolver Resolver) ([]catwalk.Model, error) {
+func DiscoverModels(ctx context.Context, cfg Config, resolver Resolver) ([]Model, error) {
 	resp, err := doRequest(ctx, http.MethodGet, cfg.BaseURL, "/models", cfg.APIKey, cfg.ExtraHeaders, resolver, nil)
 	if err != nil {
 		return nil, fmt.Errorf("discover models for provider %s: %w", cfg.ID, err)
@@ -121,21 +150,18 @@ func DiscoverModels(ctx context.Context, cfg Config, resolver Resolver) ([]catwa
 	}
 
 	// Build set of existing model IDs to skip.
-	existing := make(map[string]struct{}, len(cfg.ExistingModels))
-	for _, m := range cfg.ExistingModels {
-		existing[m.ID] = struct{}{}
+	existing := make(map[string]struct{}, len(cfg.ExistingModelIDs))
+	for _, id := range cfg.ExistingModelIDs {
+		existing[id] = struct{}{}
 	}
 
-	// Start with user-specified models.
-	result := make([]catwalk.Model, len(cfg.ExistingModels))
-	copy(result, cfg.ExistingModels)
-
-	// Append discovered models not already in the list.
+	// Append discovered models not already configured.
+	var result []Model
 	for _, e := range modelsResp.Data {
 		if _, ok := existing[e.ID]; ok {
 			continue
 		}
-		result = append(result, catwalk.Model{
+		result = append(result, Model{
 			ID:   e.ID,
 			Name: e.ID,
 		})

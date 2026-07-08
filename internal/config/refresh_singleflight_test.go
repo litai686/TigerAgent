@@ -33,6 +33,7 @@ func newRefreshTestStore(t *testing.T, configPath string, exchange func(ctx cont
 	configContent := `{
 		"providers": {
 			"hyper": {
+				"api_key": "at0",
 				"oauth": {
 					"access_token": "at0",
 					"refresh_token": "rt0",
@@ -55,7 +56,6 @@ func newRefreshTestStore(t *testing.T, configPath string, exchange func(ctx cont
 	return &ConfigStore{
 		config:         &Config{Providers: providers},
 		globalDataPath: configPath,
-		workingDir:     filepath.Dir(configPath),
 		exchangeToken:  exchange,
 	}
 }

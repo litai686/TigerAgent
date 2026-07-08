@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/agent/notify"
@@ -28,6 +27,7 @@ import (
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/llm"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
@@ -214,12 +214,12 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 	}
 
 	model := c.currentAgent.Model()
-	maxTokens := model.CatwalkCfg.DefaultMaxTokens
+	maxTokens := model.ModelInfo.DefaultMaxTokens
 	if model.ModelCfg.MaxTokens != 0 {
 		maxTokens = model.ModelCfg.MaxTokens
 	}
 
-	if !model.CatwalkCfg.SupportsImages && attachments != nil {
+	if !model.ModelInfo.SupportsImages && attachments != nil {
 		// filter out image attachments
 		filteredAttachments := make([]message.Attachment, 0, len(attachments))
 		for _, att := range attachments {
@@ -317,18 +317,18 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 // It prefers the user-selected effort when valid, otherwise the model default when
 // valid, and finally falls back to the first configured reasoning level.
 func effectiveReasoningEffort(model Model) string {
-	if !model.CatwalkCfg.CanReason {
+	if !model.ModelInfo.CanReason {
 		return ""
 	}
 
-	if effort := model.ModelCfg.ReasoningEffort; effort != "" && slices.Contains(model.CatwalkCfg.ReasoningLevels, effort) {
+	if effort := model.ModelCfg.ReasoningEffort; effort != "" && slices.Contains(model.ModelInfo.ReasoningLevels, effort) {
 		return effort
 	}
-	if effort := model.CatwalkCfg.DefaultReasoningEffort; effort != "" && slices.Contains(model.CatwalkCfg.ReasoningLevels, effort) {
+	if effort := model.ModelInfo.DefaultReasoningEffort; effort != "" && slices.Contains(model.ModelInfo.ReasoningLevels, effort) {
 		return effort
 	}
-	if len(model.CatwalkCfg.ReasoningLevels) > 0 {
-		return model.CatwalkCfg.ReasoningLevels[0]
+	if len(model.ModelInfo.ReasoningLevels) > 0 {
+		return model.ModelInfo.ReasoningLevels[0]
 	}
 	return ""
 }
@@ -354,8 +354,8 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 		}
 	}
 
-	if model.CatwalkCfg.Options.ProviderOptions != nil {
-		data, err := json.Marshal(model.CatwalkCfg.Options.ProviderOptions)
+	if model.ModelInfo.Options.ProviderOptions != nil {
+		data, err := json.Marshal(model.ModelInfo.Options.ProviderOptions)
 		if err == nil {
 			catwalkOpts = data
 		}
@@ -382,18 +382,18 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 	}
 
 	reasoningEffort := effectiveReasoningEffort(model)
-	shouldSetEffort := model.CatwalkCfg.CanReason &&
+	shouldSetEffort := model.ModelInfo.CanReason &&
 		reasoningEffort != "" &&
-		slices.Contains(model.CatwalkCfg.ReasoningLevels, reasoningEffort)
+		slices.Contains(model.ModelInfo.ReasoningLevels, reasoningEffort)
 
-	switch providerCfg.Type {
+	switch providerCfg.Protocol {
 	case openai.Name, azure.Name:
 		_, hasReasoningEffort := mergedOptions["reasoning_effort"]
 		if !hasReasoningEffort && shouldSetEffort {
 			mergedOptions["reasoning_effort"] = reasoningEffort
 		}
-		if openai.IsResponsesModel(model.CatwalkCfg.ID) {
-			if openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
+		if openai.IsResponsesModel(model.ModelInfo.ID) {
+			if openai.IsResponsesReasoningModel(model.ModelInfo.ID) {
 				mergedOptions["reasoning_summary"] = "auto"
 				mergedOptions["include"] = []openai.IncludeType{openai.IncludeReasoningEncryptedContent}
 			}
@@ -416,11 +416,11 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 		)
 
 		switch providerCfg.ID {
-		case string(catwalk.InferenceProviderAlibabaSingapore):
+		case "alibaba-singapore":
 			switch {
 			case !hasEffort && shouldSetEffort:
 				extraBody["reasoning_effort"] = reasoningEffort
-			case !hasThink && model.CatwalkCfg.CanReason:
+			case !hasThink && model.ModelInfo.CanReason:
 				if model.ModelCfg.Think {
 					extraBody["thinking"] = map[string]any{"type": "enabled"}
 				} else {
@@ -472,7 +472,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 	case google.Name:
 		_, hasReasoning := mergedOptions["thinking_config"]
 		if !hasReasoning {
-			if strings.HasPrefix(model.CatwalkCfg.ID, "gemini-2") {
+			if strings.HasPrefix(model.ModelInfo.ID, "gemini-2") {
 				mergedOptions["thinking_config"] = map[string]any{
 					"thinking_budget":  2000,
 					"include_thoughts": true,
@@ -495,7 +495,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 		_, hasReasoningEffort := mergedOptions["reasoning_effort"]
 		if !hasReasoningEffort && shouldSetEffort {
 			switch providerCfg.ID {
-			case string(catwalk.InferenceProviderIoNet):
+			case "ionet":
 				extraBody["reasoning"] = map[string]string{"effort": reasoningEffort}
 			default:
 				mergedOptions["reasoning_effort"] = reasoningEffort
@@ -509,8 +509,8 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 		switch providerCfg.ID {
 		case hyper.Name:
 			extraBody["thinking"] = model.ModelCfg.Think
-		case string(catwalk.InferenceProviderIoNet):
-			if _, ok := extraBody["reasoning"]; !ok && model.CatwalkCfg.CanReason {
+		case "ionet":
+			if _, ok := extraBody["reasoning"]; !ok && model.ModelInfo.CanReason {
 				if model.ModelCfg.Think {
 					extraBody["reasoning"] = map[string]string{"effort": "medium"}
 				} else {
@@ -518,14 +518,14 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 				}
 			}
 
-		case string(catwalk.InferenceProviderZAI), string(catwalk.InferenceProviderDeepSeek):
+		case "zai", "deepseek":
 			if model.ModelCfg.Think || reasoningEffort != "" {
 				extraBody["thinking"] = map[string]any{"type": "enabled"}
 			} else {
 				extraBody["thinking"] = map[string]any{"type": "disabled"}
 			}
 
-		case string(catwalk.InferenceProviderFireworks):
+		case "fireworks":
 			// NOTE: Fireworks break if we set both `reasoning_effort` and `thinking`.
 			if reasoningEffort == "" {
 				if model.ModelCfg.Think {
@@ -535,13 +535,13 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 				}
 			}
 
-		case string(catwalk.InferenceProviderBaseten):
+		case "baseten":
 			extraBody["chat_template_args"] = map[string]any{
 				"enable_thinking": model.ModelCfg.Think || reasoningEffort != "",
 			}
 
-		case string(catwalk.InferenceProviderAlibabaSingapore), string(catwalk.InferenceProviderAlibabaUS):
-			if model.CatwalkCfg.CanReason {
+		case "alibaba-singapore", "alibaba-us":
+			if model.ModelInfo.CanReason {
 				extraBody["enable_thinking"] = model.ModelCfg.Think
 			}
 		}
@@ -556,7 +556,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 	default:
 		// Known custom providers (litellm, ollama, omlx) are
 		// openai-compat under the hood.
-		if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
+		if discover.IsKnownCustomProvider(string(providerCfg.Protocol)) {
 			parsed, err := openaicompat.ParseOptions(mergedOptions)
 			if err == nil {
 				options[openaicompat.Name] = parsed
@@ -569,11 +569,11 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 
 func mergeCallOptions(model Model, cfg config.ProviderConfig) (fantasy.ProviderOptions, *float64, *float64, *int64, *float64, *float64) {
 	modelOptions := getProviderOptions(model, cfg)
-	temp := cmp.Or(model.ModelCfg.Temperature, model.CatwalkCfg.Options.Temperature)
-	topP := cmp.Or(model.ModelCfg.TopP, model.CatwalkCfg.Options.TopP)
-	topK := cmp.Or(model.ModelCfg.TopK, model.CatwalkCfg.Options.TopK)
-	freqPenalty := cmp.Or(model.ModelCfg.FrequencyPenalty, model.CatwalkCfg.Options.FrequencyPenalty)
-	presPenalty := cmp.Or(model.ModelCfg.PresencePenalty, model.CatwalkCfg.Options.PresencePenalty)
+	temp := cmp.Or(model.ModelCfg.Temperature, model.ModelInfo.Options.Temperature)
+	topP := cmp.Or(model.ModelCfg.TopP, model.ModelInfo.Options.TopP)
+	topK := cmp.Or(model.ModelCfg.TopK, model.ModelInfo.Options.TopK)
+	freqPenalty := cmp.Or(model.ModelCfg.FrequencyPenalty, model.ModelInfo.Options.FrequencyPenalty)
+	presPenalty := cmp.Or(model.ModelCfg.PresencePenalty, model.ModelInfo.Options.PresencePenalty)
 	return modelOptions, temp, topP, topK, freqPenalty, presPenalty
 }
 
@@ -600,7 +600,7 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 	})
 
 	c.readyWg.Go(func() error {
-		systemPrompt, err := prompt.Build(ctx, large.Model.Provider(), large.Model.Model(), c.cfg)
+		systemPrompt, err := prompt.Build(ctx, large.ModelCfg.Provider, large.ModelCfg.Model, c.cfg)
 		if err != nil {
 			return err
 		}
@@ -747,40 +747,32 @@ func (c *coordinator) buildAgentModels(ctx context.Context, isSubAgent bool) (Mo
 		return Model{}, Model{}, errLargeModelProviderNotConfigured
 	}
 
-	largeProvider, err := c.buildProvider(largeProviderCfg, largeModelCfg, isSubAgent)
-	if err != nil {
-		return Model{}, Model{}, err
-	}
-
 	smallProviderCfg, ok := c.cfg.Config().Providers.Get(smallModelCfg.Provider)
 	if !ok {
 		return Model{}, Model{}, errSmallModelProviderNotConfigured
 	}
 
-	smallProvider, err := c.buildProvider(smallProviderCfg, smallModelCfg, true)
-	if err != nil {
-		return Model{}, Model{}, err
-	}
+	var largeModelInfo *config.ModelInfo
+	var smallModelInfo *config.ModelInfo
 
-	var largeCatwalkModel *catwalk.Model
-	var smallCatwalkModel *catwalk.Model
-
-	for _, m := range largeProviderCfg.Models {
+	for i := range largeProviderCfg.Models {
+		m := &largeProviderCfg.Models[i]
 		if m.ID == largeModelCfg.Model {
-			largeCatwalkModel = &m
+			largeModelInfo = m
 		}
 	}
-	for _, m := range smallProviderCfg.Models {
+	for i := range smallProviderCfg.Models {
+		m := &smallProviderCfg.Models[i]
 		if m.ID == smallModelCfg.Model {
-			smallCatwalkModel = &m
+			smallModelInfo = m
 		}
 	}
 
-	if largeCatwalkModel == nil {
+	if largeModelInfo == nil {
 		return Model{}, Model{}, errLargeModelNotFound
 	}
 
-	if smallCatwalkModel == nil {
+	if smallModelInfo == nil {
 		return Model{}, Model{}, errSmallModelNotFound
 	}
 
@@ -795,26 +787,39 @@ func (c *coordinator) buildAgentModels(ctx context.Context, isSubAgent bool) (Mo
 		smallModelID += ":exacto"
 	}
 
-	largeModel, err := largeProvider.LanguageModel(ctx, largeModelID)
-	if err != nil {
-		return Model{}, Model{}, err
-	}
-	smallModel, err := smallProvider.LanguageModel(ctx, smallModelID)
-	if err != nil {
-		return Model{}, Model{}, err
+	return Model{
+			Client:    c.newLLMClient(largeProviderCfg, largeModelCfg),
+			ModelInfo: *largeModelInfo,
+			ModelCfg:  largeModelCfg,
+			FlatRate:  largeProviderCfg.FlatRate,
+		}, Model{
+			Client:    c.newLLMClient(smallProviderCfg, smallModelCfg),
+			ModelInfo: *smallModelInfo,
+			ModelCfg:  smallModelCfg,
+			FlatRate:  smallProviderCfg.FlatRate,
+		}, nil
+}
+
+// newLLMClient builds the config-driven, OpenAI-compatible client used by the
+// Phase 1 agentic loop. It speaks the standard /chat/completions protocol and
+// is not tied to any vendor SDK. For non-OpenAI-compatible providers the caller
+// should fall back to the fantasy.LanguageModel path.
+func (c *coordinator) newLLMClient(providerCfg config.ProviderConfig, modelCfg config.SelectedModel) *llm.Client {
+	apiKey, _ := c.cfg.Resolve(providerCfg.APIKey)
+	baseURL, _ := c.cfg.Resolve(providerCfg.BaseURL)
+	if baseURL == "" {
+		baseURL = "https://api.openai.com/v1"
 	}
 
-	return Model{
-			Model:      largeModel,
-			CatwalkCfg: *largeCatwalkModel,
-			ModelCfg:   largeModelCfg,
-			FlatRate:   largeProviderCfg.FlatRate,
-		}, Model{
-			Model:      smallModel,
-			CatwalkCfg: *smallCatwalkModel,
-			ModelCfg:   smallModelCfg,
-			FlatRate:   smallProviderCfg.FlatRate,
-		}, nil
+	opts := []llm.Option{}
+	if len(providerCfg.ExtraHeaders) > 0 {
+		opts = append(opts, llm.WithHeaders(providerCfg.ExtraHeaders))
+	}
+	if len(providerCfg.ExtraBody) > 0 {
+		opts = append(opts, llm.WithExtraBody(providerCfg.ExtraBody))
+	}
+	_ = modelCfg // reserved: model id is sent per-request via llm.Request.Model.
+	return llm.New(baseURL, apiKey, opts...)
 }
 
 func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
@@ -825,7 +830,7 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		// NOTE: Prevent the SDK from picking up the API key from env.
 		os.Setenv("ANTHROPIC_API_KEY", "")
 		headers["Authorization"] = apiKey
-	case providerID == string(catwalk.InferenceProviderMiniMax) || providerID == string(catwalk.InferenceProviderMiniMaxChina):
+	case providerID == "minimax" || providerID == "minimax-china":
 		// NOTE: Prevent the SDK from picking up the API key from env.
 		os.Setenv("ANTHROPIC_API_KEY", "")
 		headers["Authorization"] = "Bearer " + apiKey
@@ -904,7 +909,7 @@ func (c *coordinator) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 	// Set HTTP client based on provider and debug mode.
 	var httpClient *http.Client
 	switch providerID {
-	case string(catwalk.InferenceProviderCopilot):
+	case "copilot":
 		opts = append(
 			opts,
 			openaicompat.WithUseResponsesAPI(),
@@ -975,7 +980,7 @@ func (c *coordinator) buildBedrockProvider(apiKey string, headers map[string]str
 	}
 
 	switch providerID {
-	case string(catwalk.InferenceProviderBedrockEurope):
+	case "bedrock-europe":
 		opts = append(opts, bedrock.WithRegion("eu-west-1"))
 	default:
 		opts = append(opts, bedrock.WithRegion("us-east-1"))
@@ -1032,7 +1037,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 	}
 
 	// handle special headers for anthropic
-	if providerCfg.Type == anthropic.Name && c.isAnthropicThinking(model) {
+	if providerCfg.Protocol == anthropic.Name && c.isAnthropicThinking(model) {
 		if v, ok := headers["anthropic-beta"]; ok {
 			headers["anthropic-beta"] = v + ",interleaved-thinking-2025-05-14"
 		} else {
@@ -1044,14 +1049,14 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 	baseURL, _ := c.cfg.Resolve(providerCfg.BaseURL)
 
 	switch providerCfg.ID {
-	case string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
+	case "opencode-go", "opencode-zen":
 		if opencodeMessagesModels[model.Model] {
 			baseURL = strings.TrimSuffix(baseURL, "/v1")
 			return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID)
 		}
 	}
 
-	switch providerCfg.Type {
+	switch providerCfg.Protocol {
 	case openai.Name:
 		return c.buildOpenaiProvider(baseURL, apiKey, headers)
 	case anthropic.Name:
@@ -1073,7 +1078,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 		case hyper.Name:
 			baseURL = hyper.BaseURL() + "/v1"
 			headers["x-crush-id"] = event.GetID()
-		case string(catwalk.InferenceProviderZAI):
+		case "zai":
 			if providerCfg.ExtraBody == nil {
 				providerCfg.ExtraBody = map[string]any{}
 			}
@@ -1083,10 +1088,10 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 	default:
 		// Known custom providers (litellm, ollama, omlx) are
 		// openai-compat under the hood.
-		if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
+		if discover.IsKnownCustomProvider(string(providerCfg.Protocol)) {
 			return c.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent)
 		}
-		return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Type)
+		return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Protocol)
 	}
 }
 
@@ -1290,7 +1295,7 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 
 	// Get model configuration
 	model := params.Agent.Model()
-	maxTokens := model.CatwalkCfg.DefaultMaxTokens
+	maxTokens := model.ModelInfo.DefaultMaxTokens
 	if model.ModelCfg.MaxTokens != 0 {
 		maxTokens = model.ModelCfg.MaxTokens
 	}

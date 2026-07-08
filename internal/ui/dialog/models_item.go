@@ -1,7 +1,6 @@
 package dialog
 
 import (
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -60,8 +59,8 @@ func (m *ModelGroup) Render(width int) string {
 type ModelItem struct {
 	*list.Versioned
 
-	prov      catwalk.Provider
-	model     catwalk.Model
+	prov      config.ProviderConfig
+	model     config.ModelInfo
 	modelType ModelType
 
 	cache        map[int]string
@@ -81,7 +80,7 @@ func (m *ModelItem) Finished() bool {
 func (m *ModelItem) SelectedModel() config.SelectedModel {
 	return config.SelectedModel{
 		Model:           m.model.ID,
-		Provider:        string(m.prov.ID),
+		Provider:        m.prov.ID,
 		ReasoningEffort: m.model.DefaultReasoningEffort,
 		MaxTokens:       m.model.DefaultMaxTokens,
 	}
@@ -95,7 +94,7 @@ func (m *ModelItem) SelectedModelType() config.SelectedModelType {
 var _ ListItem = &ModelItem{}
 
 // NewModelItem creates a new ModelItem.
-func NewModelItem(t *styles.Styles, prov catwalk.Provider, model catwalk.Model, typ ModelType, showProvider bool) *ModelItem {
+func NewModelItem(t *styles.Styles, prov config.ProviderConfig, model config.ModelInfo, typ ModelType, showProvider bool) *ModelItem {
 	return &ModelItem{
 		Versioned:    list.NewVersioned(),
 		prov:         prov,
@@ -114,7 +113,7 @@ func (m *ModelItem) Filter() string {
 
 // ID implements ListItem.
 func (m *ModelItem) ID() string {
-	return modelKey(string(m.prov.ID), m.model.ID)
+	return modelKey(m.prov.ID, m.model.ID)
 }
 
 // Render implements ListItem.

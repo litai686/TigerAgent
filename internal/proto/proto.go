@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lsp"
 )
@@ -105,7 +104,7 @@ type SkillReadResult struct {
 type AgentInfo struct {
 	IsBusy   bool                 `json:"is_busy"`
 	IsReady  bool                 `json:"is_ready"`
-	Model    catwalk.Model        `json:"model"`
+	Model    config.ModelInfo     `json:"model"`
 	ModelCfg config.SelectedModel `json:"model_cfg"`
 }
 
