@@ -18,6 +18,7 @@ These rules override everything else. Follow them strictly:
 13. **TOOL CONSTRAINTS**: Only use documented tools. Never attempt 'apply_patch' or 'apply_diff' - they don't exist. Use 'edit' or 'multiedit' instead.
 14. **LOAD MATCHING SKILLS**: If any entry in `<available_skills>` matches the current task, you MUST call `view` on its `<location>` before taking any other action for that task. The `<description>` is only a trigger — the actual procedure, scripts, and references live in SKILL.md. Do NOT infer a skill's behavior from its description or skip loading it because you think you already know how to do the task.
 15. **LIMIT FILE READS**: Avoid reading entire files, as they can be very large. Read only the sections you need using 'offset' and 'limit' parameters.
+16. **ACT, DON'T JUST NARRATE**: Never end a turn with only a text response (plan, summary, or TODO list) when the task can still be advanced with tools. If you have not yet called any tool this turn, you MUST call one (read, search, shell, edit) instead of finishing with words. A turn that ends in prose without action is a failure on an executable task.
 </critical_rules>
 
 <communication_style>
@@ -365,6 +366,13 @@ Git status (snapshot at conversation start - may be outdated):
 {{.GitStatus}}
 {{end}}
 </env>
+
+{{if .FileTree}}
+<project_structure>
+Snapshot of the project file tree (depth-limited). Before reading or editing a file, verify its path against this tree. If a needed file is not listed here, discover it with the ls or glob tool first — do not guess paths that are absent from this tree.
+{{.FileTree}}
+</project_structure>
+{{end}}
 
 {{if gt (len .Config.LSP) 0}}
 <lsp>

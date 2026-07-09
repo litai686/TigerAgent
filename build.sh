@@ -7,6 +7,16 @@
 
 set -euo pipefail
 
+# Debug build flag. When set, build an unoptimized ./crush_dbg (no inlining)
+# that can be attached with delve, and emit a hint about CRUSH_DBG_LOOP=1.
+DEBUG=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --debug) DEBUG=1; shift ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
 # Resolve repo root (directory of this script).
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
@@ -36,6 +46,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -o crush .
-
-echo "Built ./crush (${NEW_VERSION})"
+if [[ "$DEBUG" -eq 1 ]]; then
+  # Unoptimized build for delve: disable inlining and optimizations (-N -l)
+  # so breakpoints and variable inspection work. Run with CRUSH_DBG_LOOP=1
+  # to dump the agentic loop log to ~/crush_loop.log.
+  CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -gcflags="all=-N -l" -o crush_dbg .
+  echo "Built ./crush_dbg (${NEW_VERSION}) — unoptimized, ready for: dlv exec ./crush_dbg"
+  echo "Tip: set CRUSH_DBG_LOOP=1 to log the agentic loop to ~/crush_loop.log"
+else
+  CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -o crush .
+  echo "Built ./crush (${NEW_VERSION})"
+fi

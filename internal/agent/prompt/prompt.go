@@ -14,6 +14,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/filepathext"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
@@ -40,6 +41,7 @@ type PromptDat struct {
 	ContextFiles       []ContextFile
 	GlobalContextFiles []ContextFile
 	AvailSkillXML      string
+	FileTree           string
 }
 
 type ContextFile struct {
@@ -215,6 +217,18 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		Date:          p.now().Format("1/2/2006"),
 		AvailSkillXML: availSkillXML,
 	}
+
+	// Build a depth-limited snapshot of the project's file tree so the model
+	// knows the real layout and stops guessing non-existent paths. It is
+	// intentionally bounded (depth + file count) to stay cheap on small local
+	// models with limited context windows. Failures are non-fatal: the prompt
+	// simply omits the tree.
+	if tree, terr := fsext.BuildProjectTree(workingDir, 4, 600); terr == nil {
+		data.FileTree = tree
+	} else {
+		slog.Debug("failed to build project tree for system prompt", "error", terr)
+	}
+
 	if isGit {
 		var err error
 		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())

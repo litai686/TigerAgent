@@ -13,3 +13,10 @@ Platform: {{.Platform}}
 Today's date: {{.Date}}
 </env>
 
+{{if .FileTree}}
+<project_structure>
+Snapshot of the project file tree (depth-limited). Before reading a file, verify its path against this tree; use the ls or glob tool if a file is not listed.
+{{.FileTree}}
+</project_structure>
+{{end}}
+

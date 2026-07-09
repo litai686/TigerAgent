@@ -47,7 +47,7 @@ const (
 	// Constants for auto-summarization thresholds
 	largeContextWindowThreshold = 200_000
 	largeContextWindowBuffer    = 20_000
-	smallContextWindowRatio     = 0.2
+	smallContextWindowRatio     = 0.4
 )
 
 var userAgent = fmt.Sprintf("Charm-Crush/%s (https://charm.land/crush)", version.Version)
@@ -156,7 +156,18 @@ type sessionAgent struct {
 	sessions             session.Service
 	messages             message.Service
 	disableAutoSummarize bool
-	isYolo               bool
+	summarizeRatio              float64
+	summaryRatio                float64
+	summaryMaxTokens            int
+	toolResultCompressEnabled   bool
+	toolResultCompressThreshold int
+	toolResultMaxTokens         int
+	disableNarrativeStopRetry   bool
+	maxNarrativeStopRetries     int
+	summarizeKeepRecent         int
+	summarizeTierRatioRecent    float64
+	summarizeTierRatioOld       float64
+	isYolo                      bool
 	notify               pubsub.Publisher[notify.Notification]
 	runComplete          pubsub.Publisher[notify.RunComplete]
 
@@ -208,7 +219,18 @@ type SessionAgentOptions struct {
 	SystemPrompt         string
 	IsSubAgent           bool
 	DisableAutoSummarize bool
-	IsYolo               bool
+	SummarizeRatio              float64
+	SummaryRatio                float64
+	SummaryMaxTokens            int
+		ToolResultCompressEnabled   bool
+		ToolResultCompressThreshold int
+		ToolResultMaxTokens         int
+		DisableNarrativeStopRetry   bool
+		MaxNarrativeStopRetries     int
+		SummarizeKeepRecent         int
+		SummarizeTierRatioRecent    float64
+		SummarizeTierRatioOld       float64
+		IsYolo                      bool
 	Sessions             session.Service
 	Messages             message.Service
 	Tools                []fantasy.AgentTool
@@ -228,7 +250,18 @@ func NewSessionAgent(
 		sessions:             opts.Sessions,
 		messages:             opts.Messages,
 		disableAutoSummarize: opts.DisableAutoSummarize,
-		tools:                csync.NewSliceFrom(opts.Tools),
+		summarizeRatio:              opts.SummarizeRatio,
+		summaryRatio:                opts.SummaryRatio,
+		summaryMaxTokens:            opts.SummaryMaxTokens,
+		toolResultCompressEnabled:   opts.ToolResultCompressEnabled,
+		toolResultCompressThreshold: opts.ToolResultCompressThreshold,
+		toolResultMaxTokens:         opts.ToolResultMaxTokens,
+		disableNarrativeStopRetry:   opts.DisableNarrativeStopRetry,
+		maxNarrativeStopRetries:     opts.MaxNarrativeStopRetries,
+		summarizeKeepRecent:         opts.SummarizeKeepRecent,
+		summarizeTierRatioRecent:    opts.SummarizeTierRatioRecent,
+		summarizeTierRatioOld:       opts.SummarizeTierRatioOld,
+		tools:                       csync.NewSliceFrom(opts.Tools),
 		isYolo:               opts.IsYolo,
 		notify:               opts.Notify,
 		runComplete:          opts.RunComplete,
@@ -907,8 +940,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		if summarizeErr := a.Summarize(genCtx, call.SessionID, call.ProviderOptions); summarizeErr != nil {
 			return nil, summarizeErr
 		}
-		// If the agent wasn't done...
-		if len(currentAssistant.ToolCalls()) > 0 {
+		// If the agent wasn't done (it had pending tool calls) or the request
+		// was never sent because the pre-send guard triggered summarization
+		// before any assistant message was created, re-queue the call so
+		// execution resumes after the history was compressed. Guard against a
+		// nil currentAssistant: the pre-send guard path breaks out of the main
+		// loop before the assistant message is ever created.
+		if currentAssistant == nil || len(currentAssistant.ToolCalls()) > 0 {
 			existing, ok := a.messageQueue.Get(call.SessionID)
 			if !ok {
 				existing = []SessionAgentCall{}
@@ -1046,7 +1084,6 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 
 	// Copy mutable fields under lock to avoid races with SetModels.
 	largeModel := a.largeModel.Get()
-	systemPromptPrefix := a.systemPromptPrefix.Get()
 
 	currentSession, err := a.sessions.Get(ctx, sessionID)
 	if err != nil {
@@ -1061,7 +1098,72 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		return nil
 	}
 
-	aiMsgs, _ := a.preparePrompt(msgs, largeModel.ModelInfo.SupportsImages)
+	// --- Layered summarization -------------------------------------------------
+	// The most recent turn (the "last returned context") is kept VERBATIM and
+	// never compressed. Older history is compressed in tiers: the nearer half
+	// at a lighter ratio, the oldest half at a heavier ratio, so detail fades
+	// gracefully with age instead of being flattened into a single blob.
+
+	// --- Decide what to KEEP VERBATIM vs. COMPRESS --------------------------
+	//
+	// The "last returned context" (the most recent messages) is never
+	// compressed: we keep it as a trailing window of the newest messages. We
+	// also always keep the very first user message (the original task goal) so
+	// the goal is never lost to compression. Everything between the goal and
+	// the recent tail is compressed in tiers.
+	//
+	// Earlier this keyed "keep" off the *last user message*. That is wrong for
+	// Crush's typical workflow — one task prompt followed by many tool-call
+	// rounds. There is only a single user message (at index 0), so "from the
+	// last user message onward" equalled the ENTIRE session, leaving nothing to
+	// compress and silently turning summarization into a no-op (the context
+	// then only ever grew, and the guard re-fired every turn).
+	firstUserIdx := 0
+	for i, m := range msgs {
+		if m.Role == message.User {
+			firstUserIdx = i
+			break
+		}
+	}
+	recentCount := a.summarizeKeepRecent
+	if recentCount <= 0 {
+		recentCount = 6 // trailing window ~ last 2-3 tool-call rounds
+	}
+	// Trailing window must never swallow the task goal.
+	if recentCount > len(msgs)-firstUserIdx-1 {
+		recentCount = len(msgs) - firstUserIdx - 1
+	}
+	if recentCount < 0 {
+		recentCount = 0
+	}
+	startCompress := firstUserIdx + 1
+	endCompress := len(msgs) - recentCount
+	oldMsgs := msgs[startCompress:endCompress]
+	if len(oldMsgs) == 0 {
+		// Only the task goal plus a small recent tail remain; nothing older to
+		// compress. Bail so we never fold the just-returned context into a
+		// summary.
+		slog.Info("agent: summarize skipped, nothing older to compress",
+			"session", sessionID, "messages", len(msgs))
+		return nil
+	}
+	// Verbatim tail = original task goal + trailing recent window.
+	recentMsgs := make([]message.Message, 0, recentCount+1)
+	recentMsgs = append(recentMsgs, msgs[firstUserIdx])
+	recentMsgs = append(recentMsgs, msgs[endCompress:]...)
+
+	// Token budget of the history that will actually be compressed, and of the
+	// verbatim tail (used for logging and the counter recompute).
+	var oldHistoryTokens int64
+	for _, m := range oldMsgs {
+		oldHistoryTokens += approxTokenCount(m.Content().Text) +
+			approxTokenCount(m.ReasoningContent().String())
+	}
+	var recentTokens int64
+	for _, m := range recentMsgs {
+		recentTokens += approxTokenCount(m.Content().Text) +
+			approxTokenCount(m.ReasoningContent().String())
+	}
 
 	genCtx, cancel := context.WithCancel(ctx)
 	a.activeRequests.Set(sessionID, cancel)
@@ -1087,58 +1189,62 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		return err
 	}
 
-	summaryPromptText := buildSummaryPrompt(currentSession.Todos)
-
-	llmMsgs := fantasyMessagesToLLM(aiMsgs)
-	stepMessages := make([]llm.Message, 0, len(llmMsgs)+2)
-	if systemPromptPrefix != "" {
-		stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: systemPromptPrefix})
+	// Split the compressible history into a light (recent-old) tier and a heavy
+	// (ancient) tier. With a single small history we take one light pass.
+	midCount := len(oldMsgs) / 2
+	var ancientMsgs, midMsgs []message.Message
+	if midCount > 0 {
+		ancientMsgs = oldMsgs[:len(oldMsgs)-midCount]
+		midMsgs = oldMsgs[len(oldMsgs)-midCount:]
+	} else {
+		midMsgs = oldMsgs
 	}
-	stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: string(summaryPrompt)})
-	stepMessages = append(stepMessages, llmMsgs...)
-	stepMessages = append(stepMessages, llm.Message{Role: llm.RoleUser, RawText: summaryPromptText})
 
-	req := &llm.Request{
-		Model:    largeModel.ModelCfg.Model,
-		Messages: stepMessages,
+	tierRecentRatio := a.summarizeTierRatioRecent
+	if tierRecentRatio <= 0 {
+		tierRecentRatio = 0.4
+	}
+	tierOldRatio := a.summarizeTierRatioOld
+	if tierOldRatio <= 0 {
+		tierOldRatio = 0.15
+	}
+	summaryMax := a.summaryMaxTokens
+	if summaryMax <= 0 {
+		summaryMax = 3072
 	}
 
 	var totalUsage fantasy.Usage
-	handlers := llm.Handlers{
-		ReasoningDelta: func(_ string, text string) error {
-			summaryMessage.AppendReasoningContent(text)
-			return a.messages.Update(genCtx, summaryMessage)
-		},
-		TextDelta: func(_ string, text string) error {
-			summaryMessage.AppendContent(text)
-			return a.messages.Update(genCtx, summaryMessage)
-		},
-		StepFinish: func(step llm.StepResult) error {
-			totalUsage.InputTokens += int64(step.Usage.PromptTokens)
-			totalUsage.OutputTokens += int64(step.Usage.CompletionTokens)
-			totalUsage.TotalTokens = totalUsage.InputTokens + totalUsage.OutputTokens
-			return nil
-		},
+	basePrompt := buildSummaryPrompt(currentSession.Todos)
+	if len(ancientMsgs) > 0 {
+		ancientInstruction := basePrompt + "\n\nThis is the OLDEST conversation history. Compress aggressively: keep only durable facts — decisions made, files changed, errors and their fixes, and any still-open tasks. Drop scaffolding and redundant detail."
+		if sErr := a.summarizeInto(genCtx, &summaryMessage, ancientMsgs, tierOldRatio, summaryMax, ancientInstruction, &totalUsage); sErr != nil {
+			if errors.Is(sErr, context.Canceled) {
+				deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
+				return deleteErr
+			}
+			summaryMessage.AddFinish(message.FinishReasonError, "Summarization Error", sErr.Error())
+			_ = a.messages.Update(ctx, summaryMessage)
+			return sErr
+		}
+		// Visual separator between tiers in the stored summary text.
+		summaryMessage.AppendContent("\n\n---\n\n")
+		_ = a.messages.Update(genCtx, summaryMessage)
 	}
-	streamErr := client.Stream(genCtx, req, handlers)
-	if streamErr != nil {
-		if errors.Is(streamErr, context.Canceled) {
-			// User cancelled summarize we need to remove the summary message.
-			deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
-			return deleteErr
+	if len(midMsgs) > 0 {
+		midInstruction := basePrompt + "\n\nThis is the MORE RECENT history, just before the current turn. Compress lightly: preserve specifics the agent needs to continue — exact file paths, function/identifier names, pending steps, and the last action it was performing."
+		if sErr := a.summarizeInto(genCtx, &summaryMessage, midMsgs, tierRecentRatio, summaryMax, midInstruction, &totalUsage); sErr != nil {
+			if errors.Is(sErr, context.Canceled) {
+				deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
+				return deleteErr
+			}
+			summaryMessage.AddFinish(message.FinishReasonError, "Summarization Error", sErr.Error())
+			_ = a.messages.Update(ctx, summaryMessage)
+			return sErr
 		}
-		// Mark the summary message as finished with an error so the UI
-		// stops spinning.
-		summaryMessage.AddFinish(message.FinishReasonError, "Summarization Error", streamErr.Error())
-		if updateErr := a.messages.Update(ctx, summaryMessage); updateErr != nil {
-			return updateErr
-		}
-		return streamErr
 	}
 
 	summaryMessage.AddFinish(message.FinishReasonEndTurn, "", "")
-	err = a.messages.Update(genCtx, summaryMessage)
-	if err != nil {
+	if err = a.messages.Update(genCtx, summaryMessage); err != nil {
 		return err
 	}
 
@@ -1149,9 +1255,53 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	}
 	a.updateSessionUsage(largeModel, &currentSession, usage, nil, false)
 	currentSession.SummaryMessageID = summaryMessage.ID
-	currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
-	currentSession.PromptTokens = 0
 	currentSession.EstimatedUsage = usageIsZero(usage)
+
+	// Drop the now-compressed history from the store. The summary message is
+	// the newest row, so the verbatim recent tail survives after it and is
+	// re-attached by getSessionMessages (see its reorder logic).
+	for _, m := range oldMsgs {
+		if dErr := a.messages.Delete(ctx, m.ID); dErr != nil {
+			slog.Error("Failed to delete compressed history message", "id", m.ID, "error", dErr)
+		}
+	}
+
+	// Recompute the token counters so the auto-summarize trigger reflects the
+	// *next* main-loop request size after history was replaced by this summary
+	// plus the verbatim recent tail. Overhead approximates the fixed system
+	// prompt + tool schemas every request carries.
+	postMsgs, postErr := a.getSessionMessages(ctx, currentSession)
+	if postErr == nil {
+		var postHistoryTokens int64
+		for _, m := range postMsgs {
+			postHistoryTokens += approxTokenCount(m.Content().Text) +
+				approxTokenCount(m.ReasoningContent().String())
+		}
+		// Overhead = summarize-request prompt tokens minus the pre-compression
+		// history we just compressed. This approximates the system prompt +
+		// tool schemas that every main-loop request also carries, so the
+		// estimate lands on the safe (slightly over-counting) side.
+		overhead := usage.InputTokens - oldHistoryTokens
+		if overhead < 0 {
+			overhead = 0
+		}
+		currentSession.PromptTokens = postHistoryTokens + overhead
+		currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
+		slog.Info("agent: layered summarize complete",
+			"session", sessionID,
+			"recent_kept", len(recentMsgs),
+			"old_compressed", len(oldMsgs),
+			"ancient_tier", len(ancientMsgs),
+			"mid_tier", len(midMsgs),
+			"recent_tokens", recentTokens,
+			"post_history_tokens", postHistoryTokens)
+	} else {
+		// Conservative fallback if we cannot recompute: keep the old behaviour
+		// rather than guessing.
+		slog.Error("Failed to recompute post-summary token counters", "error", postErr)
+		currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
+		currentSession.PromptTokens = 0
+	}
 	_, err = a.sessions.Save(genCtx, currentSession)
 	if err != nil {
 		return err
@@ -1173,6 +1323,76 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	return qErr
 }
 
+// summarizeInto compresses a subset of history into summaryMessage via a single
+// LLM streaming call, capped at ratio*subsetTokens (with a summaryMax ceiling
+// and a 512-token floor). Usage is accumulated into totalUsage so multiple
+// tiers can share one running total.
+func (a *sessionAgent) summarizeInto(
+	ctx context.Context,
+	summaryMessage *message.Message,
+	subset []message.Message,
+	ratio float64,
+	maxTokens int,
+	userPrompt string,
+	totalUsage *fantasy.Usage,
+) error {
+	if summaryMessage == nil {
+		return fmt.Errorf("llm: nil summary message")
+	}
+	largeModel := a.largeModel.Get()
+	client := largeModel.Client
+	if client == nil {
+		return fmt.Errorf("llm: model client is nil; cannot summarize")
+	}
+	systemPromptPrefix := a.systemPromptPrefix.Get()
+
+	aiMsgs, _ := a.preparePrompt(subset, largeModel.ModelInfo.SupportsImages)
+	llmMsgs := fantasyMessagesToLLM(aiMsgs)
+	stepMessages := make([]llm.Message, 0, len(llmMsgs)+3)
+	if systemPromptPrefix != "" {
+		stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: systemPromptPrefix})
+	}
+	stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: string(summaryPrompt)})
+	stepMessages = append(stepMessages, llmMsgs...)
+	stepMessages = append(stepMessages, llm.Message{Role: llm.RoleUser, RawText: userPrompt})
+
+	// Token budget of this tier.
+	var subsetTokens int64
+	for _, m := range subset {
+		subsetTokens += approxTokenCount(m.Content().Text) +
+			approxTokenCount(m.ReasoningContent().String())
+	}
+	summaryTarget := int64(float64(subsetTokens) * ratio)
+	if summaryTarget > int64(maxTokens) {
+		summaryTarget = int64(maxTokens)
+	}
+	if summaryTarget < 512 {
+		summaryTarget = 512
+	}
+	req := &llm.Request{
+		Model:    largeModel.ModelCfg.Model,
+		Messages: stepMessages,
+		MaxTokens: &summaryTarget,
+	}
+	handlers := llm.Handlers{
+		ReasoningDelta: func(_ string, text string) error {
+			summaryMessage.AppendReasoningContent(text)
+			return a.messages.Update(ctx, *summaryMessage)
+		},
+		TextDelta: func(_ string, text string) error {
+			summaryMessage.AppendContent(text)
+			return a.messages.Update(ctx, *summaryMessage)
+		},
+		StepFinish: func(step llm.StepResult) error {
+			totalUsage.InputTokens += int64(step.Usage.PromptTokens)
+			totalUsage.OutputTokens += int64(step.Usage.CompletionTokens)
+			totalUsage.TotalTokens = totalUsage.InputTokens + totalUsage.OutputTokens
+			return nil
+		},
+	}
+	return client.Stream(ctx, req, handlers)
+}
+
 func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall) (message.Message, error) {
 	parts := []message.ContentPart{message.TextContent{Text: call.Prompt}}
 	var attachmentParts []message.ContentPart
@@ -1188,6 +1408,176 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 		return message.Message{}, fmt.Errorf("failed to create user message: %w", err)
 	}
 	return msg, nil
+}
+
+// compressToolResult condenses an oversized tool result at ingress so it never
+// enters the conversation history raw. A hybrid strategy is used: the head and
+// tail of the output are kept VERBATIM (these usually carry the command header
+// and the final result / errors), and any lines that look like errors,
+// warnings or stack traces are also kept verbatim. Only the bulk MIDDLE is sent
+// to the LLM for an abstractive summary. This preserves the precise details the
+// next turn's reasoning depends on (identifiers, paths, error text) while still
+// cutting the token count of large dumps dramatically. Unlike a pure-abstract
+// summary, the model never "forgets" an exact identifier or garbles a stack
+// frame, because those lines are never paraphrased.
+func (a *sessionAgent) compressToolResult(ctx context.Context, content string) (string, error) {
+	largeModel := a.largeModel.Get()
+	client := largeModel.Client
+	if client == nil {
+		return "", fmt.Errorf("llm: model client is nil; cannot compress tool result")
+	}
+	maxTokens := a.toolResultMaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 2000
+	}
+	maxTokens64 := int64(maxTokens)
+
+	// Split into verbatim head/tail + signal lines, and the bulk middle that
+	// will be abstractively summarized.
+	head, tail, signal, bulk := splitToolOutputStructurally(content)
+	if len(bulk) == 0 {
+		// Nothing to summarize (output already fits in head+tail, or only
+		// signal lines exist). Keep it verbatim.
+		return content, nil
+	}
+
+	// Bound the bulk we send to the summarizer so the compression request
+	// itself can never approach the context window. The head/tail/signal are
+	// kept verbatim and never sent to the LLM.
+	bulkText := strings.Join(bulk, "\n")
+	if cw := int64(largeModel.ModelInfo.ContextWindow); cw > 0 {
+		safe := cw - int64(maxTokens) - 4096
+		if safe > 0 {
+			bulkText = truncateToTokens(bulkText, safe)
+		}
+	}
+
+	req := &llm.Request{
+		Model: largeModel.ModelCfg.Model,
+		Messages: []llm.Message{
+			{
+				Role: llm.RoleSystem,
+				RawText: "You summarize the MIDDLE portion of a tool output for an AI coding agent. " +
+					"Keep all file paths, identifiers, error messages, counts, and key findings. " +
+					"Drop verbatim dumps and redundant lines. Be concise.",
+			},
+			{Role: llm.RoleUser, RawText: bulkText},
+		},
+		MaxTokens: &maxTokens64,
+	}
+	var sb strings.Builder
+	handlers := llm.Handlers{
+		TextDelta: func(_ string, text string) error {
+			sb.WriteString(text)
+			return nil
+		},
+	}
+	if err := client.Stream(ctx, req, handlers); err != nil {
+		return "", err
+	}
+	summary := sb.String()
+
+	// Assemble: verbatim head, an omitted-middle note, the summary, the
+	// verbatim signal (error/warning) lines, then verbatim tail.
+	var out strings.Builder
+	out.WriteString(strings.Join(head, "\n"))
+	if len(head) > 0 {
+		out.WriteString("\n")
+	}
+	out.WriteString(fmt.Sprintf("… [%d lines of middle output omitted, summarized below] …\n", len(bulk)))
+	if summary != "" {
+		out.WriteString(summary)
+		out.WriteString("\n")
+	}
+	if len(signal) > 0 {
+		out.WriteString(strings.Join(signal, "\n"))
+		out.WriteString("\n")
+	}
+	if len(tail) > 0 {
+		out.WriteString(fmt.Sprintf("… [%d lines of tail output kept verbatim] …\n", len(tail)))
+		out.WriteString(strings.Join(tail, "\n"))
+	}
+	return out.String(), nil
+}
+
+// toolResultKeepHeadLines / toolResultKeepTailLines bound the verbatim head and
+// tail we preserve from a tool result. toolResultMaxSignalLines caps how many
+// error/warning lines we keep verbatim (beyond this they are summarized too).
+const (
+	toolResultKeepHeadLines = 25
+	toolResultKeepTailLines = 25
+	toolResultMaxSignalLines = 50
+)
+
+// toolResultSignalMarkers flags lines that carry decision-relevant signal
+// (errors, warnings, stack traces). Such lines are kept verbatim rather than
+// paraphrased, because the next turn often reasons directly from them.
+var toolResultSignalMarkers = []string{
+	"error", "errors", "warning", "warn", "panic", "fatal", "exception",
+	"traceback", "stack trace", "stacktrace", "assert", "assertion",
+	"failed", "failure", "undefined", "unresolved", "not found",
+	"denied", "timeout", "timed out", "abort", "crash", "cannot",
+}
+
+// splitToolOutputStructurally keeps the first/last N lines verbatim and pulls
+// out any signal (error/warning) lines, returning the remaining bulk middle
+// that should be abstractively summarized. If the output is small enough that
+// head and tail already cover everything, bulk is empty (caller keeps it
+// verbatim).
+func splitToolOutputStructurally(content string) (head, tail, signal, bulk []string) {
+	lines := strings.Split(content, "\n")
+	n := len(lines)
+	headEnd := toolResultKeepHeadLines
+	if headEnd > n {
+		headEnd = n
+	}
+	tailStart := n - toolResultKeepTailLines
+	if tailStart < headEnd {
+		tailStart = headEnd
+	}
+	for i := 0; i < n; i++ {
+		if i < headEnd || i >= tailStart {
+			continue // belongs to the verbatim head or tail
+		}
+		low := strings.ToLower(lines[i])
+		if len(signal) < toolResultMaxSignalLines && matchesAnyMarker(low, toolResultSignalMarkers) {
+			signal = append(signal, lines[i])
+			continue
+		}
+		bulk = append(bulk, lines[i])
+	}
+	head = lines[:headEnd]
+	if tailStart < n {
+		tail = lines[tailStart:]
+	}
+	return head, tail, signal, bulk
+}
+
+func matchesAnyMarker(s string, markers []string) bool {
+	for _, m := range markers {
+		if strings.Contains(s, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// truncateToTokens returns a rune-safe prefix of s estimated to fit within
+// maxTokens tokens (~4 bytes/token), so multi-byte characters are never split.
+func truncateToTokens(s string, maxTokens int64) string {
+	limit := maxTokens * 4
+	if int64(len(s)) <= limit {
+		return s
+	}
+	runes := []rune(s)
+	total := 0
+	for i, r := range runes {
+		total += len(string(r))
+		if int64(total) > limit {
+			return string(runes[:i])
+		}
+	}
+	return s
 }
 
 func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
@@ -1364,7 +1754,18 @@ func (a *sessionAgent) getSessionMessages(ctx context.Context, session session.S
 			}
 		}
 		if summaryMsgIndex != -1 {
-			msgs = msgs[summaryMsgIndex:]
+			// The summary message is the newest row at summarize time, but new
+			// turns may be appended after it. Every other surviving message is
+			// the verbatim "recent" context that layered summarization kept
+			// uncompressed (or new turns since). Reorder so the summary leads
+			// and all other messages follow it in chronological order. When
+			// nothing was kept (single summary, no verbatim tail) this
+			// degrades to the original behaviour.
+			kept := make([]message.Message, 0, len(msgs))
+			kept = append(kept, msgs[summaryMsgIndex])
+			kept = append(kept, msgs[:summaryMsgIndex]...)
+			kept = append(kept, msgs[summaryMsgIndex+1:]...)
+			msgs = kept
 			msgs[0].Role = message.User
 		}
 	}
@@ -1866,7 +2267,12 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 // buildSummaryPrompt constructs the prompt text for session summarization.
 func buildSummaryPrompt(todos []session.Todo) string {
 	var sb strings.Builder
-	sb.WriteString("Provide a detailed summary of our conversation above.")
+	sb.WriteString("Provide a concise summary of our conversation above. " +
+		"Preserve the following verbatim so the resumed session does not lose context: " +
+		"decisions made and their rationale, file paths created or edited, exact error messages encountered, " +
+		"unfinished tasks and open questions, and key API signatures or identifiers. " +
+		"Drop verbose tool output, full file contents, and redundant prose. " +
+		"Most important items must come first.")
 	if len(todos) > 0 {
 		sb.WriteString("\n\n## Current Todo List\n\n")
 		for _, t := range todos {

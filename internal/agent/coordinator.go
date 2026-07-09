@@ -220,6 +220,23 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 		return nil, errModelProviderNotConfigured
 	}
 
+	// Local / openai-compat models often have no max_tokens configured. The
+	// serving stack then applies its own tiny default (frequently 2048), which
+	// truncates the model mid-reasoning and surfaces as a silent "stop"
+	// (finish_reason=length). Give them a sane per-response cap so analyses can
+	// complete. Cloud providers keep their existing omit-when-unset behaviour.
+	if maxTokens == 0 && (providerCfg.Protocol == "" || providerCfg.Protocol == config.ProtocolOpenAICompat) {
+		if cw := model.ModelInfo.ContextWindow; cw > 0 {
+			if cw/4 < 32768 {
+				maxTokens = cw / 4
+			} else {
+				maxTokens = 32768
+			}
+		} else {
+			maxTokens = 8192
+		}
+	}
+
 	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg)
 
 	if err := c.refreshTokenIfExpired(ctx, providerCfg); err != nil {
@@ -393,6 +410,14 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 	}
 
 	largeProviderCfg, _ := c.cfg.Config().Providers.Get(large.ModelCfg.Provider)
+	// Derive every compression-related option from the model's context window
+	// and default max output tokens. A user only needs to set
+	// default_max_tokens (and context_window); unset options auto-adapt.
+	resolvedOpts := c.cfg.Config().Options.WithAutoCompression(
+		int64(large.ModelInfo.ContextWindow),
+		int64(large.ModelInfo.DefaultMaxTokens),
+	)
+	toolResultCompress := resolvedOpts.ToolResultCompressEnabled != nil && *resolvedOpts.ToolResultCompressEnabled
 	result := NewSessionAgent(SessionAgentOptions{
 		LargeModel:           large,
 		SmallModel:           small,
@@ -400,6 +425,17 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 		SystemPrompt:         "",
 		IsSubAgent:           isSubAgent,
 		DisableAutoSummarize: c.cfg.Config().Options.DisableAutoSummarize,
+		SummarizeRatio:              resolvedOpts.SummarizeRatio,
+		SummaryRatio:                resolvedOpts.SummaryRatio,
+		SummaryMaxTokens:            resolvedOpts.SummaryMaxTokens,
+		ToolResultCompressEnabled:   toolResultCompress,
+		ToolResultCompressThreshold: resolvedOpts.ToolResultCompressThreshold,
+		ToolResultMaxTokens:         resolvedOpts.ToolResultMaxTokens,
+		DisableNarrativeStopRetry:   resolvedOpts.DisableNarrativeStopRetry,
+		MaxNarrativeStopRetries:     resolvedOpts.MaxNarrativeStopRetries,
+		SummarizeKeepRecent:         resolvedOpts.SummarizeKeepRecent,
+		SummarizeTierRatioRecent:    resolvedOpts.SummarizeTierRatioRecent,
+		SummarizeTierRatioOld:       resolvedOpts.SummarizeTierRatioOld,
 		IsYolo:               c.permissions.SkipRequests(),
 		Sessions:             c.sessions,
 		Messages:             c.messages,

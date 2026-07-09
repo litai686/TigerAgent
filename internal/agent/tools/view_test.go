@@ -272,6 +272,56 @@ func runViewTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, para
 
 var _ filetracker.Service = mockFileTracker{}
 
+func TestViewToolSuggestsRealFileWhenWrongNameGuessed(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	for _, name := range []string{"client.go", "handlers.go", "manager.go", "session.go"} {
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, name), []byte("package x\n"), 0o644))
+	}
+
+	tool := newViewToolForTest(tmpDir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+
+	t.Run("auto-corrects service.go -> session.go", func(t *testing.T) {
+		t.Parallel()
+		resp := runViewTool(t, tool, ctx, ViewParams{FilePath: "service.go"})
+		// Weak local models often guess "service.go"; the tool should now
+		// auto-correct to the closest real file instead of erroring.
+		require.False(t, resp.IsError)
+		require.Contains(t, resp.Content, "Note: the requested path")
+		require.Contains(t, resp.Content, "session.go")
+	})
+
+	t.Run("directory listing fallback for lsp.go", func(t *testing.T) {
+		t.Parallel()
+		resp := runViewTool(t, tool, ctx, ViewParams{FilePath: "lsp.go"})
+		require.True(t, resp.IsError)
+		require.Contains(t, resp.Content, "Files actually present in")
+		require.Contains(t, resp.Content, "manager.go")
+	})
+}
+
+func TestViewToolAutoCorrectsCloseFilename(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "session.go"), []byte("package session\n// real content\n"), 0o644))
+
+	tool := newViewToolForTest(tmpDir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+
+	// "sesion.go" is a one-character typo of "session.go"; the tool should
+	// auto-correct to the closest real file instead of dead-ending on a
+	// "File not found" error. This is what keeps weak local models (which
+	// guess plausible-but-wrong filenames) from stalling the agent loop.
+	resp := runViewTool(t, tool, ctx, ViewParams{FilePath: "sesion.go"})
+	require.False(t, resp.IsError)
+	require.Contains(t, resp.Content, "real content")
+	require.Contains(t, resp.Content, "Note: the requested path")
+	require.Contains(t, resp.Content, "session.go")
+}
+
 func TestReadBuiltinFile(t *testing.T) {
 	t.Parallel()
 

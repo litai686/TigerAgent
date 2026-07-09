@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -154,21 +155,181 @@ func NewViewTool(
 				}
 			}
 
+			// readVerifiedFile reads an already-existing file and returns its
+			// rendered content. The optional note is prepended when we
+			// auto-corrected a wrong path, so the model understands why
+			// different content appeared.
+			readVerifiedFile := func(targetPath, note string) (fantasy.ToolResponse, error) {
+				fi, statErr := os.Stat(targetPath)
+				if statErr != nil {
+					return fantasy.ToolResponse{}, fmt.Errorf("error accessing file: %w", statErr)
+				}
+				if fi.IsDir() {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Path is a directory, not a file: %s", targetPath)), nil
+				}
+
+				limit := params.Limit
+				if limit <= 0 {
+					if isSkillFile {
+						limit = 1000000
+					} else {
+						limit = DefaultReadLimit
+					}
+				}
+
+				isSupportedImage, mimeType := getImageMimeType(targetPath)
+				if isSupportedImage {
+					if fi.Size() > MaxViewSize {
+						return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
+							fi.Size(), MaxViewSize)), nil
+					}
+					if !GetSupportsImagesFromContext(ctx) {
+						modelName := GetModelNameFromContext(ctx)
+						return fantasy.NewTextErrorResponse(fmt.Sprintf("This model (%s) does not support image data.", modelName)), nil
+					}
+					imageData, readErr := os.ReadFile(targetPath)
+					if readErr != nil {
+						return fantasy.ToolResponse{}, fmt.Errorf("error reading image file: %w", readErr)
+					}
+					mimeType = sniffImageMimeType(imageData, mimeType)
+					return fantasy.NewImageResponse(imageData, mimeType), nil
+				}
+
+				maxContentSize := MaxViewSize
+				if isSkillFile {
+					maxContentSize = 0
+				}
+				content, hasMore, readErr := readTextFile(targetPath, params.Offset, limit, maxContentSize)
+				if readErr != nil {
+					var tooLarge contentTooLargeError
+					if errors.As(readErr, &tooLarge) {
+						return fantasy.NewTextErrorResponse(fmt.Sprintf("Content section is too large (%d bytes). Maximum size is %d bytes",
+							tooLarge.Size, tooLarge.Max)), nil
+					}
+					return fantasy.ToolResponse{}, fmt.Errorf("error reading file: %w", readErr)
+				}
+				if !utf8.ValidString(content) {
+					return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
+				}
+
+				openInLSPs(ctx, lspManager, targetPath)
+				waitForLSPDiagnostics(ctx, lspManager, targetPath, 300*time.Millisecond)
+				output := note + "<file>\n"
+				output += addLineNumbers(content, params.Offset+1)
+				if hasMore {
+					output += fmt.Sprintf("\n\n(File has more lines. Use 'offset' parameter to read beyond line %d)",
+						params.Offset+len(strings.Split(content, "\n")))
+				}
+				output += "\n</file>\n"
+				output += getDiagnostics(targetPath, lspManager)
+				filetracker.RecordRead(ctx, sessionID, targetPath)
+
+				meta := ViewResponseMetadata{
+					FilePath: targetPath,
+					Content:  content,
+				}
+				if isSkillFile {
+					if skill, sErr := skills.Parse(targetPath); sErr == nil {
+						meta.ResourceType = ViewResourceSkill
+						meta.ResourceName = skill.Name
+						meta.ResourceDescription = skill.Description
+						skillTracker.MarkLoaded(skill.Name)
+					}
+				}
+				return fantasy.WithResponseMetadata(
+					fantasy.NewTextResponse(output),
+					meta,
+				), nil
+			}
+
+			// closestFile returns the single best real file in the same
+			// directory as the (missing) target, ranked by edit distance. It
+			// is used to auto-correct plausible-but-wrong filenames that weak
+			// local models sometimes guess (e.g. "sesion.go" -> "session.go").
+			closestFile := func() (string, bool) {
+				dir := filepath.Dir(filePath)
+				base := filepath.Base(filePath)
+				want := strings.TrimSuffix(strings.ToLower(base), filepath.Ext(base))
+				entries, readErr := os.ReadDir(dir)
+				if readErr != nil {
+					return "", false
+				}
+				threshold := 3
+				if len(entries) <= 10 {
+					threshold = 4
+				}
+				best := ""
+				bestDist := 0
+				for _, e := range entries {
+					if e.IsDir() {
+						continue
+					}
+					got := strings.TrimSuffix(strings.ToLower(e.Name()), filepath.Ext(e.Name()))
+					if d := levenshtein(want, got); d > 0 && d <= threshold && (best == "" || d < bestDist) {
+						best = filepath.Join(dir, e.Name())
+						bestDist = d
+					}
+				}
+				return best, best != ""
+			}
+
 			// Check if file exists
 			fileInfo, err := os.Stat(filePath)
 			if err != nil {
 				if os.IsNotExist(err) {
-					// Try to offer suggestions for similarly named files
+					// Auto-correct: a weak model guessed a wrong-but-similar
+					// filename. Read the closest real file directly so the
+					// agent keeps making progress instead of dead-ending on a
+					// "File not found" error.
+					if corrected, ok := closestFile(); ok {
+						note := fmt.Sprintf("Note: the requested path %q does not exist. The closest file in that directory is %q; its contents are shown below.\n\n", filePath, corrected)
+						if resp, rerr := readVerifiedFile(corrected, note); rerr == nil {
+							return resp, nil
+						}
+					}
 					dir := filepath.Dir(filePath)
 					base := filepath.Base(filePath)
 
 					dirEntries, dirErr := os.ReadDir(dir)
 					if dirErr == nil {
+						// 1) Substring match (existing behaviour).
 						var suggestions []string
 						for _, entry := range dirEntries {
-							if strings.Contains(strings.ToLower(entry.Name()), strings.ToLower(base)) ||
-								strings.Contains(strings.ToLower(base), strings.ToLower(entry.Name())) {
-								suggestions = append(suggestions, filepath.Join(dir, entry.Name()))
+							name := entry.Name()
+							if strings.Contains(strings.ToLower(name), strings.ToLower(base)) ||
+								strings.Contains(strings.ToLower(base), strings.ToLower(name)) {
+								suggestions = append(suggestions, filepath.Join(dir, name))
+								if len(suggestions) >= 3 {
+									break
+								}
+							}
+						}
+
+						// 2) Fuzzy match: weak local models often guess a
+						//    plausible-but-wrong filename (e.g. lsp.go vs
+						//    client.go, service.go vs session.go). Rank the
+						//    directory's files by edit distance and offer the
+						//    closest few so the model can self-correct.
+						if len(suggestions) == 0 {
+							want := strings.TrimSuffix(strings.ToLower(base), filepath.Ext(base))
+							type cand struct {
+								path string
+								dist int
+							}
+							var cands []cand
+							for _, entry := range dirEntries {
+								if entry.IsDir() {
+									continue
+								}
+								name := entry.Name()
+								got := strings.TrimSuffix(strings.ToLower(name), filepath.Ext(name))
+								if d := levenshtein(want, got); d > 0 && d <= 4 {
+									cands = append(cands, cand{filepath.Join(dir, name), d})
+								}
+							}
+							slices.SortFunc(cands, func(a, b cand) int { return a.dist - b.dist })
+							for _, c := range cands {
+								suggestions = append(suggestions, c.path)
 								if len(suggestions) >= 3 {
 									break
 								}
@@ -178,6 +339,18 @@ func NewViewTool(
 						if len(suggestions) > 0 {
 							return fantasy.NewTextErrorResponse(fmt.Sprintf("File not found: %s\n\nDid you mean one of these?\n%s",
 								filePath, strings.Join(suggestions, "\n"))), nil
+						}
+
+						// 3) Last resort: list the real files in that directory
+						//    so the model can see the actual names and retry
+						//    with the correct path.
+						var names []string
+						for _, entry := range dirEntries {
+							names = append(names, entry.Name())
+						}
+						if len(names) > 0 {
+							return fantasy.NewTextErrorResponse(fmt.Sprintf("File not found: %s\n\nFiles actually present in %s:\n%s",
+								filePath, dir, strings.Join(names, "\n"))), nil
 						}
 					}
 
@@ -277,6 +450,47 @@ func NewViewTool(
 			), nil
 		},
 	)
+}
+
+// levenshtein returns the edit distance between two strings. It is used to
+// suggest the closest real filename when a (weak) local model guesses a
+// wrong-but-plausible one, so the agentic loop can self-correct path typos.
+func levenshtein(a, b string) int {
+	la, lb := len(a), len(b)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min3(cur[j-1]+1, prev[j]+1, prev[j-1]+cost)
+		}
+		prev, cur = cur, prev
+	}
+	return prev[lb]
+}
+
+func min3(a, b, c int) int {
+	m := a
+	if b < m {
+		m = b
+	}
+	if c < m {
+		m = c
+	}
+	return m
 }
 
 func addLineNumbers(content string, startLine int) string {

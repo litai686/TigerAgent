@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -20,6 +22,51 @@ import (
 // emitting tool calls) cannot loop forever. fantasy previously relied on
 // StopWhen conditions; this is a hard safety cap.
 const maxAgentSteps = 64
+
+// maxEmptyStopRetries bounds how many times we re-prompt a model that returns
+// a degenerate empty "stop" response (no text AND no tool calls) before
+// giving up. Small local models (e.g. qwen9B) occasionally emit an empty
+// completion mid-task instead of a real final answer; a nudge usually coaxes
+// the actual result out, so we retry rather than silently ending the turn
+// with no output.
+const maxEmptyStopRetries = 3
+
+// dbgLoopWrite emits a one-line agentic-loop trace to ~/crush_loop.log when
+// CRUSH_DBG_LOOP is set in the environment. It exists purely for local-model
+// debugging ("what did the model actually receive / return?") and is a no-op
+// otherwise, so the release binary is completely unaffected.
+var (
+	dbgLoopFile *os.File
+	dbgLoopOnce sync.Once
+)
+
+func dbgLoopWrite(format string, args ...any) {
+	if os.Getenv("CRUSH_DBG_LOOP") == "" {
+		return
+	}
+	dbgLoopOnce.Do(func() {
+		home, herr := os.UserHomeDir()
+		if herr != nil {
+			home = os.TempDir()
+		}
+		path := filepath.Join(home, "crush_loop.log")
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err == nil {
+			dbgLoopFile = f
+		}
+	})
+	if dbgLoopFile != nil {
+		_, _ = fmt.Fprintf(dbgLoopFile, format+"\n", args...)
+	}
+}
+
+// derefMaxTokens safely renders the *int64 max-token cap for debug logging.
+func derefMaxTokens(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
 
 // runMainLoopWithLLM is the Phase 1 agentic loop. It replaces fantasy.Agent:
 // it drives our own config-driven, OpenAI-compatible llm.Client, executes the
@@ -57,24 +104,27 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// Build the tool catalogue once. (MCP tool changes mid-run are rare; the
 	// previous fantasy path re-snapshotted per step, which we approximate with
 	// a single copy for Phase 1.)
-	llmTools := make([]llm.Tool, 0, len(agentTools))
-	for _, t := range agentTools {
-		info := t.Info()
-		schema, err := json.Marshal(info.Parameters)
-		if err != nil {
-			schema = []byte("{}")
-		}
-		llmTools = append(llmTools, llm.Tool{
-			Name:        info.Name,
-			Description: info.Description,
-			InputSchema: schema,
-		})
-	}
+	llmTools := buildLLMTools(agentTools)
 
 	var steps []fantasy.StepResult
 	var totalText strings.Builder
 	sessionLock := sync.Mutex{}
 	sanitizedToolCalls := make(map[string]bool)
+	// nudges are synthetic user messages appended to the wire request only
+	// (never persisted to the session) to recover from empty-stop failures.
+	var nudges []llm.Message
+	emptyStopRetries := 0
+	// narrativeStopRetries mirrors emptyStopRetries for the "narrate and stop"
+	// failure mode: the model returns real text but no tool calls and finishes,
+	// instead of actually executing tools. We only retry when the model has not
+	// used any tool at all this run (actedThisRun stays false), because a stop
+	// after genuine tool use is a legitimate "summarize results" finish.
+	narrativeStopRetries := 0
+	actedThisRun := false
+	narrativeMax := a.maxNarrativeStopRetries
+	if narrativeMax <= 0 {
+		narrativeMax = 2
+	}
 
 	for stepIdx := 0; stepIdx < maxAgentSteps; stepIdx++ {
 		// ---- PrepareStep equivalent ----
@@ -91,12 +141,32 @@ func (a *sessionAgent) runMainLoopWithLLM(
 		// Compose the request: optional prompt prefix, system prompt, then the
 		// running conversation. Provider options / cache control are ignored for
 		// the OpenAI-compatible transport.
-		stepMessages := make([]llm.Message, 0, len(messages)+2)
+		stepMessages := make([]llm.Message, 0, len(messages)+2+len(nudges))
 		if promptPrefix != "" {
 			stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: promptPrefix})
 		}
 		stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: systemPrompt})
 		stepMessages = append(stepMessages, messages...)
+		stepMessages = append(stepMessages, nudges...)
+
+		// ---- Pre-send context guard ----
+		// Trigger summarization BEFORE sending a request that would overflow
+		// the context window. The original check only ran in StepFinish (after
+		// streaming), so an over-budget request was already sent — causing
+		// interruptions on small local models. Breaking here hands control back
+		// to the caller, which runs Summarize before the next turn.
+		if cw := int64(largeModel.ModelInfo.ContextWindow); cw != 0 && !a.disableAutoSummarize {
+			ratio := a.summarizeRatio
+			if ratio <= 0 {
+				ratio = smallContextWindowRatio
+			}
+			tokens := currentSession.CompletionTokens + currentSession.PromptTokens
+			if cw-tokens <= int64(float64(cw)*ratio) {
+				dbgLoopWrite("[loop] GUARD summarize trigger step=%d used=%d cw=%d ratio=%.2f", stepIdx+1, tokens, cw, ratio)
+				shouldSummarize = true
+				break
+			}
+		}
 
 		// Create the assistant message for this step.
 		assistantMsg, err := a.messages.Create(genCtx, call.SessionID, message.CreateMessageParams{
@@ -167,18 +237,24 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				return a.messages.Update(genCtx, **currentAssistant)
 			},
 			StepFinish: func(step llm.StepResult) error {
-				finishReason := message.FinishReasonUnknown
+				var finishReason message.FinishReason
+				var fr fantasy.FinishReason
 				switch step.FinishReason {
 				case llm.FinishReasonLength:
 					finishReason = message.FinishReasonMaxTokens
+					fr = fantasy.FinishReasonLength
 				case llm.FinishReasonStop:
 					finishReason = message.FinishReasonEndTurn
+					fr = fantasy.FinishReasonStop
 				case llm.FinishReasonToolCalls:
 					finishReason = message.FinishReasonToolUse
+					fr = fantasy.FinishReasonToolCalls
+				default:
+					finishReason = message.FinishReasonUnknown
+					fr = fantasy.FinishReasonUnknown
 				}
 				(*currentAssistant).AddFinish(finishReason, "", "")
 
-				fr := fantasy.FinishReason(step.FinishReason)
 				stepResult := fantasy.StepResult{
 					Response: fantasy.Response{
 						FinishReason: fr,
@@ -206,12 +282,16 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				if cw != 0 && !a.disableAutoSummarize {
 					tokens := updatedSession.CompletionTokens + updatedSession.PromptTokens
 					remaining := cw - tokens
-					var threshold int64
-					if cw > largeContextWindowThreshold {
-						threshold = largeContextWindowBuffer
-					} else {
-						threshold = int64(float64(cw) * smallContextWindowRatio)
+				var threshold int64
+				if cw > largeContextWindowThreshold {
+					threshold = largeContextWindowBuffer
+				} else {
+					r := a.summarizeRatio
+					if r <= 0 {
+						r = smallContextWindowRatio
 					}
+					threshold = int64(float64(cw) * r)
+				}
 					if remaining <= threshold {
 						shouldSummarize = true
 					}
@@ -224,6 +304,9 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				slog.Warn("Provider request failed, retrying", "error", err.Message, "delay", delaySeconds)
 			},
 		}
+
+	dbgLoopWrite("[loop] STEP step=%d model=%s max_tokens=%d tools=%d messages=%d nudges=%d",
+		stepIdx+1, modelID, derefMaxTokens(maxOutputTokens), len(llmTools), len(stepMessages), len(nudges))
 
 		if err := client.Stream(stepCtx, req, handlers); err != nil {
 			return nil, shouldSummarize, err
@@ -238,11 +321,87 @@ func (a *sessionAgent) runMainLoopWithLLM(
 			assistantLLM.ToolCalls = append(assistantLLM.ToolCalls, pendingToolCalls[id])
 		}
 		messages = append(messages, assistantLLM)
+		if len(stepToolCallOrder) > 0 {
+			actedThisRun = true
+		}
 
 		lastStep := steps[len(steps)-1]
+	dbgLoopWrite("[loop] END step=%d model=%s finish_reason=%q max_tokens=%d text_bytes=%d tool_calls=%d pt=%d ct=%d",
+		stepIdx+1, modelID, lastStep.Response.FinishReason, derefMaxTokens(maxOutputTokens), stepText.Len(), len(stepToolCallOrder),
+		currentSession.PromptTokens, currentSession.CompletionTokens)
 		if lastStep.Response.FinishReason != fantasy.FinishReasonToolCalls {
+			// A truncated generation (the model hit its per-response token
+			// cap, finish_reason="length") should resume rather than silently
+			// end the turn. Local / openai-compat models frequently run with a
+			// tiny max_tokens default and hit this during "analyze the project"
+			// style tasks. Resume only when the model actually produced output
+			// this step, otherwise it is genuinely stuck and we bail out.
+			if lastStep.Response.FinishReason == fantasy.FinishReasonLength &&
+				(stepText.Len() > 0 || len(stepToolCallOrder) > 0) {
+				slog.Warn("agent loop: model hit max_tokens, resuming generation",
+					"step", stepIdx+1, "model", modelID,
+					"text_bytes", stepText.Len(), "tool_calls", len(stepToolCallOrder))
+				continue
+			}
+			// Local / small models occasionally emit a fully empty "stop"
+			// response (no text AND no tool calls) mid-task instead of a real
+			// final answer. Treat it as a transient failure and retry with a
+			// nudge rather than silently ending the turn with no output.
+			if lastStep.Response.FinishReason == fantasy.FinishReasonStop &&
+				stepText.Len() == 0 && len(stepToolCallOrder) == 0 &&
+				emptyStopRetries < maxEmptyStopRetries {
+				emptyStopRetries++
+				dbgLoopWrite("[loop] EMPTY_STOP_RETRY attempt=%d step=%d", emptyStopRetries, stepIdx+1)
+				slog.Warn("agent loop: model returned empty stop, retrying with nudge",
+					"attempt", emptyStopRetries, "model", modelID, "step", stepIdx+1)
+				nudges = []llm.Message{{
+					Role:    llm.RoleUser,
+					RawText: "You returned an empty response. Continue the task: either call a tool to gather more information, or write your final answer now.",
+				}}
+				continue
+			}
+			if lastStep.Response.FinishReason == fantasy.FinishReasonStop &&
+				stepText.Len() == 0 && len(stepToolCallOrder) == 0 {
+				slog.Warn("agent loop: model repeatedly returned empty stop, ending turn with no output",
+					"attempts", emptyStopRetries, "model", modelID, "step", stepIdx+1)
+			}
+			// Local / small models sometimes "narrate and stop": they return a
+			// non-empty finish_reason="stop" with NO tool calls instead of
+			// actually executing tools to do the work (a weaker variant of the
+			// empty-stop failure mode). If the model has not used any tool at all
+			// this run, it is very likely giving up early on a coding task rather
+			// than completing it, so nudge it to act. We deliberately do NOT retry
+			// when the model acted earlier this run — a stop after real tool use is
+			// a legitimate "summarize results" finish, not a failure.
+			if !a.disableNarrativeStopRetry &&
+				lastStep.Response.FinishReason == fantasy.FinishReasonStop &&
+				stepText.Len() > 0 && len(stepToolCallOrder) == 0 &&
+				!actedThisRun && narrativeStopRetries < narrativeMax {
+				narrativeStopRetries++
+				dbgLoopWrite("[loop] NARRATIVE_STOP_RETRY attempt=%d step=%d", narrativeStopRetries, stepIdx+1)
+				slog.Warn("agent loop: model returned narrative stop without tools, retrying with nudge",
+					"attempt", narrativeStopRetries, "model", modelID, "step", stepIdx+1)
+				nudges = []llm.Message{{
+					Role:    llm.RoleUser,
+					RawText: "You stopped and replied with text but called no tools. As a coding agent you must actually execute tools (read files, search, run shell, edit code) to complete the task — do not just describe what to do. Continue now by calling the appropriate tool.",
+				}}
+				continue
+			}
+			if !a.disableNarrativeStopRetry &&
+				lastStep.Response.FinishReason == fantasy.FinishReasonStop &&
+				stepText.Len() > 0 && len(stepToolCallOrder) == 0 && !actedThisRun {
+				slog.Warn("agent loop: model repeatedly returned narrative stop without tools, ending turn",
+					"attempts", narrativeStopRetries, "model", modelID, "step", stepIdx+1)
+			}
+			slog.Info("agent loop: ending turn",
+				"finish_reason", lastStep.Response.FinishReason,
+				"steps", stepIdx+1, "model", modelID)
 			break
 		}
+
+		// A productive step clears any pending nudges so they don't accumulate
+		// in the (wire-only) request history on subsequent steps.
+		nudges = nil
 
 		// ---- Execute tool calls ----
 		stopTurn := false
@@ -267,14 +426,41 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				}); createErr != nil {
 					return nil, shouldSummarize, createErr
 				}
-				messages = append(messages, llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, RawText: content})
-				continue
+			messages = append(messages, llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, RawText: content})
+			// Tool results become the NEXT request's input, but the last
+			// request's usage was measured before they were appended, so the
+			// session token estimate undercounts. Fold their size in now so
+			// the pre-send guard sees the true next-request size and triggers
+			// summarization before overflow.
+			currentSession.PromptTokens += approxTokenCount(content)
+			continue
 			}
 
-			resp, runErr := tool.Run(stepCtx, fantasy.ToolCall{ID: tc.ID, Name: tc.Name, Input: string(tc.Input)})
-			if runErr != nil {
-				resp = fantasy.NewTextErrorResponse(fmt.Sprintf("tool execution error: %v", runErr))
+		resp, runErr := tool.Run(stepCtx, fantasy.ToolCall{ID: tc.ID, Name: tc.Name, Input: string(tc.Input)})
+		if runErr != nil {
+			resp = fantasy.NewTextErrorResponse(fmt.Sprintf("tool execution error: %v", runErr))
+		}
+		// Compress oversized tool results at ingress so a single huge result
+		// (e.g. a large grep/view) can never enter history raw and blow the
+		// context window. The compressed text replaces the raw content; the
+		// original can be re-fetched by re-running the tool if exact data is
+		// needed later.
+		if !resp.IsError && a.toolResultCompressEnabled {
+			thr := a.toolResultCompressThreshold
+			if thr <= 0 {
+				thr = 8000
 			}
+			if est := approxTokenCount(resp.Content); est > int64(thr) {
+				dbgLoopWrite("[loop] COMPRESS tool=%s raw=%d tokens -> compressing", tc.Name, est)
+				if compressed, cErr := a.compressToolResult(genCtx, resp.Content); cErr == nil && compressed != "" {
+					resp.Content = fmt.Sprintf("[compressed tool output, ~%d→%d tokens]\n%s",
+						est, approxTokenCount(compressed), compressed)
+					dbgLoopWrite("[loop] COMPRESS done tool=%s raw=%d -> %d tokens", tc.Name, est, approxTokenCount(compressed))
+				} else {
+					dbgLoopWrite("[loop] COMPRESS FAILED tool=%s raw=%d err=%v", tc.Name, est, cErr)
+				}
+			}
+		}
 			if sanitizedToolCalls[tc.ID] {
 				resp.Content = "Tool call failed: arguments were not valid JSON. Please check your tool call format and try again."
 				resp.IsError = true
@@ -290,6 +476,13 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				return nil, shouldSummarize, createErr
 			}
 			messages = append(messages, llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, RawText: resp.Content})
+		// Tool results become the NEXT request's input, but the last request's
+		// usage was measured before they were appended, so the session token
+		// estimate undercounts. Fold their size in now so the pre-send guard
+		// sees the true next-request size and triggers summarization before
+		// overflow. (resp.Content is already the final stored form, including
+		// any ingress compression, so this matches what the next request sends.)
+		currentSession.PromptTokens += approxTokenCount(resp.Content)
 		}
 
 		if stopTurn {
@@ -474,4 +667,41 @@ func fantasyToolResultPartText(part fantasy.ToolResultPart) string {
 		return "[media content]"
 	}
 	return ""
+}
+
+// buildLLMTools converts the agent's tool catalogue into the OpenAI-compatible
+// tool definitions sent over the wire. The local fantasy mirror emits each
+// tool's parameters as a flat map (no type/object/properties/required
+// wrappers) so ToolInfo stays byte-identical to the original fantasy path.
+// OpenAI and most OpenAI-compatible local servers REQUIRE the standard shape
+// {"type":"object","properties":{...},"required":[...]}, so we wrap it here.
+// Without the "required" array, weak local models treat every parameter as
+// optional and emit empty arguments — surfacing as "file_path is required" /
+// "missing command" / "prompt is required".
+func buildLLMTools(agentTools []fantasy.AgentTool) []llm.Tool {
+	llmTools := make([]llm.Tool, 0, len(agentTools))
+	for _, t := range agentTools {
+		info := t.Info()
+		params := info.Parameters
+		if params == nil {
+			params = map[string]any{}
+		}
+		wrapped := map[string]any{
+			"type":       "object",
+			"properties": params,
+		}
+		if len(info.Required) > 0 {
+			wrapped["required"] = info.Required
+		}
+		schema, err := json.Marshal(wrapped)
+		if err != nil {
+			schema = []byte("{}")
+		}
+		llmTools = append(llmTools, llm.Tool{
+			Name:        info.Name,
+			Description: info.Description,
+			InputSchema: schema,
+		})
+	}
+	return llmTools
 }

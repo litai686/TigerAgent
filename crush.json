@@ -1,5 +1,5 @@
 {
-  "$schema": "https://charm.land/crush.json",
+  "$schema": "./schema.json",
   "lsp": {
     "gopls": {
       "options": {
@@ -45,7 +45,9 @@
       "models": [
         {
           "id": "localModel",
-          "name": "Local Model"
+          "name": "Local Model",
+          "context_window": 65536,
+          "default_max_tokens": 16384
         }
       ]
     }
