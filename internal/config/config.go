@@ -258,21 +258,21 @@ type Options struct {
 	DebugLSP             bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
 	DisableAutoSummarize bool        `json:"disable_auto_summarize,omitempty" jsonschema:"description=Disable automatic conversation summarization,default=false"`
 	// Context-window compression tuning for small local models.
-	SummarizeRatio              float64 `json:"summarize_ratio,omitempty" jsonschema:"description=Auto-summarize trigger ratio of used context window (triggers when used >= ratio*cw). 0 = auto-derived from context_window/default_max_tokens with a safety margin,default=auto"`
-	SummaryRatio                float64 `json:"summary_ratio,omitempty" jsonschema:"description=Relative compression target for the summary itself (summary output <= ratio * compressed-history tokens). Default 0.2,default=0.2"`
-	SummaryMaxTokens            int     `json:"summary_max_tokens,omitempty" jsonschema:"description=Hard cap on summary output tokens. 0 = auto (~5% of context window, capped at 3072),default=auto"`
+	SummarizeRatio   float64 `json:"summarize_ratio,omitempty" jsonschema:"description=Auto-summarize trigger ratio of used context window (triggers when used >= ratio*cw). 0 = auto-derived from context_window/default_max_tokens with a safety margin,default=auto"`
+	SummaryRatio     float64 `json:"summary_ratio,omitempty" jsonschema:"description=Relative compression target for the summary itself (summary output <= ratio * compressed-history tokens). Default 0.2,default=0.2"`
+	SummaryMaxTokens int     `json:"summary_max_tokens,omitempty" jsonschema:"description=Hard cap on summary output tokens. 0 = auto (~5% of context window, capped at 3072),default=auto"`
 	// ToolResultCompressEnabled enables compressing oversized tool results at
 	// ingress to avoid context overflow. nil (omitted from config) means
 	// "auto" and resolves to enabled by default; set explicitly to true/false
 	// to force the behaviour.
-	ToolResultCompressEnabled *bool `json:"tool_result_compress_enabled,omitempty" jsonschema:"description=Compress oversized tool results at ingress to avoid context overflow. Omit (nil) to auto-enable; set true/false to force,default=auto (enabled)"`
-	ToolResultCompressThreshold int     `json:"tool_result_compress_threshold,omitempty" jsonschema:"description=Tool result token count above which it is compressed at ingress. 0 = auto (~12% of context window),default=auto"`
-	ToolResultMaxTokens         int     `json:"tool_result_max_tokens,omitempty" jsonschema:"description=Hard cap on compressed tool result tokens. 0 = auto (~3% of context window, capped at 2000),default=auto"`
+	ToolResultCompressEnabled   *bool `json:"tool_result_compress_enabled,omitempty" jsonschema:"description=Compress oversized tool results at ingress to avoid context overflow. Omit (nil) to auto-enable; set true/false to force,default=auto (enabled)"`
+	ToolResultCompressThreshold int   `json:"tool_result_compress_threshold,omitempty" jsonschema:"description=Tool result token count above which it is compressed at ingress. 0 = auto (~12% of context window),default=auto"`
+	ToolResultMaxTokens         int   `json:"tool_result_max_tokens,omitempty" jsonschema:"description=Hard cap on compressed tool result tokens. 0 = auto (~3% of context window, capped at 2000),default=auto"`
 	// Anti "narrate-and-stop" resilience for small/local models: if the model
 	// returns a non-empty finish_reason="stop" with no tool calls and never used
 	// any tool this run, retry with a nudge that forces it to act.
 	DisableNarrativeStopRetry bool `json:"disable_narrative_stop_retry,omitempty" jsonschema:"description=Disable the narrative-stop retry that re-prompts small/local models which stop with text but no tool calls. Default false (enabled),default=false"`
-	MaxNarrativeStopRetries  int  `json:"max_narrative_stop_retries,omitempty" jsonschema:"description=Max times to retry a narrative stop before accepting it. Default 2,default=2"`
+	MaxNarrativeStopRetries   int  `json:"max_narrative_stop_retries,omitempty" jsonschema:"description=Max times to retry a narrative stop before accepting it. Default 2,default=2"`
 	// SummarizeKeepRecent is the number of trailing messages kept VERBATIM
 	// (never compressed) during auto-summarization. 0 = keep the entire last
 	// turn (everything from the last user message onward), which preserves the
@@ -289,18 +289,17 @@ type Options struct {
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used
 	// verbatim. After defaulting the stored value is always absolute.
-	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
-	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
-	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
-	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
-	Attribution               *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
-	DisableMetrics            bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
-	InitializeAs              string       `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=CRUSH.md,example=CLAUDE.md,example=docs/LLMs.md"`
-	AutoLSP                   *bool        `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
-	Progress                  *bool        `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
-	DisableNotifications      bool         `json:"disable_notifications,omitempty" jsonschema:"description=Deprecated: Use notification_style instead. Disable desktop notifications,default=false"`
-	NotificationStyle         string       `json:"notification_style,omitempty" jsonschema:"description=Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
-	DisabledSkills            []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
+	DataDirectory           string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
+	DisabledTools           []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
+	DisableDefaultProviders bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
+	Attribution             *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
+	DisableMetrics          bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
+	InitializeAs            string       `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=CRUSH.md,example=CLAUDE.md,example=docs/LLMs.md"`
+	AutoLSP                 *bool        `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
+	Progress                *bool        `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
+	DisableNotifications    bool         `json:"disable_notifications,omitempty" jsonschema:"description=Deprecated: Use notification_style instead. Disable desktop notifications,default=false"`
+	NotificationStyle       string       `json:"notification_style,omitempty" jsonschema:"description=Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
+	DisabledSkills          []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
 }
 
 // WithAutoCompression resolves any unset (zero/nil) compression-related option

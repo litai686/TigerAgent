@@ -334,8 +334,6 @@ definitions:
         type: boolean
       disable_notifications:
         type: boolean
-      disable_provider_auto_update:
-        type: boolean
       disabled_skills:
         items:
           type: string

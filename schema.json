@@ -308,13 +308,34 @@
       },
       "type": "object"
     },
-    "Model": {
+    "ModelInfo": {
       "properties": {
         "id": {
           "type": "string"
         },
         "name": {
           "type": "string"
+        },
+        "context_window": {
+          "type": "integer"
+        },
+        "default_max_tokens": {
+          "type": "integer"
+        },
+        "default_reasoning_effort": {
+          "type": "string"
+        },
+        "reasoning_levels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "supports_images": {
+          "type": "boolean"
+        },
+        "can_reason": {
+          "type": "boolean"
         },
         "cost_per_1m_in": {
           "type": "number"
@@ -328,48 +349,21 @@
         "cost_per_1m_out_cached": {
           "type": "number"
         },
-        "context_window": {
-          "type": "integer"
-        },
-        "default_max_tokens": {
-          "type": "integer"
-        },
-        "can_reason": {
-          "type": "boolean"
-        },
-        "reasoning_levels": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "default_reasoning_effort": {
-          "type": "string"
-        },
-        "supports_attachments": {
-          "type": "boolean"
-        },
         "options": {
-          "$ref": "#/$defs/ModelOptions"
+          "$ref": "#/$defs/ModelInfoOptions"
         }
       },
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "id",
-        "name",
-        "cost_per_1m_in",
-        "cost_per_1m_out",
-        "cost_per_1m_in_cached",
-        "cost_per_1m_out_cached",
-        "context_window",
-        "default_max_tokens",
-        "can_reason",
-        "supports_attachments"
+        "id"
       ]
     },
-    "ModelOptions": {
+    "ModelInfoOptions": {
       "properties": {
+        "provider_options": {
+          "type": "object"
+        },
         "temperature": {
           "type": "number"
         },
@@ -384,9 +378,6 @@
         },
         "presence_penalty": {
           "type": "number"
-        },
-        "provider_options": {
-          "type": "object"
         }
       },
       "additionalProperties": false,
@@ -446,6 +437,56 @@
           "description": "Disable automatic conversation summarization",
           "default": false
         },
+        "summarize_ratio": {
+          "type": "number",
+          "description": "Auto-summarize trigger ratio of used context window (triggers when used \u003e= ratio*cw). 0 = auto-derived from context_window/default_max_tokens with a safety margin"
+        },
+        "summary_ratio": {
+          "type": "number",
+          "description": "Relative compression target for the summary itself (summary output \u003c= ratio * compressed-history tokens). Default 0.2",
+          "default": 0.2
+        },
+        "summary_max_tokens": {
+          "type": "integer",
+          "description": "Hard cap on summary output tokens. 0 = auto (~5% of context window"
+        },
+        "tool_result_compress_enabled": {
+          "type": "boolean",
+          "description": "Compress oversized tool results at ingress to avoid context overflow. Omit (nil) to auto-enable; set true/false to force"
+        },
+        "tool_result_compress_threshold": {
+          "type": "integer",
+          "description": "Tool result token count above which it is compressed at ingress. 0 = auto (~12% of context window)"
+        },
+        "tool_result_max_tokens": {
+          "type": "integer",
+          "description": "Hard cap on compressed tool result tokens. 0 = auto (~3% of context window"
+        },
+        "disable_narrative_stop_retry": {
+          "type": "boolean",
+          "description": "Disable the narrative-stop retry that re-prompts small/local models which stop with text but no tool calls. Default false (enabled)",
+          "default": false
+        },
+        "max_narrative_stop_retries": {
+          "type": "integer",
+          "description": "Max times to retry a narrative stop before accepting it. Default 2",
+          "default": 2
+        },
+        "summarize_keep_recent": {
+          "type": "integer",
+          "description": "Trailing messages kept verbatim during summarization. 0 = keep the last full turn. Default 0",
+          "default": 0
+        },
+        "summarize_tier_ratio_recent": {
+          "type": "number",
+          "description": "Retention ratio for the recent-old tier of layered compression. Default 0.4",
+          "default": 0.4
+        },
+        "summarize_tier_ratio_old": {
+          "type": "number",
+          "description": "Retention ratio for the ancient tier of layered compression. Default 0.15",
+          "default": 0.15
+        },
         "data_directory": {
           "type": "string",
           "description": "Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.",
@@ -464,11 +505,6 @@
           },
           "type": "array",
           "description": "List of built-in tools to disable and hide from the agent"
-        },
-        "disable_provider_auto_update": {
-          "type": "boolean",
-          "description": "Disable providers auto-update",
-          "default": false
         },
         "disable_default_providers": {
           "type": "boolean",
@@ -582,13 +618,15 @@
           "enum": [
             "openai",
             "openai-compat",
-            "openrouter",
-            "vercel",
             "anthropic",
             "google",
-            "azure",
-            "bedrock",
             "google-vertex",
+            "bedrock",
+            "openrouter",
+            "vercel",
+            "azure",
+            "copilot",
+            "hyper",
             "hyper",
             "litellm",
             "llamacpp",
@@ -596,8 +634,8 @@
             "ollama",
             "omlx"
           ],
-          "description": "Provider type that determines the API format",
-          "default": "openai"
+          "description": "Provider protocol that determines the API format",
+          "default": "openai-compat"
         },
         "api_key": {
           "type": "string",
@@ -645,10 +683,18 @@
         },
         "models": {
           "items": {
-            "$ref": "#/$defs/Model"
+            "$ref": "#/$defs/ModelInfo"
           },
           "type": "array",
           "description": "List of models available from this provider"
+        },
+        "default_small_model": {
+          "type": "string",
+          "description": "Model ID to use as the small model when the user has not pinned one"
+        },
+        "default_large_model": {
+          "type": "string",
+          "description": "Model ID to use as the large model when the user has not pinned one"
         }
       },
       "additionalProperties": false,

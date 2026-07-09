@@ -272,8 +272,13 @@ func (a *sessionAgent) runMainLoopWithLLM(
 					sessionLock.Unlock()
 					return getErr
 				}
-				usage, estimated := fallbackStepUsage(nil, stepResult)
-				a.updateSessionUsage(largeModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
+			usage, estimated := fallbackStepUsage(nil, stepResult)
+			// Record the current request's context size. Each main-loop
+			// step resends the full conversation, so this input token count
+			// is the live context window usage the TUI should display
+			// (distinct from the cumulative PromptTokens running total).
+			updatedSession.ContextTokens = usage.InputTokens + usage.CacheReadTokens
+			a.updateSessionUsage(largeModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
 				extractHyperCredits(stepResult.ProviderMetadata)
 				sessionLock.Unlock()
 

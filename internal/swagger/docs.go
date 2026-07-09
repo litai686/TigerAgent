@@ -3060,9 +3060,6 @@ const docTemplate = `{
                 "disable_notifications": {
                     "type": "boolean"
                 },
-                "disable_provider_auto_update": {
-                    "type": "boolean"
-                },
                 "disabled_skills": {
                     "type": "array",
                     "items": {

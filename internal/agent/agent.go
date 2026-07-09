@@ -48,6 +48,22 @@ const (
 	largeContextWindowThreshold = 200_000
 	largeContextWindowBuffer    = 20_000
 	smallContextWindowRatio     = 0.4
+
+	// maxSummarizeResumes bounds how many times a single turn may be
+	// re-queued after a summarize-triggered interruption. Without this cap a
+	// context that cannot be compressed below the guard threshold (e.g. an
+	// oversized prompt or a verbose "narrate and stop" model that fills the
+	// kept-recent tail) loops forever: guard -> Summarize -> re-queue ->
+	// guard -> ... The cap ends the turn gracefully instead of hanging.
+	maxSummarizeResumes = 4
+
+	// summarizeResumeNote is prepended (at most once) to a call's prompt when
+	// it is re-queued after summarization. It must NOT be nested on every
+	// re-queue: the previous code wrapped the entire prompt in
+	// "The previous session was interrupted..." each cycle, so the user
+	// message grew without bound and the auto-summarize guard could never
+	// settle, producing the infinite loop.
+	summarizeResumeNote = "The previous session was interrupted because it got too long; resume the original task."
 )
 
 var userAgent = fmt.Sprintf("Charm-Crush/%s (https://charm.land/crush)", version.Version)
@@ -115,6 +131,10 @@ type SessionAgentCall struct {
 	// paths treat as covered by any present mark, preserving the
 	// pre-sequence behavior.
 	acceptSeq uint64
+	// summarizeResumes counts how many times this call has been re-queued
+	// after a summarize-triggered interruption. Capped by maxSummarizeResumes
+	// (see above) to break the guard -> Summarize -> re-queue loop.
+	summarizeResumes int
 }
 
 type SessionAgent interface {
@@ -947,14 +967,39 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// nil currentAssistant: the pre-send guard path breaks out of the main
 		// loop before the assistant message is ever created.
 		if currentAssistant == nil || len(currentAssistant.ToolCalls()) > 0 {
-			existing, ok := a.messageQueue.Get(call.SessionID)
-			if !ok {
-				existing = []SessionAgentCall{}
+			call.summarizeResumes++
+			if call.summarizeResumes > maxSummarizeResumes {
+				// Guard against the guard -> Summarize -> re-queue loop. Once
+				// we've resumed this many times the context clearly cannot be
+				// compressed below the guard threshold (oversized prompt or a
+				// "narrate and stop" model filling the kept-recent tail), so
+				// stop re-queuing and let the turn end instead of hanging.
+				slog.Warn("agent loop: exceeded max summarize resumes; ending turn to avoid infinite loop",
+					"session", call.SessionID, "max", maxSummarizeResumes)
+			} else {
+				existing, ok := a.messageQueue.Get(call.SessionID)
+				if !ok {
+					existing = []SessionAgentCall{}
+				}
+				// Prepend the resume note at most once. Re-nesting the whole
+				// prompt on every re-queue made the user message grow without
+				// bound and kept the auto-summarize guard firing forever.
+				if !strings.Contains(call.Prompt, summarizeResumeNote) {
+					call.Prompt = summarizeResumeNote + "\n\n" + call.Prompt
+				}
+				existing = append(existing, call)
+				a.messageQueue.Set(call.SessionID, existing)
 			}
-			call.Prompt = fmt.Sprintf("The previous session was interrupted because it got too long, the initial user request was: `%s`", call.Prompt)
-			existing = append(existing, call)
-			a.messageQueue.Set(call.SessionID, existing)
 		}
+	}
+
+	// Persist cumulative token usage (PromptTokens/CompletionTokens) for
+	// cost and stats, and the current request's context size for the TUI.
+	// Note: the sidebar/header display uses ContextTokens (the most recent
+	// request's input size), NOT the cumulative PromptTokens total.
+	a.sessions.SetContextTokens(call.SessionID, currentSession.ContextTokens)
+	if saveErr := a.sessions.UpdateTitleAndUsage(ctx, call.SessionID, currentSession.Title, currentSession.PromptTokens, currentSession.CompletionTokens, currentSession.Cost); saveErr != nil {
+		slog.Error("Failed to save session usage after turn", "error", saveErr)
 	}
 
 	// Release active request before publishing the notification.
@@ -1287,6 +1332,9 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		}
 		currentSession.PromptTokens = postHistoryTokens + overhead
 		currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
+		// The compressed history is now the live context; reflect it in the
+		// current-context signal the TUI displays.
+		currentSession.ContextTokens = postHistoryTokens + overhead
 		slog.Info("agent: layered summarize complete",
 			"session", sessionID,
 			"recent_kept", len(recentMsgs),

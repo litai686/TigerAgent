@@ -43,7 +43,7 @@ func (m *UI) modelInfo(width int) string {
 	var modelContext *common.ModelContextInfo
 	if model != nil && m.session != nil {
 		modelContext = &common.ModelContextInfo{
-			ContextUsed:    m.session.CompletionTokens + m.session.PromptTokens,
+			ContextUsed:    m.session.ContextTokens,
 			Cost:           m.session.Cost,
 			ModelContext:   model.ModelInfo.ContextWindow,
 			EstimatedUsage: m.session.EstimatedUsage,

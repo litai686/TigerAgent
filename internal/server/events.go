@@ -162,6 +162,7 @@ func sessionToProto(s session.Session) proto.Session {
 		MessageCount:     s.MessageCount,
 		PromptTokens:     s.PromptTokens,
 		CompletionTokens: s.CompletionTokens,
+		ContextTokens:    s.ContextTokens,
 		Cost:             s.Cost,
 		Todos:            todosToProto(s.Todos),
 		CreatedAt:        s.CreatedAt,

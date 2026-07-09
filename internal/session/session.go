@@ -54,7 +54,14 @@ type Session struct {
 	MessageCount     int64
 	PromptTokens     int64
 	CompletionTokens int64
-	EstimatedUsage   bool
+	// ContextTokens is the size of the context sent in the most recent
+	// request (the last main-loop step), i.e. the current context window
+	// usage. It is a runtime-only signal kept in memory (like
+	// EstimatedUsage) and is what the TUI displays as "current context".
+	// The cumulative PromptTokens/CompletionTokens fields remain the
+	// session-wide running totals used for cost and stats.
+	ContextTokens   int64
+	EstimatedUsage  bool
 	SummaryMessageID string
 	Cost             float64
 	Todos            []Todo
@@ -72,6 +79,9 @@ type Service interface {
 	List(ctx context.Context) ([]Session, error)
 	Save(ctx context.Context, session Session) (Session, error)
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
+	// SetContextTokens records the current request's context size for a
+	// session so it survives DB round-trips (it is not a persisted column).
+	SetContextTokens(id string, tokens int64)
 	Rename(ctx context.Context, id string, title string) error
 	Delete(ctx context.Context, id string) error
 
@@ -91,6 +101,12 @@ type service struct {
 	// SQLite and incorrectly clear the UI "~" marker.
 	estimatedUsageMu sync.RWMutex
 	estimatedUsage   map[string]bool
+
+	// ContextTokens (current request context size) is likewise kept in
+	// memory so it survives fetch-modify-save round-trips without a schema
+	// migration. See the ContextTokens field on Session for semantics.
+	contextTokensMu sync.RWMutex
+	contextTokens   map[string]int64
 }
 
 func (s *service) Create(ctx context.Context, title string) (Session, error) {
@@ -163,6 +179,7 @@ func (s *service) Delete(ctx context.Context, id string) error {
 
 	session := s.fromDBItem(dbSession)
 	s.clearEstimatedUsageState(dbSession.ID)
+	s.clearContextTokensState(dbSession.ID)
 	s.Publish(pubsub.DeletedEvent, session)
 	event.SessionDeleted()
 	return nil
@@ -175,6 +192,7 @@ func (s *service) Get(ctx context.Context, id string) (Session, error) {
 	}
 	session := s.fromDBItem(dbSession)
 	s.applyEstimatedUsageState(&session)
+	s.applyContextTokensState(&session)
 	return session, nil
 }
 
@@ -185,6 +203,7 @@ func (s *service) GetLast(ctx context.Context) (Session, error) {
 	}
 	session := s.fromDBItem(dbSession)
 	s.applyEstimatedUsageState(&session)
+	s.applyContextTokensState(&session)
 	return session, nil
 }
 
@@ -193,6 +212,9 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
+
+	// Preserve the runtime-only context size across the DB round-trip.
+	ctxTokens := session.ContextTokens
 
 	dbSession, err := s.q.UpdateSession(ctx, db.UpdateSessionParams{
 		ID:               session.ID,
@@ -214,8 +236,10 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	}
 	estimatedUsage := session.EstimatedUsage
 	s.setEstimatedUsageState(session.ID, estimatedUsage)
+	s.SetContextTokens(session.ID, ctxTokens)
 	session = s.fromDBItem(dbSession)
 	session.EstimatedUsage = estimatedUsage
+	session.ContextTokens = ctxTokens
 	s.Publish(pubsub.UpdatedEvent, session)
 	return session, nil
 }
@@ -258,6 +282,7 @@ func (s *service) List(ctx context.Context) ([]Session, error) {
 	for i, dbSession := range dbSessions {
 		sessions[i] = s.fromDBItem(dbSession)
 		s.applyEstimatedUsageState(&sessions[i])
+		s.applyContextTokensState(&sessions[i])
 	}
 	return sessions, nil
 }
@@ -293,6 +318,27 @@ func (s *service) clearEstimatedUsageState(sessionID string) {
 	s.estimatedUsageMu.Lock()
 	delete(s.estimatedUsage, sessionID)
 	s.estimatedUsageMu.Unlock()
+}
+
+// SetContextTokens records the current request's context size for a session.
+// It is the runtime-only counterpart to the persisted cumulative
+// PromptTokens, kept in memory so fetch-modify-save paths do not wipe it.
+func (s *service) SetContextTokens(id string, tokens int64) {
+	s.contextTokensMu.Lock()
+	s.contextTokens[id] = tokens
+	s.contextTokensMu.Unlock()
+}
+
+func (s *service) applyContextTokensState(session *Session) {
+	s.contextTokensMu.RLock()
+	session.ContextTokens = s.contextTokens[session.ID]
+	s.contextTokensMu.RUnlock()
+}
+
+func (s *service) clearContextTokensState(sessionID string) {
+	s.contextTokensMu.Lock()
+	delete(s.contextTokens, sessionID)
+	s.contextTokensMu.Unlock()
 }
 
 func (s *service) fromDBItem(item db.Session) Session {
@@ -344,6 +390,7 @@ func NewService(q *db.Queries, conn *sql.DB) Service {
 		db:             conn,
 		q:              q,
 		estimatedUsage: make(map[string]bool),
+		contextTokens:  make(map[string]int64),
 	}
 }
 

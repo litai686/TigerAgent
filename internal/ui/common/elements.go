@@ -91,45 +91,39 @@ func ModelInfo(t *styles.Styles, modelName, providerName, reasoningInfo string, 
 	)
 }
 
-// formatTokensAndCost formats token usage and cost with appropriate units
-// (K/M) and percentage of context window.
+// formatTokensAndCost formats token usage as "used / total" with K/M units.
 func formatTokensAndCost(t *styles.Styles, tokens, contextWindow int64, cost float64, estimated bool) string {
-	var formattedTokens string
-	switch {
-	case tokens >= 1_000_000:
-		formattedTokens = fmt.Sprintf("%.1fM", float64(tokens)/1_000_000)
-	case tokens >= 1_000:
-		formattedTokens = fmt.Sprintf("%.1fK", float64(tokens)/1_000)
-	default:
-		formattedTokens = fmt.Sprintf("%d", tokens)
-	}
-
-	if strings.HasSuffix(formattedTokens, ".0K") {
-		formattedTokens = strings.Replace(formattedTokens, ".0K", "K", 1)
-	}
-	if strings.HasSuffix(formattedTokens, ".0M") {
-		formattedTokens = strings.Replace(formattedTokens, ".0M", "M", 1)
-	}
+	formattedUsed := formatTokenCount(tokens)
+	formattedTotal := formatTokenCount(contextWindow)
 
 	var percentage float64
 	if contextWindow > 0 {
 		percentage = (float64(tokens) / float64(contextWindow)) * 100
 	}
 
-	formattedCost := t.ModelInfo.Cost.Render(fmt.Sprintf("$%.2f", cost))
-
-	formattedTokens = t.ModelInfo.TokenCount.Render(fmt.Sprintf("(%s)", formattedTokens))
-	percentageText := fmt.Sprintf("%d%%", int(percentage))
+	result := t.ModelInfo.TokenCount.Render(fmt.Sprintf("%s / %s", formattedUsed, formattedTotal))
 	if estimated {
-		percentageText = "~" + percentageText
+		result = t.ModelInfo.EstimatedUsagePrefix.Render("~") + result
 	}
-	formattedPercentage := t.ModelInfo.TokenPercentage.Render(percentageText)
-	formattedTokens = fmt.Sprintf("%s %s", formattedPercentage, formattedTokens)
 	if percentage > 80 {
-		formattedTokens = fmt.Sprintf("%s %s", styles.LSPWarningIcon, formattedTokens)
+		result = fmt.Sprintf("%s %s", styles.LSPWarningIcon, result)
 	}
 
-	return fmt.Sprintf("%s %s", formattedTokens, formattedCost)
+	return result
+}
+
+// formatTokenCount formats a token count as a human-readable string with K/M suffix.
+func formatTokenCount(tokens int64) string {
+	switch {
+	case tokens >= 1_000_000:
+		s := fmt.Sprintf("%.1f", float64(tokens)/1_000_000)
+		return strings.TrimRight(strings.TrimRight(s, "0"), ".") + "M"
+	case tokens >= 1_000:
+		s := fmt.Sprintf("%.1f", float64(tokens)/1_000)
+		return strings.TrimRight(strings.TrimRight(s, "0"), ".") + "K"
+	default:
+		return fmt.Sprintf("%d", tokens)
+	}
 }
 
 // FormatCredits formats an integer with comma separators for thousands.

@@ -64,6 +64,9 @@ func (m *mockSessionService) UpdateTitleAndUsage(context.Context, string, string
 	return nil
 }
 
+func (m *mockSessionService) SetContextTokens(string, int64) {
+}
+
 func (m *mockSessionService) Rename(context.Context, string, string) error {
 	return nil
 }
