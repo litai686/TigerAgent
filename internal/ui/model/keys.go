@@ -75,10 +75,10 @@ type KeyMap struct {
 
 func DefaultKeyMap() KeyMap {
 	km := KeyMap{
-		Quit: key.NewBinding(
-			key.WithKeys("ctrl+c"),
-			key.WithHelp("ctrl+c", i18n.S("quit")),
-		),
+	Quit: key.NewBinding(
+		key.WithKeys("ctrl+q"),
+		key.WithHelp("ctrl+q", i18n.S("quit")),
+	),
 		Help: key.NewBinding(
 			key.WithKeys("ctrl+g"),
 			key.WithHelp("ctrl+g", i18n.S("more")),
@@ -245,7 +245,7 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("G", i18n.S("end")),
 	)
 	km.Chat.Copy = key.NewBinding(
-		key.WithKeys("c", "y", "C", "Y"),
+		key.WithKeys("c", "y", "C", "Y", "ctrl+c"),
 		key.WithHelp("c/y", i18n.S("copy")),
 	)
 	km.Chat.ClearHighlight = key.NewBinding(

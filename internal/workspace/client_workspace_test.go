@@ -54,6 +54,29 @@ func TestProtoToMessageToolResult(t *testing.T) {
 	require.False(t, tr.IsError)
 }
 
+// TestProtoToSessionContextTokens ensures the runtime-only context size
+// (ContextTokens, the "current context" the TUI sidebar displays) survives
+// the client round-trip. The TUI replaces m.session with the event payload
+// on every UpdatedEvent, so dropping this field would reset the sidebar read
+// to 0 the moment the agent publishes its first progress event during a run.
+func TestProtoToSessionContextTokens(t *testing.T) {
+	t.Parallel()
+
+	src := proto.Session{
+		ID:               "s1",
+		Title:            "hist",
+		PromptTokens:     120000,
+		CompletionTokens: 8000,
+		ContextTokens:    118000,
+		Cost:             0.42,
+	}
+	got := protoToSession(src)
+	require.Equal(t, int64(118000), got.ContextTokens)
+	require.Equal(t, int64(120000), got.PromptTokens)
+	require.Equal(t, int64(8000), got.CompletionTokens)
+	require.Equal(t, 0.42, got.Cost)
+}
+
 // TestClientWorkspace_PermissionGrantMapping verifies that
 // PermissionGrant on the ClientWorkspace serializes a one-time grant
 // (proto.PermissionAllow) and PermissionGrantPersistent serializes a

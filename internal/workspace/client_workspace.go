@@ -778,6 +778,7 @@ func protoToSession(s proto.Session) session.Session {
 		MessageCount:     s.MessageCount,
 		PromptTokens:     s.PromptTokens,
 		CompletionTokens: s.CompletionTokens,
+		ContextTokens:    s.ContextTokens,
 		Cost:             s.Cost,
 		Todos:            protoToTodos(s.Todos),
 		CreatedAt:        s.CreatedAt,

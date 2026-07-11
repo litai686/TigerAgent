@@ -535,7 +535,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 
 	commands = append(
 		commands,
-		NewCommandItem(c.com.Styles, "quit", i18n.S("Quit"), "ctrl+c", tea.QuitMsg{}).WithAliases("exit"),
+		NewCommandItem(c.com.Styles, "quit", i18n.S("Quit"), "ctrl+q", tea.QuitMsg{}).WithAliases("exit"),
 	)
 
 	return commands

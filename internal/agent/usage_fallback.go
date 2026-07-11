@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/message"
 )
 
 func usageIsZero(usage fantasy.Usage) bool {
@@ -173,4 +174,24 @@ func approxTokenCount(s string) int64 {
 		return 0
 	}
 	return int64((len(s) + 3) / 4)
+}
+
+// EstimateContextTokens approximates the token size of a conversation
+// history — i.e. the context window a fresh main-loop request would send.
+// It is used to populate the TUI's "current context" display for sessions
+// whose runtime context size was never recorded: a historical session loaded
+// after a restart, or one that was never the active session in this process.
+// The estimate covers the message history only; the fixed system prompt and
+// tool-schema overhead every request also carries is not included, so the
+// value is intentionally conservative. It is overwritten by the real value
+// the moment the session sends its next request.
+func EstimateContextTokens(msgs []message.Message) int64 {
+	if len(msgs) == 0 {
+		return 0
+	}
+	converted := make([]fantasy.Message, 0, len(msgs))
+	for _, m := range msgs {
+		converted = append(converted, m.ToAIMessage()...)
+	}
+	return estimateMessageTokens(converted)
 }

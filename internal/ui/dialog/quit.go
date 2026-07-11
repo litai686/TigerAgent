@@ -44,8 +44,8 @@ func NewQuit(com *common.Common) *Quit {
 		key.WithHelp("enter/space", i18n.S("confirm")),
 	)
 	q.keyMap.Yes = key.NewBinding(
-		key.WithKeys("y", "Y", "ctrl+c"),
-		key.WithHelp("y/Y/ctrl+c", i18n.S("yes")),
+		key.WithKeys("y", "Y", "ctrl+q"),
+		key.WithHelp("y/Y/ctrl+q", i18n.S("yes")),
 	)
 	q.keyMap.No = key.NewBinding(
 		key.WithKeys("n", "N"),
@@ -57,8 +57,8 @@ func NewQuit(com *common.Common) *Quit {
 	)
 	q.keyMap.Close = CloseKey
 	q.keyMap.Quit = key.NewBinding(
-		key.WithKeys("ctrl+c"),
-		key.WithHelp("ctrl+c", i18n.S("quit")),
+		key.WithKeys("ctrl+q"),
+		key.WithHelp("ctrl+q", i18n.S("quit")),
 	)
 	return q
 }

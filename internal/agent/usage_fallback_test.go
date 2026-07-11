@@ -322,6 +322,33 @@ func TestSummaryCompletionTokens(t *testing.T) {
 	require.Zero(t, summaryCompletionTokens(fantasy.Usage{}, message.Message{}))
 }
 
+func TestEstimateContextTokens(t *testing.T) {
+	t.Parallel()
+
+	// Empty history yields no context.
+	require.Zero(t, EstimateContextTokens(nil))
+	require.Zero(t, EstimateContextTokens([]message.Message{}))
+
+	// A single user message estimates from its text content (plus the role
+	// token the runtime estimate also counts).
+	userMsg := message.Message{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "hello world"}},
+	}
+	require.Equal(t, approxTokenCount("user")+approxTokenCount("hello world"), EstimateContextTokens([]message.Message{userMsg}))
+
+	// Multiple messages accumulate.
+	assistantMsg := message.Message{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: "a longer assistant reply with detail"}},
+	}
+	require.Equal(t,
+		approxTokenCount("user")+approxTokenCount("hello world")+
+			approxTokenCount("assistant")+approxTokenCount("a longer assistant reply with detail"),
+		EstimateContextTokens([]message.Message{userMsg, assistantMsg}),
+	)
+}
+
 func TestUpdateSessionUsageAddsProviderCost(t *testing.T) {
 	t.Parallel()
 

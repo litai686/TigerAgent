@@ -26,6 +26,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/admAgent/admAgent/internal/agent"
 	"github.com/admAgent/admAgent/internal/agent/notify"
 	agenttools "github.com/admAgent/admAgent/internal/agent/tools"
 	"github.com/admAgent/admAgent/internal/agent/tools/mcp"
@@ -636,6 +637,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if err != nil {
 			cmds = append(cmds, util.ReportError(err))
 			break
+		}
+		// ContextTokens is a runtime-only signal (never persisted), so a
+		// freshly loaded historical session has no recorded value and the
+		// sidebar would display "0". Estimate it from the conversation
+		// history so the "current context" readout is meaningful until the
+		// session sends its next request, which overwrites it with the real
+		// value.
+		if m.session.ContextTokens == 0 {
+			m.session.ContextTokens = agent.EstimateContextTokens(msgs)
 		}
 		if cmd := m.setSessionMessages(msgs); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -2036,6 +2046,11 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 				cmds = append(cmds, m.pasteImageFromClipboard)
 
+			case key.Matches(msg, m.keyMap.Chat.Copy):
+				if value := m.textarea.Value(); value != "" {
+					cmds = append(cmds, common.CopyToClipboard(value, "Copied to clipboard"))
+				}
+
 			case key.Matches(msg, m.keyMap.Editor.SendMessage):
 				prevHeight := m.textarea.Height()
 				value := m.textarea.Value()
@@ -2228,6 +2243,14 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			}
 		case uiFocusMain:
 			switch {
+			case key.Matches(msg, m.keyMap.Chat.Copy):
+				// Terminal-like copy: prefer the mouse-dragged sub-selection
+				// when one exists, otherwise copy the selected message/tool.
+				if m.chat.HasHighlight() {
+					cmds = append(cmds, m.copyChatHighlight())
+				} else if ok, cmd := m.chat.HandleKeyMsg(msg); ok {
+					cmds = append(cmds, cmd)
+				}
 			case key.Matches(msg, m.keyMap.Tab):
 				m.focus = uiFocusEditor
 				cmds = append(cmds, m.textarea.Focus())
@@ -3913,12 +3936,18 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 		return m.handleDialogMsg(msg)
 	}
 
+	// Terminal-like paste: when the chat view (or any non-editor surface)
+	// is focused, route the paste into the prompt editor so the user can
+	// paste from anywhere in the UI, just like a regular terminal.
+	var focusCmd tea.Cmd
 	if m.focus != uiFocusEditor {
-		return nil
+		m.focus = uiFocusEditor
+		m.chat.Blur()
+		focusCmd = m.textarea.Focus()
 	}
 
 	if hasPasteExceededThreshold(msg) {
-		return func() tea.Msg {
+		cmd := func() tea.Msg {
 			content := []byte(msg.Content)
 			if int64(len(content)) > common.MaxAttachmentSize {
 				return util.ReportWarn("Paste is too big (>5mb)")
@@ -3933,6 +3962,10 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 				Content:  content,
 			}
 		}
+		if focusCmd != nil {
+			return tea.Batch(focusCmd, cmd)
+		}
+		return cmd
 	}
 
 	// Attempt to parse pasted content as file paths. If possible to parse,
@@ -3966,10 +3999,16 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 		prevHeight := m.textarea.Height()
 		cmd := m.updateTextareaWithPrevHeight(msg, prevHeight)
 		m.checkBangModeAfterPaste()
+		if focusCmd != nil {
+			return tea.Batch(focusCmd, cmd)
+		}
 		return cmd
 	}
 
 	var cmds []tea.Cmd
+	if focusCmd != nil {
+		cmds = append(cmds, focusCmd)
+	}
 	for _, path := range paths {
 		cmds = append(cmds, m.handleFilePathPaste(path))
 	}
