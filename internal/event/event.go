@@ -51,7 +51,7 @@ func Init() {
 	c, err := posthog.NewWithConfig(key, posthog.Config{
 		Endpoint:        endpoint,
 		Logger:          logger{},
-		ShutdownTimeout: 500 * time.Millisecond,
+		ShutdownTimeout: 2 * time.Second,
 	})
 	if err != nil {
 		slog.Error("Failed to initialize PostHog client", "error", err)
@@ -120,7 +120,7 @@ func Flush() {
 		return
 	}
 	if err := client.Close(); err != nil {
-		slog.Error("Failed to flush PostHog events", "error", err)
+		slog.Warn("Failed to flush PostHog events", "error", err)
 	}
 }
 

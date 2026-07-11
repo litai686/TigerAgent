@@ -9,10 +9,10 @@ import (
 // form "v0.0.1-<short-git-hash>" and is written into this file at build
 // time by build.ps1 (Windows) / build.sh (Linux, macOS). The committed
 // default below is used for `go run` / `go build` without the scripts.
-var Version = "v0.0.1-dev"
+var Version = "v0.0.2"
 
 var (
-	Commit  = "unknown"
+	Commit = "unknown"
 	// BuildID is a unique identifier for this build. For release builds it
 	// equals Commit; for development builds (go run / go build without
 	// ldflags) it is derived from the executable's modification time, which

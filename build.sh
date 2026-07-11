@@ -31,7 +31,7 @@ else
   HASH="000000"
 fi
 
-NEW_VERSION="v0.0.1-${HASH}"
+NEW_VERSION="v0.0.2-${HASH}"
 
 echo "Building version ${NEW_VERSION}"
 
