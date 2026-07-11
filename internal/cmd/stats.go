@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/db"
-	"github.com/charmbracelet/crush/internal/event"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/db"
+	"github.com/admAgent/admAgent/internal/event"
 	"github.com/pkg/browser"
 	"github.com/spf13/cobra"
 )

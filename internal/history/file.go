@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/crush/internal/db"
-	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/db"
+	"github.com/admAgent/admAgent/internal/pubsub"
 	"github.com/google/uuid"
 )
 

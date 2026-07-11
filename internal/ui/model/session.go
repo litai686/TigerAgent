@@ -10,13 +10,14 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/diff"
-	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/history"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/styles"
-	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/admAgent/admAgent/internal/diff"
+	"github.com/admAgent/admAgent/internal/fsext"
+	"github.com/admAgent/admAgent/internal/history"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/session"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/ui/util"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -183,11 +184,11 @@ func (m *UI) handleFileEvent(file history.File) tea.Cmd {
 func (m *UI) filesInfo(cwd string, width, maxItems int, isSection bool) string {
 	t := m.com.Styles
 
-	title := t.Files.SectionTitle.Render("Modified Files")
+	title := t.Files.SectionTitle.Render(i18n.S("Modified Files"))
 	if isSection {
-		title = common.Section(t, "Modified Files", width)
+		title = common.Section(t, i18n.S("Modified Files"), width)
 	}
-	list := t.Files.EmptyMessage.Render("None")
+	list := t.Files.EmptyMessage.Render(i18n.S("None"))
 	var filesWithChanges []SessionFile
 	for _, f := range m.sessionFiles {
 		if f.Additions == 0 && f.Deletions == 0 {
@@ -251,7 +252,7 @@ func fileList(t *styles.Styles, cwd string, filesWithChanges []SessionFile, widt
 
 	if len(filesWithChanges) > maxItems {
 		remaining := len(filesWithChanges) - maxItems
-		renderedFiles = append(renderedFiles, t.Files.TruncationHint.Render(fmt.Sprintf("…and %d more", remaining)))
+		renderedFiles = append(renderedFiles, t.Files.TruncationHint.Render(fmt.Sprintf(i18n.S("…and %d more"), remaining)))
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, renderedFiles...)

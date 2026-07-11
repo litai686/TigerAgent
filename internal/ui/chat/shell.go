@@ -8,10 +8,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/charmbracelet/crush/internal/ui/anim"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/list"
-	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/anim"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/list"
+	"github.com/admAgent/admAgent/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -84,7 +85,7 @@ func NewPendingShellItem(sty *styles.Styles, command string) *ShellItem {
 	}
 	s.anim = anim.New(anim.Settings{
 		ID:         id,
-		Label:      "Running",
+		Label:      i18n.S("Running"),
 		LabelColor: sty.WorkingLabelColor,
 		GradColorA: sty.WorkingGradFromColor,
 		GradColorB: sty.WorkingGradToColor,
@@ -218,7 +219,7 @@ func (s *ShellItem) RawRender(width int) string {
 	}
 
 	// Remap raw ANSI 16-color codes onto legible Charmtone colors so
-	// dark terminal defaults don't render illegibly on Crush's
+	// dark terminal defaults don't render illegibly on admAgent's
 	// background.
 	// Strip trailing whitespace and bare ANSI resets before remapping.
 	// Programs like `task` emit "\x1b[0m\n" after their last line of

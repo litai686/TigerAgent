@@ -3,8 +3,8 @@ package agent
 import (
 	"time"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/event"
+	"github.com/admAgent/admAgent/internal/event"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
 func (a *sessionAgent) eventPromptSent(sessionID string) {

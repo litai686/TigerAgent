@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"cmp"
+	"fmt"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -14,9 +15,10 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 
-	"github.com/charmbracelet/crush/internal/commands"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/admAgent/admAgent/internal/commands"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -74,15 +76,15 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 
 	a.keyMap.Confirm = key.NewBinding(
 		key.WithKeys("enter"),
-		key.WithHelp("enter", "confirm"),
+		key.WithHelp("enter", i18n.S("confirm")),
 	)
 	a.keyMap.Next = key.NewBinding(
 		key.WithKeys("down", "tab"),
-		key.WithHelp("↓/tab", "next"),
+		key.WithHelp("↓/tab", i18n.S("next")),
 	)
 	a.keyMap.Previous = key.NewBinding(
 		key.WithKeys("up", "shift+tab"),
-		key.WithHelp("↑/shift+tab", "previous"),
+		key.WithHelp("↑/shift+tab", i18n.S("previous")),
 	)
 	a.keyMap.Close = CloseKey
 
@@ -203,7 +205,7 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 				for i, arg := range a.arguments {
 					args[arg.ID] = a.inputs[i].Value()
 					if arg.Required && strings.TrimSpace(a.inputs[i].Value()) == "" {
-						warning = util.ReportWarn("Required argument '" + arg.Title + "' is missing.")
+						warning = util.ReportWarn(fmt.Sprintf(i18n.S("Required argument '%s' is missing."), arg.Title))
 						break
 					}
 				}
@@ -325,7 +327,7 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	helpView := s.Dialog.HelpView.Width(width).Render(a.help.View(a))
 	if a.loading {
-		helpView = s.Dialog.HelpView.Width(width).Render(a.spinner.View() + " Generating Prompt...")
+		helpView = s.Dialog.HelpView.Width(width).Render(a.spinner.View() + i18n.S(" Generating Prompt..."))
 	}
 
 	availableHeight := area.Dy() - s.Dialog.View.GetVerticalFrameSize() - dialogContentStyle.GetVerticalFrameSize() - lipgloss.Height(header) - lipgloss.Height(description) - lipgloss.Height(helpView) - 2 // extra spacing

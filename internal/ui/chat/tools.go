@@ -10,17 +10,18 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/tree"
-	"github.com/charmbracelet/crush/internal/agent"
-	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/diff"
-	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/hooks"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/stringext"
-	"github.com/charmbracelet/crush/internal/ui/anim"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/list"
-	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/agent"
+	"github.com/admAgent/admAgent/internal/agent/tools"
+	"github.com/admAgent/admAgent/internal/diff"
+	"github.com/admAgent/admAgent/internal/fsext"
+	"github.com/admAgent/admAgent/internal/hooks"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/stringext"
+	"github.com/admAgent/admAgent/internal/ui/anim"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/list"
+	"github.com/admAgent/admAgent/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -525,11 +526,11 @@ func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) 
 	case ToolStatusError:
 		msg = toolErrorContent(sty, opts.Result, width)
 	case ToolStatusCanceled:
-		msg = sty.Tool.StateCancelled.Render("Canceled.")
+		msg = sty.Tool.StateCancelled.Render(i18n.S("Canceled."))
 	case ToolStatusAwaitingPermission:
-		msg = sty.Tool.StateWaiting.Render("Requesting permission...")
+		msg = sty.Tool.StateWaiting.Render(i18n.S("Requesting permission..."))
 	case ToolStatusRunning:
-		msg = sty.Tool.StateWaiting.Render("Waiting for tool response...")
+		msg = sty.Tool.StateWaiting.Render(i18n.S("Waiting for tool response..."))
 	default:
 		return "", false
 	}
@@ -543,12 +544,12 @@ func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int)
 	}
 	errContent := strings.ReplaceAll(result.Content, "\n", " ")
 	if strings.Contains(errContent, "User denied permission") {
-		deniedTag := sty.Tool.WarnTag.Render("WARN")
+		deniedTag := sty.Tool.WarnTag.Render(i18n.S("WARN"))
 		deniedTagWidth := lipgloss.Width(deniedTag)
 		errContent = ansi.Truncate(errContent, width-deniedTagWidth-3, "…")
 		return fmt.Sprintf("%s %s", deniedTag, sty.Tool.WarnMessage.Render(errContent))
 	}
-	errTag := sty.Tool.ErrorTag.Render("ERROR")
+	errTag := sty.Tool.ErrorTag.Render(i18n.S("ERROR"))
 	tagWidth := lipgloss.Width(errTag)
 	errContent = ansi.Truncate(errContent, width-tagWidth-3, "…")
 	return fmt.Sprintf("%s %s", errTag, sty.Tool.ErrorMessage.Render(errContent))
@@ -728,7 +729,7 @@ func toolOutputImageContent(sty *styles.Styles, data, mediaType string) string {
 
 	return sty.Tool.Body.Render(fmt.Sprintf(
 		"%s %s %s %s",
-		sty.Tool.ResourceLoadedText.Render("Loaded Image"),
+		sty.Tool.ResourceLoadedText.Render(i18n.S("Loaded Image")),
 		sty.Tool.ResourceLoadedIndicator.Render(styles.ArrowRightIcon),
 		sty.Tool.MediaType.Render(mediaType),
 		sty.Tool.ResourceSize.Render(sizeStr),
@@ -739,7 +740,7 @@ func toolOutputImageContent(sty *styles.Styles, data, mediaType string) string {
 func toolOutputSkillContent(sty *styles.Styles, name, description string) string {
 	return sty.Tool.Body.Render(fmt.Sprintf(
 		"%s %s %s %s",
-		sty.Tool.ResourceLoadedText.Render("Loaded Skill"),
+		sty.Tool.ResourceLoadedText.Render(i18n.S("Loaded Skill")),
 		sty.Tool.ResourceLoadedIndicator.Render(styles.ArrowRightIcon),
 		sty.Tool.ResourceName.Render(name),
 		sty.Tool.ResourceSize.Render(description),
@@ -800,7 +801,7 @@ func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) str
 	// per-line layout is:
 	//   "Hook " + name(padded) + [" " + matcher(padded)] + " → " + detail
 	if width > 0 {
-		fixed := lipgloss.Width(sty.Tool.HookLabel.Render("Hook")) + 1
+		fixed := lipgloss.Width(sty.Tool.HookLabel.Render(i18n.S("Hook"))) + 1
 		if maxMatcherWidth > 0 {
 			fixed += 1 + maxMatcherWidth
 		}
@@ -875,7 +876,7 @@ func renderHookLine(sty *styles.Styles, hi hooks.HookInfo, rawName, detail strin
 
 	return fmt.Sprintf(
 		"%s %s%s%s %s %s",
-		labelStyle.Render("Hook"),
+		labelStyle.Render(i18n.S("Hook")),
 		name,
 		namePad,
 		matcherPart,
@@ -1026,7 +1027,7 @@ func toolOutputMultiEditDiffContent(sty *styles.Styles, file string, meta tools.
 
 	// Add failed edits note if any exist.
 	if len(meta.EditsFailed) > 0 {
-		noteTag := sty.Tool.NoteTag.Render("Note")
+		noteTag := sty.Tool.NoteTag.Render(i18n.S("Note"))
 		noteMsg := fmt.Sprintf("%d of %d edits succeeded", meta.EditsApplied, totalEdits)
 		note := fmt.Sprintf("%s %s", noteTag, sty.Tool.NoteMessage.Render(noteMsg))
 		formatted = formatted + "\n\n" + note
@@ -1127,7 +1128,7 @@ func (t *baseToolMessageItem) formatToolForCopy() string {
 		parts = append(parts, "Cancelled")
 	} else {
 		parts = append(parts, "### Status:")
-		parts = append(parts, "Pending...")
+		parts = append(parts, i18n.S("Pending..."))
 	}
 
 	return strings.Join(parts, "\n\n")

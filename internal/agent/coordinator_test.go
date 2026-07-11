@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/config"
+	"github.com/admAgent/admAgent/internal/config"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

@@ -5,13 +5,13 @@ import (
 	"testing"
 	"time"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/agent"
-	"github.com/charmbracelet/crush/internal/agent/agenttest"
-	"github.com/charmbracelet/crush/internal/db"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/proto"
-	"github.com/charmbracelet/crush/internal/session"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/agent"
+	"github.com/admAgent/admAgent/internal/agent/agenttest"
+	"github.com/admAgent/admAgent/internal/db"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/proto"
+	"github.com/admAgent/admAgent/internal/session"
 	"github.com/stretchr/testify/require"
 )
 

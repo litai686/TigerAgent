@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/lsp"
-	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/csync"
+	"github.com/admAgent/admAgent/internal/lsp"
+	"github.com/admAgent/admAgent/internal/pubsub"
 )
 
 // LSPEventType represents the type of LSP event

@@ -15,7 +15,7 @@ const docTemplate = `{
         },
         "license": {
             "name": "MIT",
-            "url": "https://github.com/charmbracelet/crush/blob/main/LICENSE"
+            "url": "https://admAgent/blob/main/LICENSE"
         },
         "version": "{{.Version}}"
     },
@@ -800,46 +800,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/workspaces/{id}/config/import-copilot": {
-            "post": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "config"
-                ],
-                "summary": "Import Copilot credentials",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Workspace ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/proto.ImportCopilotResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    }
-                }
-            }
-        },
         "/workspaces/{id}/config/model": {
             "post": {
                 "consumes": [
@@ -916,58 +876,6 @@ const docTemplate = `{
                         "required": true,
                         "schema": {
                             "$ref": "#/definitions/proto.ConfigProviderKeyRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK"
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    }
-                }
-            }
-        },
-        "/workspaces/{id}/config/refresh-oauth": {
-            "post": {
-                "consumes": [
-                    "application/json"
-                ],
-                "tags": [
-                    "config"
-                ],
-                "summary": "Refresh OAuth token",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Workspace ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "Refresh OAuth request",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/proto.ConfigRefreshOAuthRequest"
                         }
                     }
                 ],
@@ -1825,7 +1733,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/github_com_charmbracelet_crush_internal_proto.Message"
+                                "$ref": "#/definitions/github_com_charmbracelet_admAgent_internal_proto.Message"
                             }
                         }
                     },
@@ -2519,7 +2427,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/github_com_charmbracelet_crush_internal_proto.Message"
+                                "$ref": "#/definitions/github_com_charmbracelet_admAgent_internal_proto.Message"
                             }
                         }
                     },
@@ -2569,7 +2477,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/github_com_charmbracelet_crush_internal_proto.Message"
+                                "$ref": "#/definitions/github_com_charmbracelet_admAgent_internal_proto.Message"
                             }
                         }
                     },
@@ -2966,7 +2874,7 @@ const docTemplate = `{
         "csync.Map-string-config_ProviderConfig": {
             "type": "object"
         },
-        "github_com_charmbracelet_crush_internal_config.Config": {
+        "github_com_charmbracelet_admAgent_internal_config.Config": {
             "type": "object",
             "properties": {
                 "$schema": {
@@ -2995,7 +2903,7 @@ const docTemplate = `{
                     }
                 },
                 "options": {
-                    "$ref": "#/definitions/github_com_charmbracelet_crush_internal_config.Options"
+                    "$ref": "#/definitions/github_com_charmbracelet_admAgent_internal_config.Options"
                 },
                 "permissions": {
                     "$ref": "#/definitions/config.Permissions"
@@ -3023,7 +2931,7 @@ const docTemplate = `{
                 }
             }
         },
-        "github_com_charmbracelet_crush_internal_config.Options": {
+        "github_com_charmbracelet_admAgent_internal_config.Options": {
             "type": "object",
             "properties": {
                 "attribution": {
@@ -3039,7 +2947,7 @@ const docTemplate = `{
                     }
                 },
                 "data_directory": {
-                    "description": "DataDirectory is where Crush keeps per-project state such as\nthe SQLite database and workspace overrides. Relative paths are\nresolved against the working directory; absolute paths are used\nverbatim. After defaulting the stored value is always absolute.",
+                    "description": "DataDirectory is where admAgent keeps per-project state such as\nthe SQLite database and workspace overrides. Relative paths are\nresolved against the working directory; absolute paths are used\nverbatim. After defaulting the stored value is always absolute.",
                     "type": "string"
                 },
                 "debug": {
@@ -3089,7 +2997,7 @@ const docTemplate = `{
                 }
             }
         },
-        "github_com_charmbracelet_crush_internal_proto.Message": {
+        "github_com_charmbracelet_admAgent_internal_proto.Message": {
             "type": "object",
             "properties": {
                 "created_at": {
@@ -3141,12 +3049,10 @@ const docTemplate = `{
         "proto.APIKeyKind": {
             "type": "string",
             "enum": [
-                "string",
-                "oauth"
+                "string"
             ],
             "x-enum-varnames": [
-                "APIKeyKindString",
-                "APIKeyKindOAuth"
+                "APIKeyKindString"
             ]
         },
         "proto.AgentInfo": {
@@ -3286,17 +3192,6 @@ const docTemplate = `{
                 }
             }
         },
-        "proto.ConfigRefreshOAuthRequest": {
-            "type": "object",
-            "properties": {
-                "provider_id": {
-                    "type": "string"
-                },
-                "scope": {
-                    "$ref": "#/definitions/config.Scope"
-                }
-            }
-        },
         "proto.ConfigRemoveRequest": {
             "type": "object",
             "properties": {
@@ -3363,15 +3258,6 @@ const docTemplate = `{
                 "session_id": {
                     "type": "string"
                 }
-            }
-        },
-        "proto.ImportCopilotResponse": {
-            "type": "object",
-            "properties": {
-                "success": {
-                    "type": "boolean"
-                },
-                "token": {}
             }
         },
         "proto.LSPClientInfo": {
@@ -3640,7 +3526,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "config": {
-                    "$ref": "#/definitions/github_com_charmbracelet_crush_internal_config.Config"
+                    "$ref": "#/definitions/github_com_charmbracelet_admAgent_internal_config.Config"
                 },
                 "data_dir": {
                     "type": "string"
@@ -3701,8 +3587,8 @@ var SwaggerInfo = &swag.Spec{
 	Host:             "",
 	BasePath:         "/v1",
 	Schemes:          []string{},
-	Title:            "Crush API",
-	Description:      "Crush is a terminal-based AI coding assistant. This API is served over a Unix socket (or Windows named pipe) and provides programmatic access to workspaces, sessions, agents, LSP, MCP, and more.",
+	Title:            "admAgent API",
+	Description:      "admAgent is a terminal-based AI coding assistant. This API is served over a Unix socket (or Windows named pipe) and provides programmatic access to workspaces, sessions, agents, LSP, MCP, and more.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

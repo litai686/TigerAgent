@@ -6,10 +6,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/agent/tools"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/session"
+	"github.com/admAgent/admAgent/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -91,16 +92,16 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 
 					ratio := sty.Tool.TodoRatio.Render(fmt.Sprintf("%d/%d", meta.Completed, meta.Total))
 					if hasCompleted && hasStarted {
-						text := sty.Tool.TodoStatusNote.Render(fmt.Sprintf(" · completed %d, starting next", len(meta.JustCompleted)))
+						text := sty.Tool.TodoStatusNote.Render(fmt.Sprintf(i18n.S(" · completed %d, starting next"), len(meta.JustCompleted)))
 						headerText = fmt.Sprintf("%s%s", ratio, text)
 					} else if hasCompleted {
-						text := sty.Tool.TodoStatusNote.Render(fmt.Sprintf(" · completed %d", len(meta.JustCompleted)))
+						text := sty.Tool.TodoStatusNote.Render(fmt.Sprintf(i18n.S(" · completed %d"), len(meta.JustCompleted)))
 						if allCompleted {
-							text = sty.Tool.TodoStatusNote.Render(" · completed all")
+							text = sty.Tool.TodoStatusNote.Render(i18n.S(" · completed all"))
 						}
 						headerText = fmt.Sprintf("%s%s", ratio, text)
 					} else if hasStarted {
-						headerText = fmt.Sprintf("%s%s", ratio, sty.Tool.TodoStatusNote.Render(" · starting task"))
+						headerText = fmt.Sprintf("%s%s", ratio, sty.Tool.TodoStatusNote.Render(i18n.S(" · starting task")))
 					} else {
 						headerText = ratio
 					}

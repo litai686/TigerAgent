@@ -2,10 +2,11 @@ package dialog
 
 import (
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/list"
-	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/list"
+	"github.com/admAgent/admAgent/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/sahilm/fuzzy"
 )
@@ -45,7 +46,7 @@ func (m *ModelGroup) Render(width int) string {
 	var configured string
 	if m.configured {
 		configuredIcon := m.t.ToolCallSuccess.Render()
-		configuredText := m.t.Dialog.Models.ConfiguredText.Render("Configured")
+		configuredText := m.t.Dialog.Models.ConfiguredText.Render(i18n.S("Configured"))
 		configured = configuredIcon + " " + configuredText
 	}
 

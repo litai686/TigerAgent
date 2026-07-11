@@ -4,7 +4,8 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -36,28 +37,28 @@ func NewQuit(com *common.Common) *Quit {
 	}
 	q.keyMap.LeftRight = key.NewBinding(
 		key.WithKeys("left", "right"),
-		key.WithHelp("←/→", "switch options"),
+		key.WithHelp("←/→", i18n.S("switch options")),
 	)
 	q.keyMap.EnterSpace = key.NewBinding(
 		key.WithKeys("enter", " "),
-		key.WithHelp("enter/space", "confirm"),
+		key.WithHelp("enter/space", i18n.S("confirm")),
 	)
 	q.keyMap.Yes = key.NewBinding(
 		key.WithKeys("y", "Y", "ctrl+c"),
-		key.WithHelp("y/Y/ctrl+c", "yes"),
+		key.WithHelp("y/Y/ctrl+c", i18n.S("yes")),
 	)
 	q.keyMap.No = key.NewBinding(
 		key.WithKeys("n", "N"),
-		key.WithHelp("n/N", "no"),
+		key.WithHelp("n/N", i18n.S("no")),
 	)
 	q.keyMap.Tab = key.NewBinding(
 		key.WithKeys("tab"),
-		key.WithHelp("tab", "switch options"),
+		key.WithHelp("tab", i18n.S("switch options")),
 	)
 	q.keyMap.Close = CloseKey
 	q.keyMap.Quit = key.NewBinding(
 		key.WithKeys("ctrl+c"),
-		key.WithHelp("ctrl+c", "quit"),
+		key.WithHelp("ctrl+c", i18n.S("quit")),
 	)
 	return q
 }
@@ -95,11 +96,11 @@ func (q *Quit) HandleMsg(msg tea.Msg) Action {
 
 // Draw implements [Dialog].
 func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	const question = "Are you sure you want to quit?"
+	question := i18n.S("Are you sure you want to quit?")
 	baseStyle := q.com.Styles.Dialog.Quit.Content
 	buttonOpts := []common.ButtonOpts{
-		{Text: "Yep!", Selected: !q.selectedNo, Padding: 3},
-		{Text: "Nope", Selected: q.selectedNo, Padding: 3},
+		{Text: i18n.S("Yep!"), Selected: !q.selectedNo, Padding: 3},
+		{Text: i18n.S("Nope"), Selected: q.selectedNo, Padding: 3},
 	}
 	buttons := common.ButtonGroup(q.com.Styles, buttonOpts, " ")
 	content := baseStyle.Render(

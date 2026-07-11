@@ -3,7 +3,7 @@ package agent
 import (
 	"fmt"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
 func usageIsZero(usage fantasy.Usage) bool {

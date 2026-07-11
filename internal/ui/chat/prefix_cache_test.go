@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/ui/attachments"
-	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/ui/attachments"
+	"github.com/admAgent/admAgent/internal/ui/styles"
 	"github.com/stretchr/testify/require"
 )
 

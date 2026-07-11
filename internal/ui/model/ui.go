@@ -26,36 +26,36 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/agent/hyper"
-	"github.com/charmbracelet/crush/internal/agent/notify"
-	agenttools "github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/app"
-	"github.com/charmbracelet/crush/internal/clipboard"
-	"github.com/charmbracelet/crush/internal/commands"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/history"
-	"github.com/charmbracelet/crush/internal/home"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/skills"
-	"github.com/charmbracelet/crush/internal/stringext"
-	"github.com/charmbracelet/crush/internal/ui/anim"
-	"github.com/charmbracelet/crush/internal/ui/attachments"
-	"github.com/charmbracelet/crush/internal/ui/chat"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/completions"
-	"github.com/charmbracelet/crush/internal/ui/dialog"
-	fimage "github.com/charmbracelet/crush/internal/ui/image"
-	"github.com/charmbracelet/crush/internal/ui/logo"
-	"github.com/charmbracelet/crush/internal/ui/notification"
-	"github.com/charmbracelet/crush/internal/ui/styles"
-	"github.com/charmbracelet/crush/internal/ui/util"
-	"github.com/charmbracelet/crush/internal/version"
-	"github.com/charmbracelet/crush/internal/workspace"
+	"github.com/admAgent/admAgent/internal/agent/notify"
+	agenttools "github.com/admAgent/admAgent/internal/agent/tools"
+	"github.com/admAgent/admAgent/internal/agent/tools/mcp"
+	"github.com/admAgent/admAgent/internal/app"
+	"github.com/admAgent/admAgent/internal/clipboard"
+	"github.com/admAgent/admAgent/internal/commands"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/fsext"
+	"github.com/admAgent/admAgent/internal/history"
+	"github.com/admAgent/admAgent/internal/home"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/permission"
+	"github.com/admAgent/admAgent/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/session"
+	"github.com/admAgent/admAgent/internal/skills"
+	"github.com/admAgent/admAgent/internal/stringext"
+	"github.com/admAgent/admAgent/internal/ui/anim"
+	"github.com/admAgent/admAgent/internal/ui/attachments"
+	"github.com/admAgent/admAgent/internal/ui/chat"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/completions"
+	"github.com/admAgent/admAgent/internal/ui/dialog"
+	fimage "github.com/admAgent/admAgent/internal/ui/image"
+	"github.com/admAgent/admAgent/internal/ui/logo"
+	"github.com/admAgent/admAgent/internal/ui/notification"
+	"github.com/admAgent/admAgent/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/ui/util"
+	"github.com/admAgent/admAgent/internal/version"
+	"github.com/admAgent/admAgent/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/layout"
 	"github.com/charmbracelet/ultraviolet/screen"
@@ -151,24 +151,12 @@ type (
 	// closeDialogMsg is sent to close the current dialog.
 	closeDialogMsg struct{}
 
-	// hyperRefreshDoneMsg is sent after a silent Hyper OAuth refresh
-	// finishes. It carries the original model-selection action so the
-	// selection can be resumed.
-	hyperRefreshDoneMsg struct {
-		action dialog.ActionSelectModel
-	}
-
 	// copyChatHighlightMsg is sent to copy the current chat highlight to clipboard.
 	copyChatHighlightMsg struct{}
 
 	// sessionFilesUpdatesMsg is sent when the files for this session have been updated
 	sessionFilesUpdatesMsg struct {
 		sessionFiles []SessionFile
-	}
-	// creditsUpdatedMsg is sent when the remaining Hyper credits have been
-	// fetched from the API.
-	creditsUpdatedMsg struct {
-		credits int
 	}
 )
 
@@ -305,9 +293,6 @@ type UI struct {
 	// mouse highlighting related state
 	lastClickTime time.Time
 
-	// hyperCredits is the remaining Hyper credits, updated after each prompt.
-	hyperCredits *int
-
 	// Prompt history for up/down navigation through previous messages.
 	promptHistory struct {
 		messages []string
@@ -334,6 +319,24 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		scrollbarMode = cfg.Options.TUI.Scrollbar
 	}
 	ch := NewChat(com, scrollbarMode)
+
+	// Initialize the active UI language from config before creating the
+	// keymap, so key binding help text is translated at creation time. An
+	// explicit, supported value wins; otherwise we fall back to locale/env
+	// detection. Unknown values gracefully degrade to English via the i18n
+	// catalog.
+	if cfg := com.Config(); cfg != nil && cfg.Options != nil {
+		switch i18n.Language(cfg.Options.TUI.Language) {
+		case i18n.LangZH:
+			i18n.Set(i18n.LangZH)
+		default:
+			if cfg.Options.TUI.Language == "" {
+				i18n.Set(i18n.DetectDefault())
+			} else {
+				i18n.Set(i18n.LangEN)
+			}
+		}
+	}
 
 	keyMap := DefaultKeyMap()
 
@@ -395,6 +398,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	}
 
 	ui.setEditorPrompt(com.Workspace.PermissionSkipRequests())
+
 	ui.randomizePlaceholders()
 	ui.textarea.Placeholder = ui.readyPlaceholder
 	ui.status = status
@@ -441,9 +445,6 @@ func (m *UI) Init() tea.Cmd {
 	// load initial session if specified
 	if cmd := m.loadInitialSession(); cmd != nil {
 		cmds = append(cmds, cmd)
-	}
-	if m.com.IsHyper() {
-		cmds = append(cmds, m.fetchHyperCredits())
 	}
 	return tea.Batch(cmds...)
 }
@@ -822,8 +823,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyboardEnhancementsMsg:
 		m.keyenh = msg
 		if msg.SupportsKeyDisambiguation() {
-			m.keyMap.Models.SetHelp("ctrl+m", "models")
-			m.keyMap.Editor.Newline.SetHelp("shift+enter", "newline")
+			m.keyMap.Models.SetHelp("ctrl+m", i18n.S("models"))
+			m.keyMap.Editor.Newline.SetHelp("shift+enter", i18n.S("newline"))
 		}
 	case copyChatHighlightMsg:
 		cmds = append(cmds, m.copyChatHighlight())
@@ -1046,15 +1047,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		cmds = append(cmds, m.loadPromptHistory())
-	case hyperRefreshDoneMsg:
-		if cmd := m.handleSelectModel(msg.action); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	case creditsUpdatedMsg:
-		m.hyperCredits = &msg.credits
 	case util.InfoMsg:
 		if msg.Type == util.InfoTypeError {
-			slog.Error("Error reported", "error", msg.Msg)
+			// Context cancellation is an expected control-flow signal (the
+			// user aborted the run with ESC, switched sessions, etc.), not a
+			// real failure. Logging it at ERROR floods the log every time the
+			// user cancels, so downgrade it to Debug.
+			if strings.Contains(msg.Msg, context.Canceled.Error()) {
+				slog.Debug("Context canceled", "error", msg.Msg)
+			} else {
+				slog.Error("Error reported", "error", msg.Msg)
+			}
 		}
 		m.status.SetInfoMsg(msg)
 		ttl := msg.TTL
@@ -1088,14 +1091,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case uiFocusEditor:
 		// Textarea placeholder logic
 		if m.bangMode {
-			m.textarea.Placeholder = "Run a shell command"
+			m.textarea.Placeholder = i18n.S("Run a shell command")
 		} else if m.isAgentBusy() {
 			m.textarea.Placeholder = m.workingPlaceholder
 		} else {
 			m.textarea.Placeholder = m.readyPlaceholder
 		}
 		if !m.bangMode && m.com.Workspace.PermissionSkipRequests() {
-			m.textarea.Placeholder = "Yolo mode!"
+			m.textarea.Placeholder = i18n.S("Yolo mode!")
 		}
 	}
 
@@ -1542,15 +1545,36 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, "options.notification_style", msg.Style); err != nil {
 				cmds = append(cmds, util.ReportError(err))
 			} else {
-				cmds = append(cmds, util.CmdHandler(util.NewInfoMsg("Notifications set to: "+msg.Style)))
+				cmds = append(cmds, util.CmdHandler(util.NewInfoMsg(i18n.S("Notifications set to: ")+msg.Style)))
 			}
 			// Reinitialize notification backend with new style.
 			m.notifyBackend = selectNotificationBackend(m.caps, cfg)
 		}
 		m.dialog.CloseDialog(dialog.NotificationsID)
+	case dialog.ActionSelectLanguage:
+		lang := i18n.Language(msg.Lang)
+		if lang != i18n.LangZH {
+			lang = i18n.LangEN
+		}
+		if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, "options.tui.language", string(lang)); err != nil {
+			cmds = append(cmds, util.ReportError(err))
+			break
+		}
+		i18n.Set(lang)
+		// Re-create the keymap so the bottom-bar help text reflects the
+		// newly selected language immediately.
+		m.keyMap = DefaultKeyMap()
+		// Invalidate the cached header logo so it re-renders in the new
+		// language on the next frame.
+		m.header.refresh()
+		// Re-randomize placeholder text so the textarea picks up the new
+		// language immediately.
+		m.randomizePlaceholders()
+		cmds = append(cmds, util.CmdHandler(util.NewInfoMsg(i18n.S("Language set to: ")+dialog.LanguageName(lang))))
+		m.dialog.CloseDialog(dialog.LanguageID)
 	case dialog.ActionNewSession:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
+			cmds = append(cmds, util.ReportWarn(i18n.S("Agent is busy, please wait before starting a new session...")))
 			break
 		}
 		if cmd := m.newSession(); cmd != nil {
@@ -1559,7 +1583,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionSummarize:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before summarizing session..."))
+			cmds = append(cmds, util.ReportWarn(i18n.S("Agent is busy, please wait before summarizing session...")))
 			break
 		}
 		cmds = append(cmds, func() tea.Msg {
@@ -1575,7 +1599,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionExternalEditor:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
+			cmds = append(cmds, util.ReportWarn(i18n.S("Agent is working, please wait...")))
 			break
 		}
 		editorValue := m.textarea.Value()
@@ -1610,11 +1634,11 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 				return util.ReportError(err)()
 			}
 			m.com.Workspace.UpdateAgentModel(context.TODO())
-			status := "disabled"
+			status := i18n.S("disabled")
 			if currentModel.Think {
-				status = "enabled"
+				status = i18n.S("enabled")
 			}
-			return util.NewInfoMsg("Thinking mode " + status)
+			return util.NewInfoMsg(i18n.S("Thinking mode ") + status)
 		})
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleTransparentBackground:
@@ -1631,11 +1655,11 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			}
 			m.isTransparent = newValue
 
-			status := "disabled"
+			status := i18n.S("disabled")
 			if newValue {
-				status = "enabled"
+				status = i18n.S("enabled")
 			}
-			return util.NewInfoMsg("Transparent background " + status)
+			return util.NewInfoMsg(i18n.S("Transparent background ") + status)
 		})
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionQuit:
@@ -1648,7 +1672,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		cmds = append(cmds, m.disableDockerMCP)
 	case dialog.ActionInitializeProject:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before summarizing session..."))
+			cmds = append(cmds, util.ReportWarn(i18n.S("Agent is busy, please wait before summarizing session...")))
 			break
 		}
 		cmds = append(cmds, m.initializeProject())
@@ -1660,7 +1684,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		}
 	case dialog.ActionSelectReasoningEffort:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait..."))
+			cmds = append(cmds, util.ReportWarn(i18n.S("Agent is busy, please wait...")))
 			break
 		}
 
@@ -1685,7 +1709,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 		cmds = append(cmds, func() tea.Msg {
 			m.com.Workspace.UpdateAgentModel(context.TODO())
-			return util.NewInfoMsg("Reasoning effort set to " + msg.Effort)
+			return util.NewInfoMsg(i18n.S("Reasoning effort set to ") + msg.Effort)
 		})
 		m.dialog.CloseDialog(dialog.ReasoningID)
 	case dialog.ActionPermissionResponse:
@@ -1769,75 +1793,13 @@ func substituteArgs(content string, args map[string]string) string {
 	return content
 }
 
-// refreshHyperAndRetrySelect returns a command that silently refreshes
-// the Hyper OAuth token and then re-runs the model selection. If the
-// refresh fails, the selection resumes with ReAuthenticate set so the
-// OAuth dialog opens.
-func (m *UI) refreshHyperAndRetrySelect(msg dialog.ActionSelectModel) tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := m.com.Workspace.RefreshOAuthToken(ctx, config.ScopeGlobal, "hyper"); err != nil {
-			slog.Warn("Hyper OAuth refresh failed, requesting re-auth", "error", err)
-			msg.ReAuthenticate = true
-		}
-		return hyperRefreshDoneMsg{action: msg}
-	}
-}
-
-// fetchHyperCredits returns a command that asynchronously fetches the
-// remaining Hyper credits from the API.
-func (m *UI) fetchHyperCredits() tea.Cmd {
-	return func() tea.Msg {
-		var (
-			apiKey      string
-			cfg         *config.Config
-			providerCfg config.ProviderConfig
-		)
-		getAPIKey := func() (ok bool) {
-			if cfg = m.com.Config(); cfg == nil {
-				return false
-			}
-			if providerCfg, ok = cfg.Providers.Get(hyper.Name); !ok {
-				return false
-			}
-			var err error
-			apiKey, err = m.com.Workspace.Resolver().ResolveValue(providerCfg.APIKey)
-			return err == nil && apiKey != ""
-		}
-		if !getAPIKey() {
-			return nil
-		}
-
-		if providerCfg.OAuthToken != nil && providerCfg.OAuthToken.IsExpired() {
-			ctxRefresh, cancelRefresh := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancelRefresh()
-			if err := m.com.Workspace.RefreshOAuthToken(ctxRefresh, config.ScopeGlobal, hyper.Name); err != nil {
-				slog.Warn("Hyper OAuth refresh failed before fetching credits, trying with existing token", "error", err)
-			} else if !getAPIKey() {
-				return nil
-			}
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		credits, err := hyper.FetchCredits(ctx, apiKey)
-		if err != nil {
-			slog.Error("Failed to fetch Hyper credits", "error", err)
-			return nil
-		}
-		return creditsUpdatedMsg{credits: credits}
-	}
-}
-
 // handleSelectModel performs the model selection after any provider
 // pre-checks (such as a silent Hyper OAuth refresh) have completed.
 func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 	var cmds []tea.Cmd
 
-	// we ignore dialogs with the oauth id as they need to be able to be dismissed
-	if m.isAgentBusy() && !m.dialog.ContainsDialog(dialog.OAuthID) {
-		return util.ReportWarn("Agent is busy, please wait...")
+	if m.isAgentBusy() {
+		return util.ReportWarn(i18n.S("Agent is busy, please wait..."))
 	}
 
 	cfg := m.com.Config()
@@ -1847,25 +1809,9 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 
 	var (
 		providerID   = msg.Model.Provider
-		isCopilot    = providerID == string("copilot")
 		isConfigured = func() bool { _, ok := cfg.Providers.Get(providerID); return ok }
 		isOnboarding = m.state == uiOnboarding
 	)
-
-	// For Hyper, if the stored OAuth token is expired, try a silent
-	// refresh before deciding whether the provider is configured. Keeps
-	// users from hitting a 401 on their first message after the
-	// short-lived access token ages out.
-	if !msg.ReAuthenticate && providerID == "hyper" {
-		if pc, ok := cfg.Providers.Get(providerID); ok && pc.OAuthToken != nil && pc.OAuthToken.IsExpired() {
-			return m.refreshHyperAndRetrySelect(msg)
-		}
-	}
-
-	// Attempt to import GitHub Copilot tokens from VSCode if available.
-	if isCopilot && !isConfigured() && !msg.ReAuthenticate {
-		m.com.Workspace.ImportCopilot()
-	}
 
 	if !isConfigured() || msg.ReAuthenticate {
 		m.dialog.CloseDialog(dialog.ModelsID)
@@ -1912,7 +1858,6 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 	})
 
 	m.dialog.CloseDialog(dialog.APIKeyInputID)
-	m.dialog.CloseDialog(dialog.OAuthID)
 	m.dialog.CloseDialog(dialog.ModelsID)
 
 	if isOnboarding {
@@ -1921,8 +1866,6 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		if err := m.com.Workspace.InitCoderAgent(context.TODO()); err != nil {
 			cmds = append(cmds, util.ReportError(err))
 		}
-	} else if m.com.IsHyper() {
-		cmds = append(cmds, m.fetchHyperCredits())
 	}
 
 	return tea.Batch(cmds...)
@@ -1937,10 +1880,6 @@ func (m *UI) openAuthenticationDialog(provider config.ProviderConfig, model conf
 	)
 
 	switch provider.ID {
-	case "hyper":
-		dlg, cmd = dialog.NewOAuthHyper(m.com, isOnboarding, provider, model, modelType)
-	case "copilot":
-		dlg, cmd = dialog.NewOAuthCopilot(m.com, isOnboarding, provider, model, modelType)
 	default:
 		dlg, cmd = dialog.NewAPIKeyInput(m.com, isOnboarding, provider, model, modelType)
 	}
@@ -2005,7 +1944,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			}
 		case key.Matches(msg, m.keyMap.Suspend):
 			if m.isAgentBusy() {
-				cmds = append(cmds, util.ReportWarn("Agent is busy, please wait..."))
+				cmds = append(cmds, util.ReportWarn(i18n.S("Agent is busy, please wait...")))
 				return true
 			}
 			cmds = append(cmds, tea.Suspend)
@@ -2014,11 +1953,11 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			yolo := !m.com.Workspace.PermissionSkipRequests()
 			m.com.Workspace.PermissionSetSkipRequests(yolo)
 			m.setEditorPrompt(yolo)
-			status := "disabled"
+			status := i18n.S("disabled")
 			if yolo {
-				status = "enabled"
+				status = i18n.S("enabled")
 			}
-			cmds = append(cmds, util.ReportInfo("Yolo mode "+status))
+			cmds = append(cmds, util.ReportInfo(i18n.S("Yolo mode ")+status))
 			return true
 		}
 		return false
@@ -2144,7 +2083,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					break
 				}
 				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
+					cmds = append(cmds, util.ReportWarn(i18n.S("Agent is busy, please wait before starting a new session...")))
 					break
 				}
 				if cmd := m.newSession(); cmd != nil {
@@ -2159,7 +2098,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 			case key.Matches(msg, m.keyMap.Editor.OpenEditor):
 				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
+					cmds = append(cmds, util.ReportWarn(i18n.S("Agent is working, please wait...")))
 					break
 				}
 				editorValue := m.textarea.Value()
@@ -2298,7 +2237,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					break
 				}
 				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
+					cmds = append(cmds, util.ReportWarn(i18n.S("Agent is busy, please wait before starting a new session...")))
 					break
 				}
 				m.focus = uiFocusEditor
@@ -2393,7 +2332,6 @@ func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
 		m.isCompact,
 		m.detailsOpen,
 		area.Dx(),
-		m.hyperCredits,
 	)
 }
 
@@ -2489,7 +2427,7 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	// Debugging rendering (visually see when the tui rerenders)
-	if os.Getenv("CRUSH_UI_DEBUG") == "true" {
+	if os.Getenv("ADMAGENT_UI_DEBUG") == "true" {
 		debugView := lipgloss.NewStyle().Background(lipgloss.ANSIColor(rand.Intn(256))).Width(4).Height(2)
 		debug := uv.NewStyledString(debugView.String())
 		debug.Draw(scr, image.Rectangle{
@@ -2535,7 +2473,7 @@ func (m *UI) View() tea.View {
 	}
 	v.MouseMode = tea.MouseModeCellMotion
 	v.ReportFocus = m.caps.ReportFocusEvents
-	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
+	v.WindowTitle = "admAgent " + home.Short(m.com.Workspace.WorkingDir())
 
 	canvas := uv.NewScreenBuffer(m.width, m.height)
 	v.Cursor = m.Draw(canvas, canvas.Bounds())
@@ -2566,7 +2504,7 @@ func (m *UI) ShortHelp() []key.Binding {
 	tab := k.Tab
 	commands := k.Commands
 	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
-		commands.SetHelp("/ or ctrl+p", "commands")
+		commands.SetHelp("/ or ctrl+p", i18n.S("commands"))
 	}
 
 	switch m.state {
@@ -2577,17 +2515,17 @@ func (m *UI) ShortHelp() []key.Binding {
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "press again to cancel")
+				cancelBinding.SetHelp("esc", i18n.S("press again to cancel"))
 			} else if m.com.Workspace.AgentQueuedPrompts(m.session.ID) > 0 {
-				cancelBinding.SetHelp("esc", "clear queue")
+				cancelBinding.SetHelp("esc", i18n.S("clear queue"))
 			}
 			binds = append(binds, cancelBinding)
 		}
 
 		if m.focus == uiFocusEditor {
-			tab.SetHelp("tab", "focus chat")
+			tab.SetHelp("tab", i18n.S("focus chat"))
 		} else {
-			tab.SetHelp("tab", "focus editor")
+			tab.SetHelp("tab", i18n.S("focus editor"))
 		}
 
 		binds = append(
@@ -2642,12 +2580,12 @@ func (m *UI) FullHelp() [][]key.Binding {
 	var binds [][]key.Binding
 	k := &m.keyMap
 	help := k.Help
-	help.SetHelp("ctrl+g", "less")
+	help.SetHelp("ctrl+g", i18n.S("less"))
 	hasAttachments := len(m.attachments.List()) > 0
 	hasSession := m.hasSession()
 	commands := k.Commands
 	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
-		commands.SetHelp("/ or ctrl+p", "commands")
+		commands.SetHelp("/ or ctrl+p", i18n.S("commands"))
 	}
 
 	switch m.state {
@@ -2661,9 +2599,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "press again to cancel")
+				cancelBinding.SetHelp("esc", i18n.S("press again to cancel"))
 			} else if m.com.Workspace.AgentQueuedPrompts(m.session.ID) > 0 {
-				cancelBinding.SetHelp("esc", "clear queue")
+				cancelBinding.SetHelp("esc", i18n.S("clear queue"))
 			}
 			binds = append(binds, []key.Binding{cancelBinding})
 		}
@@ -2671,9 +2609,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 		mainBinds := []key.Binding{}
 		tab := k.Tab
 		if m.focus == uiFocusEditor {
-			tab.SetHelp("tab", "focus chat")
+			tab.SetHelp("tab", i18n.S("focus chat"))
 		} else {
-			tab.SetHelp("tab", "focus editor")
+			tab.SetHelp("tab", i18n.S("focus editor"))
 		}
 
 		mainBinds = append(
@@ -3115,7 +3053,7 @@ func (m *UI) openEditor(value string) tea.Cmd {
 		return util.ReportError(err)
 	}
 	cmd, err := editor.Command(
-		"crush",
+		"admAgent",
 		tmpPath,
 		editor.AtPosition(
 			m.textarea.Line()+1,
@@ -3396,8 +3334,8 @@ var workingPlaceholders = [...]string{
 // randomizePlaceholders selects random placeholder text for the textarea's
 // ready and working states.
 func (m *UI) randomizePlaceholders() {
-	m.workingPlaceholder = workingPlaceholders[rand.Intn(len(workingPlaceholders))]
-	m.readyPlaceholder = readyPlaceholders[rand.Intn(len(readyPlaceholders))]
+	m.workingPlaceholder = i18n.S(workingPlaceholders[rand.Intn(len(workingPlaceholders))])
+	m.readyPlaceholder = i18n.S(readyPlaceholders[rand.Intn(len(readyPlaceholders))])
 }
 
 // renderEditorView renders the editor view with attachments if any.
@@ -3702,6 +3640,10 @@ func (m *UI) openDialog(id string) tea.Cmd {
 		if cmd := m.openNotificationsDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.LanguageID:
+		if cmd := m.openLanguageDialog(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case dialog.FilePickerID:
 		if cmd := m.openFilesDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -3803,6 +3745,18 @@ func (m *UI) openNotificationsDialog() tea.Cmd {
 	return nil
 }
 
+// openLanguageDialog opens the UI language picker dialog.
+func (m *UI) openLanguageDialog() tea.Cmd {
+	if m.dialog.ContainsDialog(dialog.LanguageID) {
+		m.dialog.BringToFront(dialog.LanguageID)
+		return nil
+	}
+
+	languageDialog := dialog.NewLanguage(m.com)
+	m.dialog.OpenDialog(languageDialog)
+	return nil
+}
+
 // openSessionsDialog opens the sessions dialog. If the dialog is already open,
 // it brings it to the front. Otherwise, it will list all the sessions and open
 // the dialog.
@@ -3888,36 +3842,13 @@ func (m *UI) handlePermissionNotification(notification permission.PermissionNoti
 func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	switch n.Type {
 	case notify.TypeAgentFinished:
-		var cmds []tea.Cmd
-		cmds = append(cmds, m.sendNotification(notification.Notification{
+		return m.sendNotification(notification.Notification{
 			Title:   "ADM is waiting...",
 			Message: fmt.Sprintf("Agent's turn completed in \"%s\"", n.SessionTitle),
-		}))
-		if m.com.IsHyper() {
-			cmds = append(cmds, m.fetchHyperCredits())
-		}
-		return tea.Batch(cmds...)
-	case notify.TypeReAuthenticate:
-		return m.handleReAuthenticate(n.ProviderID)
+		})
 	default:
 		return nil
 	}
-}
-
-func (m *UI) handleReAuthenticate(providerID string) tea.Cmd {
-	cfg := m.com.Config()
-	if cfg == nil {
-		return nil
-	}
-	providerCfg, ok := cfg.Providers.Get(providerID)
-	if !ok {
-		return nil
-	}
-	agentCfg, ok := cfg.Agents[config.AgentCoder]
-	if !ok {
-		return nil
-	}
-	return m.openAuthenticationDialog(providerCfg, cfg.Models[agentCfg.Model], agentCfg.Model)
 }
 
 // newSession clears the current session state and prepares for a new session.

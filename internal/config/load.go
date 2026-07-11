@@ -18,12 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/discover"
-	"github.com/charmbracelet/crush/internal/env"
-	"github.com/charmbracelet/crush/internal/filepathext"
-	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/home"
+	"github.com/admAgent/admAgent/internal/csync"
+	"github.com/admAgent/admAgent/internal/discover"
+	"github.com/admAgent/admAgent/internal/env"
+	"github.com/admAgent/admAgent/internal/filepathext"
+	"github.com/admAgent/admAgent/internal/fsext"
+	"github.com/admAgent/admAgent/internal/home"
 	powernapConfig "github.com/charmbracelet/x/powernap/pkg/config"
 	"github.com/qjebbs/go-jsons"
 	"github.com/tidwall/gjson"
@@ -96,7 +96,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 
 	// Configure providers. In pure config-driven mode there is no
 	// embedded/remote vendor catalog: every provider is taken directly
-	// from the user's crush.json and finalized below.
+	// from the user's admAgent.json and finalized below.
 	env := env.New()
 	// Configure providers
 	valueResolver := NewShellVariableResolver(env)
@@ -156,15 +156,15 @@ func mustMarshalConfig(cfg *Config) []byte {
 	return data
 }
 
-func PushPopCrushEnv() func() {
+func PushPopAdmAgentEnv() func() {
 	var found []string
 	for _, ev := range os.Environ() {
-		if strings.HasPrefix(ev, "CRUSH_") {
+		if strings.HasPrefix(ev, "ADMAGENT_") {
 			pair := strings.SplitN(ev, "=", 2)
 			if len(pair) != 2 {
 				continue
 			}
-			found = append(found, strings.TrimPrefix(pair[0], "CRUSH_"))
+			found = append(found, strings.TrimPrefix(pair[0], "ADMAGENT_"))
 		}
 	}
 	backups := make(map[string]string)
@@ -173,7 +173,7 @@ func PushPopCrushEnv() func() {
 	}
 
 	for _, ev := range found {
-		os.Setenv(ev, os.Getenv("CRUSH_"+ev))
+		os.Setenv(ev, os.Getenv("ADMAGENT_"+ev))
 	}
 
 	restore := func() {
@@ -185,7 +185,7 @@ func PushPopCrushEnv() func() {
 }
 
 func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env env.Env, resolver VariableResolver) error {
-	restore := PushPopCrushEnv()
+	restore := PushPopAdmAgentEnv()
 	defer restore()
 
 	// Discover models concurrently for providers that need it. A provider
@@ -241,7 +241,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 
 	// Validate and finalize every provider. In pure config-driven mode
 	// there is no embedded/remote vendor catalog: each provider is taken
-	// directly from the user's crush.json, and the special handling below
+	// directly from the user's admAgent.json, and the special handling below
 	// mirrors the per-vendor setup the catalog used to supply.
 	for id, pc := range c.Providers.Seq2() {
 		// Make sure the provider ID is set.
@@ -282,20 +282,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 
 		// Provider-type specific configuration.
 		switch pc.ID {
-		case "anthropic":
-			if pc.OAuthToken != nil {
-				// Claude Code subscription is not supported anymore.
-				// Remove to show onboarding. RemoveConfigField persists
-				// the deletion to disk; the in-memory state is kept
-				// consistent by the Del call below.
-				store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
-				c.Providers.Del(id)
-				continue
-			}
-		case "copilot":
-			if pc.OAuthToken != nil {
-				pc.SetupGitHubCopilot()
-			}
 		case "vertexai":
 			project := env.Get("VERTEXAI_PROJECT")
 			location := env.Get("VERTEXAI_LOCATION")
@@ -320,18 +306,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				slog.Warn("Skipping Bedrock provider due to missing AWS credentials", "provider", id)
 				c.Providers.Del(id)
 				continue
-			}
-		case "hyper":
-			if apiKey := env.Get("HYPER_API_KEY"); apiKey != "" {
-				pc.APIKey = apiKey
-				pc.APIKeyTemplate = apiKey
-			} else {
-				v, err := resolver.ResolveValue(pc.APIKey)
-				if v == "" || err != nil {
-					slog.Warn("Skipping Hyper provider due to missing API key", "provider", id)
-					c.Providers.Del(id)
-					continue
-				}
 			}
 		default:
 			// OpenAI-compatible and other standard providers. A custom base
@@ -431,10 +405,10 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 		c.Options.TUI = &TUIOptions{}
 	}
 	if len(c.Options.GlobalContextPaths) == 0 {
-		crushConfigDir := filepath.Dir(GlobalConfig())
+		admAgentConfigDir := filepath.Dir(GlobalConfig())
 		c.Options.GlobalContextPaths = []string{
-			filepath.Join(crushConfigDir, "CRUSH.md"),
-			filepath.Join(filepath.Dir(crushConfigDir), "AGENTS.md"),
+			filepath.Join(admAgentConfigDir, "ADMAGENT.md"),
+			filepath.Join(filepath.Dir(admAgentConfigDir), "AGENTS.md"),
 		}
 	}
 	slices.Sort(c.Options.GlobalContextPaths)
@@ -485,7 +459,7 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	// Project specific skills dirs.
 	c.Options.SkillsPaths = append(c.Options.SkillsPaths, ProjectSkillsDir(workingDir)...)
 
-	if str, ok := os.LookupEnv("CRUSH_DISABLE_DEFAULT_PROVIDERS"); ok {
+	if str, ok := os.LookupEnv("ADMAGENT_DISABLE_DEFAULT_PROVIDERS"); ok {
 		c.Options.DisableDefaultProviders, _ = strconv.ParseBool(str)
 	}
 
@@ -735,7 +709,7 @@ func resolveSelectedModels(cfg *Config) (resolvedModels, error) {
 // lookupConfigs searches config files starting at cwd and walking up
 // through the current project. The upward walk stops at the git
 // working tree root when one can be detected, otherwise at cwd itself,
-// so an unrelated crush.json placed above the project is never picked
+// so an unrelated admAgent.json placed above the project is never picked
 // up. Global user-level config locations are always included
 // regardless of the boundary.
 func lookupConfigs(cwd string) []string {
@@ -909,8 +883,8 @@ func migrateDisableNotifications() {
 
 // GlobalConfig returns the global configuration file path for the application.
 func GlobalConfig() string {
-	if crushGlobal := os.Getenv("CRUSH_GLOBAL_CONFIG"); crushGlobal != "" {
-		return filepath.Join(crushGlobal, fmt.Sprintf("%s.json", appName))
+	if admAgentGlobal := os.Getenv("ADMAGENT_GLOBAL_CONFIG"); admAgentGlobal != "" {
+		return filepath.Join(admAgentGlobal, fmt.Sprintf("%s.json", appName))
 	}
 	return filepath.Join(home.Config(), appName, fmt.Sprintf("%s.json", appName))
 }
@@ -918,8 +892,8 @@ func GlobalConfig() string {
 // GlobalCacheDir returns the path to the global cache directory for the
 // application.
 func GlobalCacheDir() string {
-	if crushCache := os.Getenv("CRUSH_CACHE_DIR"); crushCache != "" {
-		return crushCache
+	if admAgentCache := os.Getenv("ADMAGENT_CACHE_DIR"); admAgentCache != "" {
+		return admAgentCache
 	}
 	if xdgCacheHome := os.Getenv("XDG_CACHE_HOME"); xdgCacheHome != "" {
 		return filepath.Join(xdgCacheHome, appName)
@@ -942,16 +916,16 @@ func ProjectConfigs(cwd string) []string {
 // GlobalConfigData returns the path to the main data directory for the application.
 // this config is used when the app overrides configurations instead of updating the global config.
 func GlobalConfigData() string {
-	if crushData := os.Getenv("CRUSH_GLOBAL_DATA"); crushData != "" {
-		return filepath.Join(crushData, fmt.Sprintf("%s.json", appName))
+	if admAgentData := os.Getenv("ADMAGENT_GLOBAL_DATA"); admAgentData != "" {
+		return filepath.Join(admAgentData, fmt.Sprintf("%s.json", appName))
 	}
 	if xdgDataHome := os.Getenv("XDG_DATA_HOME"); xdgDataHome != "" {
 		return filepath.Join(xdgDataHome, appName, fmt.Sprintf("%s.json", appName))
 	}
 
 	// return the path to the main data directory
-	// for windows, it should be in `%LOCALAPPDATA%/crush/`
-	// for linux and macOS, it should be in `$HOME/.local/share/crush/`
+	// for windows, it should be in `%LOCALAPPDATA%/admAgent/`
+	// for linux and macOS, it should be in `$HOME/.local/share/admAgent/`
 	if runtime.GOOS == "windows" {
 		localAppData := cmp.Or(
 			os.Getenv("LOCALAPPDATA"),
@@ -1031,7 +1005,7 @@ func computeWorktreeRoot(dir string) string {
 // projectBoundary returns the directory at which an upward configuration
 // search rooted at dir should stop. It is the git working tree root when
 // one can be detected, otherwise dir itself. Returning dir as a
-// fallback keeps Crush from silently adopting state files placed above
+// fallback keeps admAgent from silently adopting state files placed above
 // the current project.
 func projectBoundary(dir string) string {
 	if root := worktreeRoot(dir); root != "" {
@@ -1048,8 +1022,8 @@ func projectBoundary(dir string) string {
 // Skills in these directories are auto-discovered and their files can be read
 // without permission prompts.
 func GlobalSkillsDirs() []string {
-	if crushSkills := os.Getenv("CRUSH_SKILLS_DIR"); crushSkills != "" {
-		return []string{crushSkills}
+	if admAgentSkills := os.Getenv("ADMAGENT_SKILLS_DIR"); admAgentSkills != "" {
+		return []string{admAgentSkills}
 	}
 
 	paths := []string{
@@ -1060,7 +1034,7 @@ func GlobalSkillsDirs() []string {
 		filepath.Join(home.Dir(), ".claude", "skills"),
 	}
 
-	// On Windows, also load from app data on top of `$HOME/.config/crush`.
+	// On Windows, also load from app data on top of `$HOME/.config/admAgent`.
 	// This is here mostly for backwards compatibility.
 	if runtime.GOOS == "windows" {
 		appData := cmp.Or(
@@ -1082,12 +1056,12 @@ func GlobalSkillsDirs() []string {
 // git-root lookups to prevent drift when a new convention is added.
 var projectSkillSubdirs = []string{
 	".agents/skills",
-	".crush/skills",
+	".admAgent/skills",
 	".claude/skills",
 	".cursor/skills",
 }
 
-// ProjectSkillsDir returns the default project directories for which Crush
+// ProjectSkillsDir returns the default project directories for which admAgent
 // will look for skills. In addition to the working directory, it also
 // checks the git working tree root so that monorepo-level skills are
 // discovered when the user is inside a subdirectory.

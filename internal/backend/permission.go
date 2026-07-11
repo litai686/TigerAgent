@@ -1,8 +1,8 @@
 package backend
 
 import (
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/admAgent/admAgent/internal/permission"
+	"github.com/admAgent/admAgent/internal/proto"
 )
 
 // GrantPermission grants, denies, or persistently grants a permission

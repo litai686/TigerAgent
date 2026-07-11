@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/lsp"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 

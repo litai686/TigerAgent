@@ -5,10 +5,11 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/agent/tools/mcp"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/styles"
 )
 
 // mcpInfo renders the MCP status section showing active MCP clients and their
@@ -23,11 +24,11 @@ func (m *UI) mcpInfo(width, maxItems int, isSection bool) string {
 		}
 	}
 
-	title := t.Resource.Heading.Render("MCPs")
+	title := t.Resource.Heading.Render(i18n.S("MCPs"))
 	if isSection {
 		title = common.Section(t, title, width)
 	}
-	list := t.Resource.AdditionalText.Render("None")
+	list := t.Resource.AdditionalText.Render(i18n.S("None"))
 	if len(mcps) > 0 {
 		list = mcpList(t, mcps, width, maxItems)
 	}
@@ -63,7 +64,7 @@ func mcpList(t *styles.Styles, mcps []mcp.ClientInfo, width, maxItems int) strin
 		title := m.Name
 		// Show "Docker MCP" instead of the config name for Docker MCP.
 		if m.Name == config.DockerMCPName {
-			title = "Docker MCP"
+			title = i18n.S("Docker MCP")
 		}
 		title = t.Resource.Name.Render(title)
 		var description string
@@ -72,19 +73,19 @@ func mcpList(t *styles.Styles, mcps []mcp.ClientInfo, width, maxItems int) strin
 		switch m.State {
 		case mcp.StateStarting:
 			icon = t.Resource.BusyIcon.String()
-			description = t.Resource.StatusText.Render("starting...")
+			description = t.Resource.StatusText.Render(i18n.S("starting..."))
 		case mcp.StateConnected:
 			icon = t.Resource.OnlineIcon.String()
 			extraContent = mcpCounts(t, m.Counts)
 		case mcp.StateError:
 			icon = t.Resource.ErrorIcon.String()
-			description = t.Resource.StatusText.Render("error")
+			description = t.Resource.StatusText.Render(i18n.S("error"))
 			if m.Error != nil {
-				description = t.Resource.StatusText.Render(fmt.Sprintf("error: %s", m.Error.Error()))
+				description = t.Resource.StatusText.Render(fmt.Sprintf(i18n.S("error: %s"), m.Error.Error()))
 			}
 		case mcp.StateDisabled:
 			icon = t.Resource.DisabledIcon.String()
-			description = t.Resource.StatusText.Render("disabled")
+			description = t.Resource.StatusText.Render(i18n.S("disabled"))
 		default:
 			icon = t.Resource.OfflineIcon.String()
 		}
@@ -100,7 +101,7 @@ func mcpList(t *styles.Styles, mcps []mcp.ClientInfo, width, maxItems int) strin
 	if len(renderedMcps) > maxItems {
 		visibleItems := renderedMcps[:maxItems-1]
 		remaining := len(renderedMcps) - maxItems
-		visibleItems = append(visibleItems, t.Resource.AdditionalText.Render(fmt.Sprintf("…and %d more", remaining)))
+		visibleItems = append(visibleItems, t.Resource.AdditionalText.Render(fmt.Sprintf(i18n.S("…and %d more"), remaining)))
 		return lipgloss.JoinVertical(lipgloss.Left, visibleItems...)
 	}
 	return lipgloss.JoinVertical(lipgloss.Left, renderedMcps...)

@@ -9,16 +9,15 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/history"
-	"github.com/charmbracelet/crush/internal/lsp"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/oauth"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/proto"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/skills"
+	mcptools "github.com/admAgent/admAgent/internal/agent/tools/mcp"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/history"
+	"github.com/admAgent/admAgent/internal/lsp"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/permission"
+	"github.com/admAgent/admAgent/internal/proto"
+	"github.com/admAgent/admAgent/internal/session"
+	"github.com/admAgent/admAgent/internal/skills"
 )
 
 // LSPClientInfo holds information about an LSP client's state. This is
@@ -136,8 +135,6 @@ type Workspace interface {
 	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
 	SetConfigField(scope config.Scope, key string, value any) error
 	RemoveConfigField(scope config.Scope, key string) error
-	ImportCopilot() (*oauth.Token, bool)
-	RefreshOAuthToken(ctx context.Context, scope config.Scope, providerID string) error
 
 	// Project lifecycle
 	ProjectNeedsInitialization() (bool, error)

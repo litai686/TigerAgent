@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
 //go:embed web_fetch.md.tpl

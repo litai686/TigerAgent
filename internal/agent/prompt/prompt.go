@@ -12,12 +12,12 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/filepathext"
-	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/home"
-	"github.com/charmbracelet/crush/internal/shell"
-	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/filepathext"
+	"github.com/admAgent/admAgent/internal/fsext"
+	"github.com/admAgent/admAgent/internal/home"
+	"github.com/admAgent/admAgent/internal/shell"
+	"github.com/admAgent/admAgent/internal/skills"
 )
 
 // Prompt represents a template-based prompt generator.

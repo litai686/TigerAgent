@@ -11,11 +11,11 @@ import (
 	"strings"
 	"sync"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/llm"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/session"
+	"github.com/admAgent/admAgent/internal/agent/tools"
+	"github.com/admAgent/admAgent/internal/llm"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/session"
 )
 
 // maxAgentSteps bounds the agentic loop so a stuck model (e.g. one that keeps
@@ -31,8 +31,8 @@ const maxAgentSteps = 64
 // with no output.
 const maxEmptyStopRetries = 3
 
-// dbgLoopWrite emits a one-line agentic-loop trace to ~/crush_loop.log when
-// CRUSH_DBG_LOOP is set in the environment. It exists purely for local-model
+// dbgLoopWrite emits a one-line agentic-loop trace to ~/admAgent_loop.log when
+// ADMAGENT_DBG_LOOP is set in the environment. It exists purely for local-model
 // debugging ("what did the model actually receive / return?") and is a no-op
 // otherwise, so the release binary is completely unaffected.
 var (
@@ -41,7 +41,7 @@ var (
 )
 
 func dbgLoopWrite(format string, args ...any) {
-	if os.Getenv("CRUSH_DBG_LOOP") == "" {
+	if os.Getenv("ADMAGENT_DBG_LOOP") == "" {
 		return
 	}
 	dbgLoopOnce.Do(func() {
@@ -49,7 +49,7 @@ func dbgLoopWrite(format string, args ...any) {
 		if herr != nil {
 			home = os.TempDir()
 		}
-		path := filepath.Join(home, "crush_loop.log")
+		path := filepath.Join(home, "admAgent_loop.log")
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err == nil {
 			dbgLoopFile = f
@@ -146,7 +146,7 @@ func (a *sessionAgent) runMainLoopWithLLM(
 			stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: promptPrefix})
 		}
 		stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: systemPrompt})
-		stepMessages = append(stepMessages, messages...)
+		stepMessages = append(stepMessages, normalizeMessagesForWire(messages)...)
 		stepMessages = append(stepMessages, nudges...)
 
 		// ---- Pre-send context guard ----
@@ -272,14 +272,13 @@ func (a *sessionAgent) runMainLoopWithLLM(
 					sessionLock.Unlock()
 					return getErr
 				}
-			usage, estimated := fallbackStepUsage(nil, stepResult)
-			// Record the current request's context size. Each main-loop
-			// step resends the full conversation, so this input token count
-			// is the live context window usage the TUI should display
-			// (distinct from the cumulative PromptTokens running total).
-			updatedSession.ContextTokens = usage.InputTokens + usage.CacheReadTokens
-			a.updateSessionUsage(largeModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
-				extractHyperCredits(stepResult.ProviderMetadata)
+				usage, estimated := fallbackStepUsage(nil, stepResult)
+				// Record the current request's context size. Each main-loop
+				// step resends the full conversation, so this input token count
+				// is the live context window usage the TUI should display
+				// (distinct from the cumulative PromptTokens running total).
+				updatedSession.ContextTokens = usage.InputTokens + usage.CacheReadTokens
+				a.updateSessionUsage(largeModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
 				sessionLock.Unlock()
 
 				// StopWhen #1: auto-summarize when the context window is near full.
@@ -287,22 +286,23 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				if cw != 0 && !a.disableAutoSummarize {
 					tokens := updatedSession.CompletionTokens + updatedSession.PromptTokens
 					remaining := cw - tokens
-				var threshold int64
-				if cw > largeContextWindowThreshold {
-					threshold = largeContextWindowBuffer
-				} else {
-					r := a.summarizeRatio
-					if r <= 0 {
-						r = smallContextWindowRatio
+					var threshold int64
+					if cw > largeContextWindowThreshold {
+						threshold = largeContextWindowBuffer
+					} else {
+						r := a.summarizeRatio
+						if r <= 0 {
+							r = smallContextWindowRatio
+						}
+						threshold = int64(float64(cw) * r)
 					}
-					threshold = int64(float64(cw) * r)
-				}
 					if remaining <= threshold {
 						shouldSummarize = true
 					}
 				}
 
 				*currentSession = updatedSession
+				a.sessions.UpdateRuntimeUsage(genCtx, call.SessionID, updatedSession.ContextTokens, updatedSession.Cost, updatedSession.EstimatedUsage)
 				return a.messages.Update(genCtx, **currentAssistant)
 			},
 			Retry: func(err *llm.Error, delaySeconds float64) {
@@ -310,8 +310,8 @@ func (a *sessionAgent) runMainLoopWithLLM(
 			},
 		}
 
-	dbgLoopWrite("[loop] STEP step=%d model=%s max_tokens=%d tools=%d messages=%d nudges=%d",
-		stepIdx+1, modelID, derefMaxTokens(maxOutputTokens), len(llmTools), len(stepMessages), len(nudges))
+		dbgLoopWrite("[loop] STEP step=%d model=%s max_tokens=%d tools=%d messages=%d nudges=%d",
+			stepIdx+1, modelID, derefMaxTokens(maxOutputTokens), len(llmTools), len(stepMessages), len(nudges))
 
 		if err := client.Stream(stepCtx, req, handlers); err != nil {
 			return nil, shouldSummarize, err
@@ -331,29 +331,47 @@ func (a *sessionAgent) runMainLoopWithLLM(
 		}
 
 		lastStep := steps[len(steps)-1]
-	dbgLoopWrite("[loop] END step=%d model=%s finish_reason=%q max_tokens=%d text_bytes=%d tool_calls=%d pt=%d ct=%d",
-		stepIdx+1, modelID, lastStep.Response.FinishReason, derefMaxTokens(maxOutputTokens), stepText.Len(), len(stepToolCallOrder),
-		currentSession.PromptTokens, currentSession.CompletionTokens)
-		if lastStep.Response.FinishReason != fantasy.FinishReasonToolCalls {
-			// A truncated generation (the model hit its per-response token
-			// cap, finish_reason="length") should resume rather than silently
-			// end the turn. Local / openai-compat models frequently run with a
-			// tiny max_tokens default and hit this during "analyze the project"
-			// style tasks. Resume only when the model actually produced output
-			// this step, otherwise it is genuinely stuck and we bail out.
-			if lastStep.Response.FinishReason == fantasy.FinishReasonLength &&
-				(stepText.Len() > 0 || len(stepToolCallOrder) > 0) {
+		dbgLoopWrite("[loop] END step=%d model=%s finish_reason=%q max_tokens=%d text_bytes=%d tool_calls=%d pt=%d ct=%d",
+			stepIdx+1, modelID, lastStep.Response.FinishReason, derefMaxTokens(maxOutputTokens), stepText.Len(), len(stepToolCallOrder),
+			currentSession.PromptTokens, currentSession.CompletionTokens)
+		// Decide how to handle this step's finish reason.
+		//
+		// A truncated generation (finish_reason="length") that ALSO produced
+		// tool calls must execute those calls before resuming: an assistant
+		// message carrying tool_calls must be followed by a tool_result, and
+		// resuming without executing leaves a dangling tool_use. The next step
+		// would then append a second assistant message, leaving the wire
+		// request ending with "2 or more assistant messages at the end of the
+		// list" — which the provider rejects with HTTP 400. So for
+		// length+tool_calls we fall through to the tool-execution block below
+		// and let the loop continue naturally. A length finish with only text
+		// is a genuine resume.
+		endTurn := false
+		switch lastStep.Response.FinishReason {
+		case fantasy.FinishReasonToolCalls:
+			// Productive step: execute the tool calls below, then continue.
+		case fantasy.FinishReasonLength:
+			if len(stepToolCallOrder) > 0 {
+				slog.Warn("agent loop: model hit max_tokens mid tool call, executing tool calls before resuming",
+					"step", stepIdx+1, "model", modelID,
+					"text_bytes", stepText.Len(), "tool_calls", len(stepToolCallOrder))
+				// Fall through to tool execution; the loop continues.
+			} else if stepText.Len() > 0 {
 				slog.Warn("agent loop: model hit max_tokens, resuming generation",
 					"step", stepIdx+1, "model", modelID,
 					"text_bytes", stepText.Len(), "tool_calls", len(stepToolCallOrder))
 				continue
+			} else {
+				slog.Warn("agent loop: model hit max_tokens with no output, ending turn",
+					"step", stepIdx+1, "model", modelID)
+				endTurn = true
 			}
+		case fantasy.FinishReasonStop:
 			// Local / small models occasionally emit a fully empty "stop"
 			// response (no text AND no tool calls) mid-task instead of a real
 			// final answer. Treat it as a transient failure and retry with a
 			// nudge rather than silently ending the turn with no output.
-			if lastStep.Response.FinishReason == fantasy.FinishReasonStop &&
-				stepText.Len() == 0 && len(stepToolCallOrder) == 0 &&
+			if stepText.Len() == 0 && len(stepToolCallOrder) == 0 &&
 				emptyStopRetries < maxEmptyStopRetries {
 				emptyStopRetries++
 				dbgLoopWrite("[loop] EMPTY_STOP_RETRY attempt=%d step=%d", emptyStopRetries, stepIdx+1)
@@ -365,21 +383,11 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				}}
 				continue
 			}
-			if lastStep.Response.FinishReason == fantasy.FinishReasonStop &&
-				stepText.Len() == 0 && len(stepToolCallOrder) == 0 {
+			if stepText.Len() == 0 && len(stepToolCallOrder) == 0 {
 				slog.Warn("agent loop: model repeatedly returned empty stop, ending turn with no output",
 					"attempts", emptyStopRetries, "model", modelID, "step", stepIdx+1)
-			}
-			// Local / small models sometimes "narrate and stop": they return a
-			// non-empty finish_reason="stop" with NO tool calls instead of
-			// actually executing tools to do the work (a weaker variant of the
-			// empty-stop failure mode). If the model has not used any tool at all
-			// this run, it is very likely giving up early on a coding task rather
-			// than completing it, so nudge it to act. We deliberately do NOT retry
-			// when the model acted earlier this run — a stop after real tool use is
-			// a legitimate "summarize results" finish, not a failure.
-			if !a.disableNarrativeStopRetry &&
-				lastStep.Response.FinishReason == fantasy.FinishReasonStop &&
+				endTurn = true
+			} else if !a.disableNarrativeStopRetry &&
 				stepText.Len() > 0 && len(stepToolCallOrder) == 0 &&
 				!actedThisRun && narrativeStopRetries < narrativeMax {
 				narrativeStopRetries++
@@ -391,9 +399,7 @@ func (a *sessionAgent) runMainLoopWithLLM(
 					RawText: "You stopped and replied with text but called no tools. As a coding agent you must actually execute tools (read files, search, run shell, edit code) to complete the task — do not just describe what to do. Continue now by calling the appropriate tool.",
 				}}
 				continue
-			}
-			if !a.disableNarrativeStopRetry &&
-				lastStep.Response.FinishReason == fantasy.FinishReasonStop &&
+			} else if !a.disableNarrativeStopRetry &&
 				stepText.Len() > 0 && len(stepToolCallOrder) == 0 && !actedThisRun {
 				slog.Warn("agent loop: model repeatedly returned narrative stop without tools, ending turn",
 					"attempts", narrativeStopRetries, "model", modelID, "step", stepIdx+1)
@@ -401,6 +407,14 @@ func (a *sessionAgent) runMainLoopWithLLM(
 			slog.Info("agent loop: ending turn",
 				"finish_reason", lastStep.Response.FinishReason,
 				"steps", stepIdx+1, "model", modelID)
+			endTurn = true
+		default:
+			slog.Info("agent loop: ending turn",
+				"finish_reason", lastStep.Response.FinishReason,
+				"steps", stepIdx+1, "model", modelID)
+			endTurn = true
+		}
+		if endTurn {
 			break
 		}
 
@@ -431,41 +445,41 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				}); createErr != nil {
 					return nil, shouldSummarize, createErr
 				}
-			messages = append(messages, llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, RawText: content})
-			// Tool results become the NEXT request's input, but the last
-			// request's usage was measured before they were appended, so the
-			// session token estimate undercounts. Fold their size in now so
-			// the pre-send guard sees the true next-request size and triggers
-			// summarization before overflow.
-			currentSession.PromptTokens += approxTokenCount(content)
-			continue
+				messages = append(messages, llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, RawText: content})
+				// Tool results become the NEXT request's input, but the last
+				// request's usage was measured before they were appended, so the
+				// session token estimate undercounts. Fold their size in now so
+				// the pre-send guard sees the true next-request size and triggers
+				// summarization before overflow.
+				currentSession.PromptTokens += approxTokenCount(content)
+				continue
 			}
 
-		resp, runErr := tool.Run(stepCtx, fantasy.ToolCall{ID: tc.ID, Name: tc.Name, Input: string(tc.Input)})
-		if runErr != nil {
-			resp = fantasy.NewTextErrorResponse(fmt.Sprintf("tool execution error: %v", runErr))
-		}
-		// Compress oversized tool results at ingress so a single huge result
-		// (e.g. a large grep/view) can never enter history raw and blow the
-		// context window. The compressed text replaces the raw content; the
-		// original can be re-fetched by re-running the tool if exact data is
-		// needed later.
-		if !resp.IsError && a.toolResultCompressEnabled {
-			thr := a.toolResultCompressThreshold
-			if thr <= 0 {
-				thr = 8000
+			resp, runErr := tool.Run(stepCtx, fantasy.ToolCall{ID: tc.ID, Name: tc.Name, Input: string(tc.Input)})
+			if runErr != nil {
+				resp = fantasy.NewTextErrorResponse(fmt.Sprintf("tool execution error: %v", runErr))
 			}
-			if est := approxTokenCount(resp.Content); est > int64(thr) {
-				dbgLoopWrite("[loop] COMPRESS tool=%s raw=%d tokens -> compressing", tc.Name, est)
-				if compressed, cErr := a.compressToolResult(genCtx, resp.Content); cErr == nil && compressed != "" {
-					resp.Content = fmt.Sprintf("[compressed tool output, ~%d→%d tokens]\n%s",
-						est, approxTokenCount(compressed), compressed)
-					dbgLoopWrite("[loop] COMPRESS done tool=%s raw=%d -> %d tokens", tc.Name, est, approxTokenCount(compressed))
-				} else {
-					dbgLoopWrite("[loop] COMPRESS FAILED tool=%s raw=%d err=%v", tc.Name, est, cErr)
+			// Compress oversized tool results at ingress so a single huge result
+			// (e.g. a large grep/view) can never enter history raw and blow the
+			// context window. The compressed text replaces the raw content; the
+			// original can be re-fetched by re-running the tool if exact data is
+			// needed later.
+			if !resp.IsError && a.toolResultCompressEnabled {
+				thr := a.toolResultCompressThreshold
+				if thr <= 0 {
+					thr = 8000
+				}
+				if est := approxTokenCount(resp.Content); est > int64(thr) {
+					dbgLoopWrite("[loop] COMPRESS tool=%s raw=%d tokens -> compressing", tc.Name, est)
+					if compressed, cErr := a.compressToolResult(genCtx, resp.Content); cErr == nil && compressed != "" {
+						resp.Content = fmt.Sprintf("[compressed tool output, ~%d→%d tokens]\n%s",
+							est, approxTokenCount(compressed), compressed)
+						dbgLoopWrite("[loop] COMPRESS done tool=%s raw=%d -> %d tokens", tc.Name, est, approxTokenCount(compressed))
+					} else {
+						dbgLoopWrite("[loop] COMPRESS FAILED tool=%s raw=%d err=%v", tc.Name, est, cErr)
+					}
 				}
 			}
-		}
 			if sanitizedToolCalls[tc.ID] {
 				resp.Content = "Tool call failed: arguments were not valid JSON. Please check your tool call format and try again."
 				resp.IsError = true
@@ -481,13 +495,13 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				return nil, shouldSummarize, createErr
 			}
 			messages = append(messages, llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, RawText: resp.Content})
-		// Tool results become the NEXT request's input, but the last request's
-		// usage was measured before they were appended, so the session token
-		// estimate undercounts. Fold their size in now so the pre-send guard
-		// sees the true next-request size and triggers summarization before
-		// overflow. (resp.Content is already the final stored form, including
-		// any ingress compression, so this matches what the next request sends.)
-		currentSession.PromptTokens += approxTokenCount(resp.Content)
+			// Tool results become the NEXT request's input, but the last request's
+			// usage was measured before they were appended, so the session token
+			// estimate undercounts. Fold their size in now so the pre-send guard
+			// sees the true next-request size and triggers summarization before
+			// overflow. (resp.Content is already the final stored form, including
+			// any ingress compression, so this matches what the next request sends.)
+			currentSession.PromptTokens += approxTokenCount(resp.Content)
 		}
 
 		if stopTurn {
@@ -604,6 +618,116 @@ func fantasyMessagesToLLM(msgs []fantasy.Message) []llm.Message {
 		out = append(out, lm)
 	}
 	return out
+}
+
+// normalizeMessagesForWire repairs a conversation so it always satisfies the
+// OpenAI-compatible chat protocol before being sent to the provider:
+//
+//   - Consecutive assistant messages that BOTH carry real content are merged
+//     into one. A max_tokens "resume" can otherwise append a second assistant
+//     message right after the first, leaving the request ending with "2 or
+//     more assistant messages at the end of the list" — which the provider
+//     rejects with HTTP 400. Empty assistant turns (e.g. an empty-stop retry)
+//     are deliberately left separate so the model still sees them as history.
+//   - An assistant message that carries tool calls is always followed by a
+//     tool result for each call. Any call with no result (e.g. one produced
+//     by a truncated generation that was never executed) gets a synthetic
+//     tool result injected so the request is never rejected for a dangling
+//     tool_use block.
+//
+// The repair runs on a copy of the running conversation; the canonical
+// session history is untouched.
+func normalizeMessagesForWire(msgs []llm.Message) []llm.Message {
+	if len(msgs) == 0 {
+		return msgs
+	}
+
+	// 1. Merge consecutive assistant messages into a single assistant message,
+	//    but ONLY when both carry real content. Empty assistant turns (e.g. a
+	//    degenerate empty-stop retry) are kept separate on purpose: they are a
+	//    truthful part of the running history the model should see, and
+	//    collapsing them would change the assistant-turn count that nudges and
+	//    some provider mocks rely on.
+	merged := make([]llm.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Role == llm.RoleAssistant && len(merged) > 0 &&
+			merged[len(merged)-1].Role == llm.RoleAssistant &&
+			messageHasContent(merged[len(merged)-1]) && messageHasContent(m) {
+			mergeAssistantInto(&merged[len(merged)-1], m)
+			continue
+		}
+		merged = append(merged, m)
+	}
+
+	// 2. Ensure every assistant tool call has a following tool result,
+	//    injecting a synthetic result for any that are missing.
+	resultIDs := make(map[string]struct{}, len(merged))
+	for _, m := range merged {
+		if m.Role == llm.RoleTool && m.ToolCallID != "" {
+			resultIDs[m.ToolCallID] = struct{}{}
+		}
+	}
+
+	out := make([]llm.Message, 0, len(merged))
+	for i := 0; i < len(merged); i++ {
+		m := merged[i]
+		out = append(out, m)
+		if m.Role != llm.RoleAssistant || len(m.ToolCalls) == 0 {
+			continue
+		}
+		for _, tc := range m.ToolCalls {
+			if _, ok := resultIDs[tc.ID]; ok {
+				continue
+			}
+			out = append(out, llm.Message{
+				Role:       llm.RoleTool,
+				ToolCallID: tc.ID,
+				RawText:    "Tool call was interrupted and did not produce a result, you may retry this call if the result is still needed.",
+			})
+			resultIDs[tc.ID] = struct{}{}
+		}
+	}
+	return out
+}
+
+// mergeAssistantInto folds a later assistant message into the previous one,
+// concatenating text and accumulating tool calls so the two never appear as
+// separate consecutive assistant messages on the wire.
+func mergeAssistantInto(prev *llm.Message, m llm.Message) {
+	if m.RawText != "" {
+		if prev.RawText != "" {
+			prev.RawText += "\n" + m.RawText
+		} else {
+			prev.RawText = m.RawText
+		}
+	} else if len(m.Content) > 0 {
+		if prev.RawText != "" {
+			prev.RawText += "\n" + contentText(m.Content)
+		} else if len(prev.Content) > 0 {
+			prev.Content = append(prev.Content, m.Content...)
+		} else {
+			prev.Content = m.Content
+		}
+	}
+	prev.ToolCalls = append(prev.ToolCalls, m.ToolCalls...)
+}
+
+// contentText renders the text parts of a message as a single string.
+func contentText(parts []llm.ContentPart) string {
+	var sb strings.Builder
+	for _, p := range parts {
+		if p.Type == llm.PartText {
+			sb.WriteString(p.Text)
+		}
+	}
+	return sb.String()
+}
+
+// messageHasContent reports whether an assistant message carries any real
+// payload (text, multimodal content, or tool calls). Empty assistant turns
+// produced by degenerate empty-stop responses return false.
+func messageHasContent(m llm.Message) bool {
+	return m.RawText != "" || len(m.ToolCalls) > 0 || len(m.Content) > 0
 }
 
 // filePartsToLLMContent converts image attachments into llm image content parts.

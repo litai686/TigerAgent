@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
 //go:embed web_search.md.tpl

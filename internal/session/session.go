@@ -9,9 +9,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/charmbracelet/crush/internal/db"
-	"github.com/charmbracelet/crush/internal/event"
-	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/db"
+	"github.com/admAgent/admAgent/internal/event"
+	"github.com/admAgent/admAgent/internal/pubsub"
 	"github.com/google/uuid"
 	"github.com/zeebo/xxh3"
 )
@@ -60,8 +60,8 @@ type Session struct {
 	// EstimatedUsage) and is what the TUI displays as "current context".
 	// The cumulative PromptTokens/CompletionTokens fields remain the
 	// session-wide running totals used for cost and stats.
-	ContextTokens   int64
-	EstimatedUsage  bool
+	ContextTokens    int64
+	EstimatedUsage   bool
 	SummaryMessageID string
 	Cost             float64
 	Todos            []Todo
@@ -82,6 +82,11 @@ type Service interface {
 	// SetContextTokens records the current request's context size for a
 	// session so it survives DB round-trips (it is not a persisted column).
 	SetContextTokens(id string, tokens int64)
+	// UpdateRuntimeUsage publishes the current request's context size,
+	// cumulative cost, and estimated flag for the TUI without persisting
+	// the cost to the database (the final turn write remains
+	// UpdateTitleAndUsage).
+	UpdateRuntimeUsage(ctx context.Context, id string, contextTokens int64, cost float64, estimated bool)
 	Rename(ctx context.Context, id string, title string) error
 	Delete(ctx context.Context, id string) error
 
@@ -327,6 +332,22 @@ func (s *service) SetContextTokens(id string, tokens int64) {
 	s.contextTokensMu.Lock()
 	s.contextTokens[id] = tokens
 	s.contextTokensMu.Unlock()
+}
+
+// UpdateRuntimeUsage publishes the current request's context size,
+// cumulative cost, and estimated flag for the TUI without persisting the
+// cost to the database (the final turn write remains UpdateTitleAndUsage).
+func (s *service) UpdateRuntimeUsage(ctx context.Context, id string, contextTokens int64, cost float64, estimated bool) {
+	s.SetContextTokens(id, contextTokens)
+	s.setEstimatedUsageState(id, estimated)
+	session, err := s.Get(ctx, id)
+	if err != nil {
+		slog.Error("Failed to fetch session for runtime usage update", "error", err, "sessionID", id)
+		return
+	}
+	session.Cost = cost
+	session.EstimatedUsage = estimated
+	s.Publish(pubsub.UpdatedEvent, session)
 }
 
 func (s *service) applyContextTokensState(session *Session) {

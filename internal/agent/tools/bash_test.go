@@ -7,11 +7,11 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/shell"
+	"github.com/admAgent/admAgent/internal/config"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/permission"
+	"github.com/admAgent/admAgent/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/shell"
 	"github.com/stretchr/testify/require"
 )
 

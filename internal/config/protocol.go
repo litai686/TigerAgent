@@ -6,7 +6,7 @@ package config
 // rather than a vendor catalog.
 //
 // The string values intentionally match the previous catwalk.Type values so
-// existing crush.json files (which set "type": "openai", "anthropic", …)
+// existing admAgent.json files (which set "type": "openai", "anthropic", …)
 // remain compatible.
 type Protocol string
 
@@ -20,11 +20,9 @@ const (
 	ProtocolOpenRouter   Protocol = "openrouter"
 	ProtocolVercel       Protocol = "vercel"
 	ProtocolAzure        Protocol = "azure"
-	ProtocolCopilot      Protocol = "copilot"
-	ProtocolHyper        Protocol = "hyper"
 )
 
-// KnownProviderTypes lists the protocols Crush recognises. It mirrors the
+// KnownProviderTypes lists the protocols admAgent recognises. It mirrors the
 // previous catwalk.KnownProviderTypes() set and is used to validate a
 // provider's declared protocol during config load.
 func KnownProviderTypes() []Protocol {
@@ -38,7 +36,5 @@ func KnownProviderTypes() []Protocol {
 		ProtocolOpenRouter,
 		ProtocolVercel,
 		ProtocolAzure,
-		ProtocolCopilot,
-		ProtocolHyper,
 	}
 }

@@ -7,8 +7,8 @@
 
 set -euo pipefail
 
-# Debug build flag. When set, build an unoptimized ./crush_dbg (no inlining)
-# that can be attached with delve, and emit a hint about CRUSH_DBG_LOOP=1.
+# Debug build flag. When set, build an unoptimized ./admAgent_dbg (no inlining)
+# that can be attached with delve, and emit a hint about ADMAGENT_DBG_LOOP=1.
 DEBUG=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -48,12 +48,12 @@ trap cleanup EXIT
 
 if [[ "$DEBUG" -eq 1 ]]; then
   # Unoptimized build for delve: disable inlining and optimizations (-N -l)
-  # so breakpoints and variable inspection work. Run with CRUSH_DBG_LOOP=1
-  # to dump the agentic loop log to ~/crush_loop.log.
-  CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -gcflags="all=-N -l" -o crush_dbg .
-  echo "Built ./crush_dbg (${NEW_VERSION}) — unoptimized, ready for: dlv exec ./crush_dbg"
-  echo "Tip: set CRUSH_DBG_LOOP=1 to log the agentic loop to ~/crush_loop.log"
+  # so breakpoints and variable inspection work. Run with ADMAGENT_DBG_LOOP=1
+  # to dump the agentic loop log to ~/admAgent_loop.log.
+  CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -gcflags="all=-N -l" -o admAgent_dbg .
+  echo "Built ./admAgent_dbg (${NEW_VERSION}) — unoptimized, ready for: dlv exec ./admAgent_dbg"
+  echo "Tip: set ADMAGENT_DBG_LOOP=1 to log the agentic loop to ~/admAgent_loop.log"
 else
-  CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -o crush .
-  echo "Built ./crush (${NEW_VERSION})"
+  CGO_ENABLED=0 GOEXPERIMENT=greenteagc go build -o admAgent .
+  echo "Built ./admAgent (${NEW_VERSION})"
 fi

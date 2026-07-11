@@ -8,20 +8,20 @@ import (
 	"testing"
 	"time"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
 	"charm.land/x/vcr"
-	"github.com/charmbracelet/crush/internal/agent/prompt"
-	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/db"
-	"github.com/charmbracelet/crush/internal/filetracker"
-	"github.com/charmbracelet/crush/internal/history"
-	"github.com/charmbracelet/crush/internal/llm"
-	"github.com/charmbracelet/crush/internal/lsp"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/session"
+	"github.com/admAgent/admAgent/internal/agent/prompt"
+	"github.com/admAgent/admAgent/internal/agent/tools"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/csync"
+	"github.com/admAgent/admAgent/internal/db"
+	"github.com/admAgent/admAgent/internal/filetracker"
+	"github.com/admAgent/admAgent/internal/history"
+	"github.com/admAgent/admAgent/internal/llm"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/lsp"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/permission"
+	"github.com/admAgent/admAgent/internal/session"
 	"github.com/stretchr/testify/require"
 
 	_ "github.com/joho/godotenv/autoload"
@@ -48,13 +48,13 @@ type modelPair struct {
 
 func hyperBuilder(model string) builderFunc {
 	return func(t *testing.T, r *vcr.Recorder) (llm.ModelRunner, error) {
-		apiKey := os.Getenv("CRUSH_HYPER_API_KEY")
+		apiKey := os.Getenv("ADMAGENT_HYPER_API_KEY")
 		return llm.New("https://hyper.charm.land/v1", apiKey, llm.WithHTTPClient(&http.Client{Transport: r})), nil
 	}
 }
 
 func testEnv(t *testing.T) fakeEnv {
-	workingDir := filepath.Join("/tmp/crush-test/", t.Name())
+	workingDir := filepath.Join("/tmp/admAgent-test/", t.Name())
 	os.RemoveAll(workingDir)
 
 	err := os.MkdirAll(workingDir, 0o755)
@@ -107,14 +107,20 @@ func testSessionAgent(env fakeEnv, large, small llm.ModelRunner, systemPrompt st
 			DefaultMaxTokens: 10000,
 		},
 	}
+	// Narrative-stop retry is a recovery mechanism for local/small models that
+	// "narrate and stop" instead of acting on a task. The test mocks here
+	// return a plain text-only stop, which would trip the retry and pollute
+	// cancel/queue/run-complete semantics tests with extra assistant turns, so
+	// disable it for every agent built on testSessionAgent.
 	agent := NewSessionAgent(SessionAgentOptions{
-		LargeModel:   largeModel,
-		SmallModel:   smallModel,
-		SystemPrompt: systemPrompt,
-		IsYolo:       true,
-		Sessions:     env.sessions,
-		Messages:     env.messages,
-		Tools:        tools,
+		LargeModel:                largeModel,
+		SmallModel:                smallModel,
+		SystemPrompt:              systemPrompt,
+		IsYolo:                    true,
+		Sessions:                  env.sessions,
+		Messages:                  env.messages,
+		Tools:                     tools,
+		DisableNarrativeStopRetry: true,
 	})
 	return agent
 }
@@ -138,7 +144,7 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small llm.ModelRunner) (Ses
 	}
 
 	// NOTE(@andreynering): Set a fixed config to ensure cassettes match
-	// independently of user config on `$HOME/.config/crush/crush.json`.
+	// independently of user config on `$HOME/.config/admAgent/admAgent.json`.
 	cfg.Config().Options.Attribution = &config.Attribution{
 		TrailerStyle:  "co-authored-by",
 		GeneratedWith: true,
@@ -146,7 +152,7 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small llm.ModelRunner) (Ses
 
 	// Clear some fields to avoid issues with VCR cassette matching.
 	cfg.Config().Options.SkillsPaths = nil
-	cfg.Config().Options.DisabledSkills = []string{"crush-config"}
+	cfg.Config().Options.DisabledSkills = []string{"admAgent-config"}
 	cfg.Config().Options.ContextPaths = nil
 	cfg.Config().Options.GlobalContextPaths = nil
 	cfg.Config().LSP = nil

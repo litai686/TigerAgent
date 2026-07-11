@@ -5,9 +5,10 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/list"
-	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/list"
+	"github.com/admAgent/admAgent/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/sahilm/fuzzy"
 )
@@ -28,11 +29,11 @@ type NotificationStyle struct {
 
 // AllNotificationStyles lists all available notification styles in order.
 var AllNotificationStyles = []NotificationStyle{
-	{ID: "auto", Title: "Auto", Description: "Automatically detect the best backend"},
-	{ID: "native", Title: "Native", Description: "Use system notifications (macOS/Linux/Windows)"},
-	{ID: "osc", Title: "OSC", Description: "Use terminal OSC escape sequences"},
-	{ID: "bell", Title: "Bell", Description: "Use terminal bell character"},
-	{ID: "disabled", Title: "Disabled", Description: "Turn off notifications"},
+	{ID: "auto", Title: i18n.S("Auto"), Description: i18n.S("Automatically detect the best backend")},
+	{ID: "native", Title: i18n.S("Native"), Description: i18n.S("Use system notifications (macOS/Linux/Windows)")},
+	{ID: "osc", Title: i18n.S("OSC"), Description: i18n.S("Use terminal OSC escape sequences")},
+	{ID: "bell", Title: i18n.S("Bell"), Description: i18n.S("Use terminal bell character")},
+	{ID: "disabled", Title: i18n.S("Disabled"), Description: i18n.S("Turn off notifications")},
 }
 
 // Notifications represents a dialog for selecting notification style.
@@ -86,25 +87,25 @@ func NewNotifications(com *common.Common) *Notifications {
 
 	n.input = textinput.New()
 	n.input.SetVirtualCursor(false)
-	n.input.Placeholder = "Type to filter"
+	n.input.Placeholder = i18n.S("Type to filter")
 	n.input.SetStyles(com.Styles.TextInput)
 	n.input.Focus()
 
 	n.keyMap.Select = key.NewBinding(
 		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "confirm"),
+		key.WithHelp("enter", i18n.S("confirm")),
 	)
 	n.keyMap.Next = key.NewBinding(
 		key.WithKeys("down", "ctrl+n"),
-		key.WithHelp("↓", "next item"),
+		key.WithHelp("↓", i18n.S("next item")),
 	)
 	n.keyMap.Previous = key.NewBinding(
 		key.WithKeys("up", "ctrl+p"),
-		key.WithHelp("↑", "previous item"),
+		key.WithHelp("↑", i18n.S("previous item")),
 	)
 	n.keyMap.UpDown = key.NewBinding(
 		key.WithKeys("up", "down"),
-		key.WithHelp("↑/↓", "choose"),
+		key.WithHelp("↑/↓", i18n.S("choose")),
 	)
 	n.keyMap.Close = CloseKey
 
@@ -186,7 +187,7 @@ func (n *Notifications) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	n.help.SetWidth(innerWidth)
 
 	rc := NewRenderContext(t, width)
-	rc.Title = "Notification Style"
+	rc.Title = i18n.S("Notification Style")
 	inputView := t.Dialog.InputPrompt.Render(n.input.View())
 	rc.AddPart(inputView)
 

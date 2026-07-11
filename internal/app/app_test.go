@@ -8,7 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
 

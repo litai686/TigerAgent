@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/admAgent/admAgent/internal/csync"
+	"github.com/admAgent/admAgent/internal/proto"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )

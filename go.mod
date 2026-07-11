@@ -1,4 +1,4 @@
-module github.com/charmbracelet/crush
+module github.com/admAgent/admAgent
 
 go 1.26.4
 

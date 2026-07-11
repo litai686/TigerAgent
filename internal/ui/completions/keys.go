@@ -2,6 +2,7 @@ package completions
 
 import (
 	"charm.land/bubbles/v2/key"
+	"github.com/admAgent/admAgent/internal/i18n"
 )
 
 // KeyMap defines the key bindings for the completions component.
@@ -19,27 +20,27 @@ func DefaultKeyMap() KeyMap {
 	return KeyMap{
 		Down: key.NewBinding(
 			key.WithKeys("down"),
-			key.WithHelp("down", "move down"),
+			key.WithHelp("down", i18n.S("move down")),
 		),
 		Up: key.NewBinding(
 			key.WithKeys("up"),
-			key.WithHelp("up", "move up"),
+			key.WithHelp("up", i18n.S("move up")),
 		),
 		Select: key.NewBinding(
 			key.WithKeys("enter", "tab", "ctrl+y"),
-			key.WithHelp("enter", "select"),
+			key.WithHelp("enter", i18n.S("select")),
 		),
 		Cancel: key.NewBinding(
 			key.WithKeys("esc", "alt+esc"),
-			key.WithHelp("esc", "cancel"),
+			key.WithHelp("esc", i18n.S("cancel")),
 		),
 		DownInsert: key.NewBinding(
 			key.WithKeys("ctrl+n"),
-			key.WithHelp("ctrl+n", "insert next"),
+			key.WithHelp("ctrl+n", i18n.S("insert next")),
 		),
 		UpInsert: key.NewBinding(
 			key.WithKeys("ctrl+p"),
-			key.WithHelp("ctrl+p", "insert previous"),
+			key.WithHelp("ctrl+p", i18n.S("insert previous")),
 		),
 	}
 }

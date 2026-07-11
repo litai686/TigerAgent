@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/admAgent/admAgent/internal/skills"
 	"github.com/stretchr/testify/require"
 )
 

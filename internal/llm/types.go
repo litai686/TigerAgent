@@ -1,5 +1,5 @@
 // Package llm implements a minimal, self-contained OpenAI-compatible client
-// used by Crush to talk to large language models.
+// used by admAgent to talk to large language models.
 //
 // It intentionally has NO dependency on third-party LLM SDKs (e.g. fantasy or
 // catwalk). All model/provider behaviour is driven by configuration: a base

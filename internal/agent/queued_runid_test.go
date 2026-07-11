@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/agent/notify"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/llm"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/agent/notify"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/llm"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,7 +52,7 @@ func (m *gatedStreamModel) Stream(ctx context.Context, req *llm.Request, h llm.H
 // end-to-end proof of fix 2: a prompt carrying a RunID that is queued
 // behind a busy session must NOT be silently folded into the active turn.
 // It runs as its own turn via the recursive run path and publishes its
-// own terminal RunComplete, so a `crush run` caller blocking on that
+// own terminal RunComplete, so a `admAgent run` caller blocking on that
 // RunID does not hang. The active turn keeps its own RunComplete too.
 func TestRun_QueuedRunIDPromptRunsRecursivelyAndPublishesRunComplete(t *testing.T) {
 	t.Parallel()
@@ -69,12 +69,13 @@ func TestRun_QueuedRunIDPromptRunsRecursivelyAndPublishesRunComplete(t *testing.
 	small := &finishStreamModel{text: "title"}
 
 	sa := NewSessionAgent(SessionAgentOptions{
-		LargeModel:  Model{Client: large, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
-		SmallModel:  Model{Client: small, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
-		IsYolo:      true,
-		Sessions:    env.sessions,
-		Messages:    env.messages,
-		RunComplete: broker,
+		LargeModel:                Model{Client: large, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		SmallModel:                Model{Client: small, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		IsYolo:                    true,
+		Sessions:                  env.sessions,
+		Messages:                  env.messages,
+		RunComplete:               broker,
+		DisableNarrativeStopRetry: true,
 	}).(*sessionAgent)
 
 	sess, err := env.sessions.Create(t.Context(), "session")

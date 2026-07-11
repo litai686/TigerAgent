@@ -14,10 +14,10 @@ import (
 	"sort"
 	"strings"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/filepathext"
-	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/filepathext"
+	"github.com/admAgent/admAgent/internal/fsext"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
 const GlobToolName = "glob"

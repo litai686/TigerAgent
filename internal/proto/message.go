@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/message"
+	"github.com/admAgent/admAgent/internal/message"
 )
 
 // CreateMessageParams represents parameters for creating a message.

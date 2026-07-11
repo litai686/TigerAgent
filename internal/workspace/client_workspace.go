@@ -10,21 +10,20 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/crush/internal/agent/notify"
-	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/client"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/herdr"
-	"github.com/charmbracelet/crush/internal/history"
-	"github.com/charmbracelet/crush/internal/log"
-	"github.com/charmbracelet/crush/internal/lsp"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/oauth"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/proto"
-	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/admAgent/admAgent/internal/agent/notify"
+	"github.com/admAgent/admAgent/internal/agent/tools/mcp"
+	"github.com/admAgent/admAgent/internal/client"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/herdr"
+	"github.com/admAgent/admAgent/internal/history"
+	"github.com/admAgent/admAgent/internal/log"
+	"github.com/admAgent/admAgent/internal/lsp"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/permission"
+	"github.com/admAgent/admAgent/internal/proto"
+	"github.com/admAgent/admAgent/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/session"
+	"github.com/admAgent/admAgent/internal/skills"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
@@ -470,25 +469,6 @@ func (w *ClientWorkspace) SetConfigField(scope config.Scope, key string, value a
 
 func (w *ClientWorkspace) RemoveConfigField(scope config.Scope, key string) error {
 	err := w.client.RemoveConfigField(context.Background(), w.workspaceID(), scope, key)
-	if err == nil {
-		w.refreshWorkspace()
-	}
-	return err
-}
-
-func (w *ClientWorkspace) ImportCopilot() (*oauth.Token, bool) {
-	token, ok, err := w.client.ImportCopilot(context.Background(), w.workspaceID())
-	if err != nil {
-		return nil, false
-	}
-	if ok {
-		w.refreshWorkspace()
-	}
-	return token, ok
-}
-
-func (w *ClientWorkspace) RefreshOAuthToken(ctx context.Context, scope config.Scope, providerID string) error {
-	err := w.client.RefreshOAuthToken(ctx, w.workspaceID(), scope, providerID)
 	if err == nil {
 		w.refreshWorkspace()
 	}

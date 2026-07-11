@@ -10,10 +10,11 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/styles"
-	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/exp/charmtone"
 )
@@ -75,7 +76,7 @@ func NewAPIKeyInput(
 
 	m.input = textinput.New()
 	m.input.SetVirtualCursor(false)
-	m.input.Placeholder = "Enter your API key..."
+	m.input.Placeholder = i18n.S("Enter your API key...")
 	m.input.SetStyles(com.Styles.TextInput)
 	m.input.Focus()
 	m.input.SetWidth(max(0, innerWidth-t.Dialog.InputPrompt.GetHorizontalFrameSize()-1)) // (1) cursor padding
@@ -90,7 +91,7 @@ func NewAPIKeyInput(
 
 	m.keyMap.Submit = key.NewBinding(
 		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "submit"),
+		key.WithHelp("enter", i18n.S("submit")),
 	)
 	m.keyMap.Close = CloseKey
 
@@ -171,7 +172,7 @@ func (m *APIKeyInput) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	content := strings.Join([]string{
 		m.headerView(),
 		inputStyle.Render(m.inputView()),
-		textStyle.Render("This will be written in your global configuration:"),
+		textStyle.Render(i18n.S("This will be written in your global configuration:")),
 		textStyle.Render(config.GlobalConfigData()),
 		"",
 		helpStyle.Render(m.help.View(m)),
@@ -213,13 +214,13 @@ func (m *APIKeyInput) dialogTitle() string {
 	)
 	switch m.state {
 	case APIKeyInputStateInitial:
-		return textStyle.Render("Enter your ") + accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + textStyle.Render(".")
+		return textStyle.Render(i18n.S("Enter your ")) + accentStyle.Render(fmt.Sprintf(i18n.S("%s Key"), m.provider.Name)) + textStyle.Render(".")
 	case APIKeyInputStateVerifying:
-		return textStyle.Render("Verifying your ") + accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + textStyle.Render("...")
+		return textStyle.Render(i18n.S("Verifying your ")) + accentStyle.Render(fmt.Sprintf(i18n.S("%s Key"), m.provider.Name)) + textStyle.Render("...")
 	case APIKeyInputStateVerified:
-		return accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + textStyle.Render(" validated.")
+		return accentStyle.Render(fmt.Sprintf(i18n.S("%s Key"), m.provider.Name)) + textStyle.Render(i18n.S(" validated."))
 	case APIKeyInputStateError:
-		return errorStyle.Render("Invalid ") + accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + errorStyle.Render(". Try again?")
+		return errorStyle.Render(i18n.S("Invalid ")) + accentStyle.Render(fmt.Sprintf(i18n.S("%s Key"), m.provider.Name)) + errorStyle.Render(i18n.S(". Try again?"))
 	}
 	return ""
 }

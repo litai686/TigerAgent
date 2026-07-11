@@ -6,7 +6,8 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -25,7 +26,7 @@ const (
 // CloseKey is the default key binding to close dialogs.
 var CloseKey = key.NewBinding(
 	key.WithKeys("esc", "alt+esc"),
-	key.WithHelp("esc", "exit"),
+	key.WithHelp("esc", i18n.S("exit")),
 )
 
 // Action represents an action taken in a dialog after handling a message.

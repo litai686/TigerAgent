@@ -6,7 +6,8 @@ import (
 	"image"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/layout"
 )
@@ -28,13 +29,13 @@ func (m *UI) modelInfo(width int) string {
 			if model.ModelInfo.CanReason {
 				if len(model.ModelInfo.ReasoningLevels) == 0 {
 					if model.ModelCfg.Think {
-						reasoningInfo = "Thinking On"
+						reasoningInfo = i18n.S("Thinking On")
 					} else {
-						reasoningInfo = "Thinking Off"
+						reasoningInfo = i18n.S("Thinking Off")
 					}
 				} else {
 					reasoningEffort := cmp.Or(model.ModelCfg.ReasoningEffort, model.ModelInfo.DefaultReasoningEffort)
-					reasoningInfo = fmt.Sprintf("Reasoning %s", common.FormatReasoningEffort(reasoningEffort))
+					reasoningInfo = fmt.Sprintf(i18n.S("Reasoning %s"), common.FormatReasoningEffort(reasoningEffort))
 				}
 			}
 		}
@@ -53,7 +54,7 @@ func (m *UI) modelInfo(width int) string {
 	if model != nil {
 		modelName = model.ModelInfo.Name
 	}
-	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width, m.hyperCredits)
+	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width)
 }
 
 // getDynamicHeightLimits will give us the num of items to show in each section based on the height

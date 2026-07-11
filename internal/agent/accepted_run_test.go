@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/message"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -19,10 +19,10 @@ func newCancelTestAgent(t *testing.T) (*sessionAgent, fakeEnv) {
 	env := testEnv(t)
 	model := &finishStreamModel{text: "done"}
 	sa := NewSessionAgent(SessionAgentOptions{
-		LargeModel:  Model{Client: model, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
-		SmallModel:  Model{Client: model, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
-		Sessions:    env.sessions,
-		Messages:    env.messages,
+		LargeModel: Model{Client: model, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		SmallModel: Model{Client: model, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		Sessions:   env.sessions,
+		Messages:   env.messages,
 	}).(*sessionAgent)
 	return sa, env
 }

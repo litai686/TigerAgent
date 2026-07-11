@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>admAgent 全面代码审查报告</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --panel: #181b24;
+    --panel-2: #1f2330;
+    --border: #2a2f3d;
+    --text: #e4e7ee;
+    --text-dim: #9aa0b0;
+    --accent: #6ea8fe;
+    --red: #ff6b6b;
+    --orange: #ffa94d;
+    --yellow: #ffe066;
+    --green: #51cf66;
+    --teal: #38d9a9;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.65;
+    font-size: 15px;
+  }
+  .container { max-width: 1100px; margin: 0 auto; padding: 40px 28px 80px; }
+  h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: 0.5px; }
+  h2 {
+    font-size: 21px; margin: 42px 0 16px; padding-bottom: 8px;
+    border-bottom: 1px solid var(--border); color: var(--accent);
+  }
+  h3 { font-size: 17px; margin: 26px 0 10px; color: var(--text); }
+  .sub { color: var(--text-dim); font-size: 13px; margin-bottom: 4px; }
+  .meta-bar {
+    display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 28px;
+    font-size: 13px;
+  }
+  .chip {
+    background: var(--panel); border: 1px solid var(--border);
+    padding: 5px 12px; border-radius: 999px; color: var(--text-dim);
+  }
+  .chip b { color: var(--text); }
+
+  /* Summary cards */
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 22px 0; }
+  .stat {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 18px 16px; text-align: center;
+  }
+  .stat .num { font-size: 30px; font-weight: 700; }
+  .stat .lbl { font-size: 12px; color: var(--text-dim); margin-top: 4px; }
+  .stat.red .num { color: var(--red); }
+  .stat.orange .num { color: var(--orange); }
+  .stat.yellow .num { color: var(--yellow); }
+  .stat.teal .num { color: var(--teal); }
+
+  /* Score table */
+  .score-table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+  .score-table th, .score-table td {
+    padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border);
+  }
+  .score-table th { color: var(--text-dim); font-size: 13px; font-weight: 600; }
+  .score-table td.grade { font-weight: 700; }
+  .g-a { color: var(--green); }
+  .g-b { color: var(--teal); }
+  .g-c { color: var(--yellow); }
+  .g-d { color: var(--orange); }
+
+  /* Issue card */
+  .issue {
+    background: var(--panel); border: 1px solid var(--border);
+    border-left: 4px solid var(--text-dim);
+    border-radius: 8px; padding: 16px 18px; margin: 12px 0;
+  }
+  .issue.red { border-left-color: var(--red); }
+  .issue.orange { border-left-color: var(--orange); }
+  .issue.yellow { border-left-color: var(--yellow); }
+  .issue .head {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px;
+  }
+  .badge {
+    font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 4px;
+    text-transform: uppercase; letter-spacing: 0.5px;
+  }
+  .badge.red { background: rgba(255,107,107,0.15); color: var(--red); border: 1px solid rgba(255,107,107,0.3); }
+  .badge.orange { background: rgba(255,169,77,0.15); color: var(--orange); border: 1px solid rgba(255,169,77,0.3); }
+  .badge.yellow { background: rgba(255,224,102,0.15); color: var(--yellow); border: 1px solid rgba(255,224,102,0.3); }
+  .issue .title { font-weight: 600; font-size: 15px; }
+  .issue .loc {
+    font-family: "Cascadia Code", "Consolas", monospace; font-size: 12px;
+    color: var(--accent); background: var(--panel-2); padding: 2px 8px; border-radius: 4px;
+  }
+  .issue p { margin: 6px 0; color: var(--text); }
+  .issue .label { color: var(--text-dim); font-size: 13px; font-weight: 600; }
+  .issue .fix {
+    background: var(--panel-2); border-radius: 6px; padding: 8px 12px;
+    margin-top: 8px; font-size: 13px; color: var(--text-dim);
+  }
+  .issue .fix b { color: var(--green); }
+
+  code, pre {
+    font-family: "Cascadia Code", "Consolas", monospace;
+    background: var(--panel-2); padding: 1px 5px; border-radius: 3px; font-size: 13px;
+  }
+  .section-tag {
+    display: inline-block; font-size: 12px; color: var(--text-dim);
+    background: var(--panel); border: 1px solid var(--border);
+    padding: 3px 10px; border-radius: 4px; margin-bottom: 4px;
+  }
+  .note {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 14px 18px; margin: 16px 0; font-size: 14px; color: var(--text-dim);
+  }
+  .note b { color: var(--text); }
+  ul.tight { margin: 6px 0; padding-left: 22px; }
+  ul.tight li { margin: 3px 0; }
+  .toc { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px 22px; margin: 20px 0; }
+  .toc a { color: var(--accent); text-decoration: none; font-size: 14px; }
+  .toc a:hover { text-decoration: underline; }
+  .toc ul { list-style: none; padding-left: 0; columns: 2; }
+  .toc li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>admAgent 全面代码审查报告</h1>
+<p class="sub">终端 AI 编程助手 · Go 1.26.4 · 479 个 Go 文件 · 约 10.7 万行代码</p>
+<div class="meta-bar">
+  <span class="chip">审查日期: <b>2026-07-11</b></span>
+  <span class="chip">模块数: <b>43</b></span>
+  <span class="chip">发现问题: <b>40</b></span>
+  <span class="chip">构建: <b style="color:var(--green)">通过</b></span>
+  <span class="chip">go vet: <b style="color:var(--yellow)">1 警告</b></span>
+  <span class="chip">竞态测试: <b style="color:var(--green)">全部通过</b></span>
+</div>
+
+<div class="note">
+  <b>审查方法:</b> 对 43 个模块分 6 组并行深度审查，重点检查并发安全、错误处理、资源管理、
+  安全漏洞（注入/路径穿越/权限）、逻辑 bug。同时运行 <code>go build</code>、<code>go vet</code>
+  及针对高风险模块的 <code>go test -race</code> 验证。
+</div>
+
+<h2>问题概览</h2>
+<div class="stats">
+  <div class="stat red"><div class="num">6</div><div class="lbl">🔴 严重</div></div>
+  <div class="stat orange"><div class="num">16</div><div class="lbl">🟠 中等</div></div>
+  <div class="stat yellow"><div class="num">18</div><div class="lbl">🟡 轻微</div></div>
+  <div class="stat teal"><div class="num">43</div><div class="lbl">模块审查</div></div>
+</div>
+
+<h2>各模块健康度评分</h2>
+<table class="score-table">
+  <thead><tr><th>模块</th><th>规模</th><th>评级</th><th>主要风险</th></tr></thead>
+  <tbody>
+    <tr><td>agent（SessionAgent/Coordinator/tools/mcp）</td><td>20780 行</td><td class="grade g-b">B</td><td>ClearQueue 竞争 · download 无大小限制 · MCP 重建竞争</td></tr>
+    <tr><td>config</td><td>8010 行</td><td class="grade g-b">B+</td><td>staleness map 无锁数据竞争</td></tr>
+    <tr><td>db</td><td>2433 行</td><td class="grade g-b">B+</td><td>Connect 锁粒度过粗 · 时间戳注释错误</td></tr>
+    <tr><td>shell</td><td>4632 行</td><td class="grade g-b">B+</td><td>后台任务缓冲区无上限 · PID 复用风险</td></tr>
+    <tr><td>permission</td><td>2 文件</td><td class="grade g-c">C+</td><td>路径无规范化可绕过授权 · auto-approve 过宽</td></tr>
+    <tr><td>hooks</td><td>4 文件</td><td class="grade g-b">B+</td><td>abandon goroutine 泄漏 · 无注入防护</td></tr>
+    <tr><td>server</td><td>5052 行</td><td class="grade g-d">D+</td><td>socket/pipe 无权限 · 完全无认证 · 无超时</td></tr>
+    <tr><td>cmd</td><td>4257 行</td><td class="grade g-a">A-</td><td>仅 flag 错误忽略等轻微问题</td></tr>
+    <tr><td>backend</td><td>3848 行</td><td class="grade g-a">A</td><td>工程质量优秀，无明显问题</td></tr>
+    <tr><td>ui（Bubble Tea TUI）</td><td>34630 行</td><td class="grade g-b">B+</td><td>context.TODO · 渲染器缓存无上限</td></tr>
+    <tr><td>lsp</td><td>2103 行</td><td class="grade g-c">C+</td><td>Version 数据竞争 · Restart 非并发安全</td></tr>
+    <tr><td>message</td><td>2120 行</td><td class="grade g-a">A-</td><td>BinaryContent 缺 JSON 标签 · 浅拷贝</td></tr>
+    <tr><td>session</td><td>2 文件</td><td class="grade g-a">A-</td><td>仅错误包装风格不一致</td></tr>
+    <tr><td>辅助模块（skills/fsext/event/proto 等 20 个）</td><td>—</td><td class="grade g-b">B+</td><td>event baseProps 竞争 · proto JSON 标签 · history 跨 session 串号</td></tr>
+  </tbody>
+</table>
+
+<div class="toc">
+  <b style="color:var(--text)">目录 · 严重问题速览（🔴）</b>
+  <ul>
+    <li>1. <a href="#s1">agent: ClearQueue 数据竞争</a></li>
+    <li>2. <a href="#s2">agent: download 工具无大小限制</a></li>
+    <li>3. <a href="#s3">config: staleness map 无锁访问</a></li>
+    <li>4. <a href="#s4">server: socket/pipe 无权限 + 无认证</a></li>
+    <li>5. <a href="#s5">event: baseProps 全局变量数据竞争</a></li>
+    <li>6. <a href="#s6">history: 版本号跨 session 串号</a></li>
+  </ul>
+</div>
+
+<!-- ============ 严重问题 ============ -->
+<h2>🔴 严重问题（需优先修复）</h2>
+
+<div class="issue red" id="s1">
+  <div class="head">
+    <span class="badge red">严重</span>
+    <span class="section-tag">agent</span>
+    <span class="title">ClearQueue 存在数据竞争</span>
+    <span class="loc">internal/agent/agent.go:2058</span>
+  </div>
+  <p><span class="label">问题:</span> <code>ClearQueue</code> 在<b>未持锁</b>的情况下调用 <code>clearQueueAndNotify</code>，
+  后者执行 <code>messageQueue.Get</code> + <code>Del</code> 的读-改-写序列。而 <code>Cancel</code>(2010行) 和
+  <code>drainQueueForStep</code>(428行) 都在 <code>dispatchMu</code> 锁下操作同一队列。</p>
+  <p><span class="label">影响:</span> 并发调用时队列消息可能被错误丢弃或重复执行，导致用户请求丢失或副作用重复执行。</p>
+  <div class="fix"><b>修复:</b> 在 <code>ClearQueue</code> 中获取 <code>a.sessionMu(sessionID)</code> 锁后再调用 <code>clearQueueAndNotify</code>。</div>
+</div>
+
+<div class="issue red" id="s2">
+  <div class="head">
+    <span class="badge red">严重</span>
+    <span class="section-tag">agent/tools</span>
+    <span class="title">download 工具无下载大小限制（磁盘耗尽 DoS）</span>
+    <span class="loc">internal/agent/tools/download.go:149</span>
+  </div>
+  <p><span class="label">问题:</span> <code>io.Copy(outFile, resp.Body)</code> 没有大小限制。注释声称"受 HTTP 超时限制"，
+  但默认 5 分钟超时内可下载 GB 级数据。由于模型可自主调用此工具，恶意/错误 URL 可导致磁盘耗尽。</p>
+  <p><span class="label">影响:</span> 磁盘耗尽拒绝服务。</p>
+  <div class="fix"><b>修复:</b> 使用 <code>io.LimitReader(resp.Body, maxDownloadSize)</code>（建议 100MB 上限），
+  或检查 <code>Content-Length</code> 响应头提前拒绝过大文件。</div>
+</div>
+
+<div class="issue red" id="s3">
+  <div class="head">
+    <span class="badge red">严重</span>
+    <span class="section-tag">config</span>
+    <span class="title">ConfigStaleness 系列方法存在数据竞争</span>
+    <span class="loc">internal/config/store.go:502,551,578</span>
+  </div>
+  <p><span class="label">问题:</span> <code>ConfigStaleness()</code>、<code>RefreshStalenessSnapshot()</code>、
+  <code>CaptureStalenessSnapshot()</code> 三个 <b>public</b> 方法直接读写 <code>s.snapshots</code> 和
+  <code>s.trackedConfigPaths</code> 两个 map，但<b>完全没有加锁</b>。它们被文件监听 goroutine 调用，
+  与持 <code>writeMu</code> 的 <code>reloadFromDiskLocked</code>(726行) 并发时会产生 map 并发读写。</p>
+  <p><span class="label">影响:</span> 并发场景下程序崩溃或状态损坏（race detector 会触发 panic）。</p>
+  <div class="fix"><b>修复:</b> 三个方法内部加 <code>s.writeMu.Lock()</code>，或引入专用 <code>sync.RWMutex</code> 保护这两个 map。</div>
+</div>
+
+<div class="issue red" id="s4">
+  <div class="head">
+    <span class="badge red">严重</span>
+    <span class="section-tag">server</span>
+    <span class="title">Unix socket/命名管道权限未限制 + 完全无认证</span>
+    <span class="loc">internal/server/net_other.go:56 · net_windows.go:20 · server.go:145</span>
+  </div>
+  <p><span class="label">问题:</span> 三重安全缺陷叠加：</p>
+  <ul class="tight">
+    <li><code>net.Listen</code> 后未调用 <code>os.Chmod(path, 0o600)</code>，默认权限允许同机其他用户连接；</li>
+    <li>Windows 命名管道未设置 <code>SecurityDescriptor</code>；</li>
+    <li>HTTP 路由<b>无任何认证中间件</b>——<code>/v1/control</code>(shutdown)、设置 API key、执行 shell 等敏感端点全部裸奔。</li>
+  </ul>
+  <p><span class="label">影响:</span> 任何本地进程可通过 socket 完全接管服务器：关闭进程、窃取/设置 API key、执行任意 shell 命令。</p>
+  <div class="fix"><b>修复:</b> ① <code>net.Listen</code> 后立即 <code>os.Chmod(address, 0o600)</code>；
+  ② Windows 设置仅当前用户的 SDDL；③ 增加 token 认证中间件（或至少把 socket 权限作为唯一防线并确保其有效）。
+  同时补充 <code>ReadHeaderTimeout</code> 和 <code>http.MaxBytesReader</code> 防慢速攻击与大请求体 OOM。</div>
+</div>
+
+<div class="issue red" id="s5">
+  <div class="head">
+    <span class="badge red">严重</span>
+    <span class="section-tag">event</span>
+    <span class="title">baseProps 全局变量数据竞争</span>
+    <span class="loc">internal/event/event.go:28</span>
+  </div>
+  <p><span class="label">问题:</span> 包级 <code>baseProps</code>（<code>posthog.Properties</code>）被
+  <code>SetNonInteractive</code>/<code>SetContinueBySessionID</code> 等方法无锁写入，
+  同时 <code>send()</code>(87行) 并发读取。<code>baseProps = baseProps.Set(...)</code> 重新赋值指针，多 goroutine 同时调用即数据竞争。</p>
+  <p><span class="label">影响:</span> <code>go build -race</code> 下必报错；高并发下事件属性丢失或错乱。</p>
+  <div class="fix"><b>修复:</b> 用 <code>sync.RWMutex</code> 保护，或改为 <code>atomic.Pointer[posthog.Properties]</code> 的 load/store 模式。</div>
+</div>
+
+<div class="issue red" id="s6">
+  <div class="head">
+    <span class="badge red">严重</span>
+    <span class="section-tag">history</span>
+    <span class="title">CreateVersion 版本号跨 session 串号</span>
+    <span class="loc">internal/history/file.go:65 · internal/db/files.sql.go:125</span>
+  </div>
+  <p><span class="label">问题:</span> <code>CreateVersion</code> 调用 <code>ListFilesByPath(ctx, path)</code>，
+  该 SQL 为 <code>WHERE path = ?</code> <b>不带 session_id 过滤</b>。导致 session A 和 session B 对同一文件路径的版本号共享递增序列，互相干扰。</p>
+  <p><span class="label">影响:</span> 不同 session 的文件版本号不独立，版本号跳变或回退，diff 逻辑混乱。</p>
+  <div class="fix"><b>修复:</b> SQL 加 <code>AND session_id = ?</code> 条件，或改用 <code>GetFileByPathAndSession</code> 获取最新版本。</div>
+</div>
+
+<!-- ============ 中等问题 ============ -->
+<h2>🟠 中等问题（建议下一迭代修复）</h2>
+
+<h3>agent 模块</h3>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">MCP getOrRenewClient 并发重建竞争</span><span class="loc">tools/mcp/init.go:296</span></div>
+  <p>多个并发调用同时发现 Ping 失败后各自重建连接，<code>sessions.Set</code> 互相覆盖，旧 session 不被 Close，导致 MCP server 进程泄漏。</p>
+  <div class="fix"><b>修复:</b> 使用 per-name 的 <code>sync.Mutex</code> 串行化重建；重建前检查是否已被其他 goroutine 重建。</div>
+</div>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">headerRoundTripper 直接修改共享请求 Header</span><span class="loc">tools/mcp/init.go:514</span></div>
+  <p><code>RoundTrip</code> 直接修改传入的 <code>req.Header</code> 而非 clone，并发 MCP HTTP 请求间 Header 串扰，可能导致认证头丢失或错误注入。</p>
+  <div class="fix"><b>修复:</b> <code>req = req.Clone(req.Context())</code> 后再修改 Header。</div>
+</div>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">摘要消息更新错误被静默忽略</span><span class="loc">agent.go:1249,1254,1264</span></div>
+  <p>三处 <code>_ = a.messages.Update(ctx, summaryMessage)</code> 丢弃错误。DB 写入失败时摘要可能在内存存在但持久化层不一致，后续读取丢失摘要上下文。</p>
+  <div class="fix"><b>修复:</b> 至少 <code>slog.Warn</code> 记录错误。</div>
+</div>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">生产代码中使用 panic</span><span class="loc">tools/tools.go:93,102 · tools/bash.go:160</span></div>
+  <p>模板执行失败时 <code>panic</code>，会崩溃整个进程。单个工具描述渲染失败不应影响全局。</p>
+  <div class="fix"><b>修复:</b> 返回 fallback 描述字符串并记录错误。</div>
+</div>
+
+<h3>config 模块</h3>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">SetProviderAPIKey 绕过 Copy-on-Write 契约</span><span class="loc">config/store.go:417</span></div>
+  <p>先调用 <code>SetConfigField</code>（触发 autoReload）后，在<b>未持锁</b>下直接 <code>cfg.Providers.Set</code>。autoReload 可能已重建 config 并并发修改同一 provider，存在 TOCTOU 竞态。</p>
+  <div class="fix"><b>修复:</b> 将逻辑移入 <code>s.update(scope, func)</code> 走标准 COW 路径。</div>
+</div>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">TestConnection 静默忽略 API Key 解析错误</span><span class="loc">config/config.go:908,926,940</span></div>
+  <p>多处 <code>apiKey, _ = resolver.ResolveValue(...)</code> 丢弃 error。必填模板变量缺失时用户看到"连接失败 401"而非"API Key 解析失败"，诊断困难。</p>
+  <div class="fix"><b>修复:</b> 检查 error 并返回带上下文的错误。</div>
+</div>
+
+<h3>db 模块</h3>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">Connect 持有全局锁时间过长</span><span class="loc">db/connect.go:102</span></div>
+  <p><code>poolMu.Lock()</code> 从入口持到 defer 释放，期间执行 MkdirAll、openDB、Ping、goose 迁移（可能数秒）。所有不同数据库路径的 Connect/Release 全部阻塞。</p>
+  <div class="fix"><b>修复:</b> 仅在操作 pool map 时持锁，DB 打开/迁移在锁外执行后回锁内插入 map。</div>
+</div>
+
+<h3>shell 模块</h3>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">后台任务输出缓冲区无上限（OOM 风险）</span><span class="loc">shell/background.go:22</span></div>
+  <p><code>syncBuffer</code> 包装 <code>bytes.Buffer</code> 无容量限制。<code>yes</code>/<code>find /</code> 等命令可耗尽内存。</p>
+  <div class="fix"><b>修复:</b> 增加上限（如 10MB），超出后截断并标记。</div>
+</div>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">Kill 方法无超时，可能永久阻塞</span><span class="loc">shell/background.go:147</span></div>
+  <p><code>&lt;-shell.done</code> 无限等待。若 mvdan 解释器在不检查 ctx 的 builtin 中卡住，<code>done</code> 永不关闭。</p>
+  <div class="fix"><b>修复:</b> <code>select</code> + <code>time.After</code> 超时退出。</div>
+</div>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">exec_unix.go SIGKILL 回调存在 PID 复用风险</span><span class="loc">shell/exec_unix.go:66</span></div>
+  <p><code>cmd.Wait()</code> 返回后 PID 已回收，2 秒后 <code>syscall.Kill(-pid, SIGKILL)</code> 可能命中操作系统重新分配的无关进程。低概率但高影响。</p>
+  <div class="fix"><b>修复:</b> 回调中加入 <code>if cmd.ProcessState != nil { return }</code> 守卫。</div>
+</div>
+
+<h3>permission 模块</h3>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">权限路径无规范化，可通过路径变体绕过授权</span><span class="loc">permission/permission.go:224</span></div>
+  <p>不做 <code>EvalSymlinks</code>/<code>Clean</code>。<code>/proj</code> 与 <code>/proj/../proj/sub</code> 生成不同 key，导致缓存无法命中，且<b>拒绝记录不持久化</b>——用变体路径重新请求可绕过已有拒绝。</p>
+  <div class="fix"><b>修复:</b> 对 dir 统一执行 <code>filepath.Clean(filepath.EvalSymlinks(dir))</code> 后再构造 PermissionKey。</div>
+</div>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">autoApproveSession 授权范围过宽</span><span class="loc">permission/permission.go:216</span></div>
+  <p>一旦设置，该 session 的<b>所有后续</b>权限请求（任意工具/路径/操作）自动通过，无撤销机制。</p>
+  <div class="fix"><b>修复:</b> 缩小范围（按工具/路径），或提供 <code>RevokeAutoApprove</code>。</div>
+</div>
+
+<h3>hooks 模块</h3>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">abandon 路径导致 goroutine 与缓冲区泄漏</span><span class="loc">hooks/runner.go:179</span></div>
+  <p>hook 超时且解释器在 abandonGrace 内未退出时，goroutine 永久泄漏，stdout/stderr Buffer 持续增长。</p>
+  <div class="fix"><b>修复:</b> 用 <code>io.LimitReader</code> 限制 stdout/stderr 大小，并设置最终回收机制。</div>
+</div>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">hook 命令无沙箱隔离，配置篡改即任意代码执行</span><span class="loc">hooks/runner.go:172</span></div>
+  <p>hook Command 直接作为 shell 源码执行。若 <code>.admAgent.json</code> 被篡改（如 git 仓库），攻击者获得与 admAgent 用户等同权限。</p>
+  <div class="fix"><b>修复:</b> 文档明确信任边界；考虑对 hook 命令做基本校验；支持配置签名。</div>
+</div>
+
+<h3>lsp 模块</h3>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">OpenFileInfo.Version 数据竞争</span><span class="loc">lsp/client.go:416,572</span></div>
+  <p><code>Version++</code> 操作无锁保护，<code>NotifyChange</code> 与 <code>RefreshOpenFiles</code> 并发执行时存在数据竞争。</p>
+  <div class="fix"><b>修复:</b> 用 <code>atomic.Int32</code> 替换，或加互斥锁。</div>
+</div>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">Restart() 非并发安全</span><span class="loc">lsp/client.go:221</span></div>
+  <p>先 Close 再重新赋值 <code>c.client</code>，全程无锁。并发调用 OpenFile/NotifyChange 会命中 nil 或已关闭 client。</p>
+  <div class="fix"><b>修复:</b> 对 <code>c.client</code> 访问加读写锁。</div>
+</div>
+
+<h3>其他模块</h3>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">projects.Register TOCTOU 竞态</span><span class="loc">projects/projects.go:78</span></div>
+  <p>Load（加锁-读-解锁）再 Save（加锁-写-解锁），两次操作间锁释放。并发 Register 会丢失项目记录。</p>
+  <div class="fix"><b>修复:</b> 合并为一个持锁的原子操作。</div>
+</div>
+<div class="issue orange">
+  <div class="head"><span class="badge orange">中等</span><span class="title">UI 生产路径使用 context.TODO()</span><span class="loc">ui/model/ui.go:1628,1703,1836</span></div>
+  <p><code>context.TODO()</code> 无法取消。agent model 更新阻塞时用户 Ctrl+C 无法中断，goroutine 泄漏。</p>
+  <div class="fix"><b>修复:</b> 传入可取消的 app 级 context。</div>
+</div>
+
+<!-- ============ 轻微问题 ============ -->
+<h2>🟡 轻微问题（择机修复）</h2>
+
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">proto/message.go: BinaryContent 缺少 JSON 标签</span><span class="loc">internal/proto/message.go:123</span></div>
+  <p>所有其他 ContentPart 都有 snake_case JSON tag，唯独 BinaryContent 没有。序列化字段名为 PascalCase，与 wire 协议不一致，跨语言客户端反序列化失败。</p>
+  <div class="fix"><b>修复:</b> 添加 <code>json:"path"</code> / <code>json:"mime_type"</code> / <code>json:"data"</code> 标签。</div>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">db 迁移注释时间单位错误（秒写成毫秒）</span><span class="loc">db/migrations/20250424200609_initial.sql:12</span></div>
+  <p>注释标注"Unix timestamp in milliseconds"，但 <code>strftime('%s','now')</code> 返回秒。调用方信任注释会偏差 1000 倍。</p>
+  <div class="fix"><b>修复:</b> 统一注释为"seconds"，或改用 <code>strftime('%s','now')*1000</code>。</div>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">db SetMaxOpenConns(1) 牺牲并发读能力</span><span class="loc">db/connect.go:142</span></div>
+  <p>SQLite WAL 模式支持多 reader 并发，但全局串行化。高并发读取吞吐受限。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">web_fetch 临时文件写入失败未清理</span><span class="loc">tools/web_fetch.go:55</span></div>
+  <p>写入失败时仅关闭句柄，未 <code>os.Remove</code>，长期运行积累垃圾文件。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">bash 工具固定 sleep 1s 检测快速失败</span><span class="loc">tools/bash.go:260</span></div>
+  <p>固定等待 1 秒。即时失败命令浪费 1 秒，稍慢失败命令可能误判为"运行中"。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">prompt.go 模板每次 Build 重新解析</span><span class="loc">agent/prompt/prompt.go:84</span></div>
+  <p>每次调用 <code>Build</code> 都 <code>template.Parse</code>，热路径上重复解析浪费 CPU。</p>
+  <div class="fix"><b>修复:</b> 在 <code>NewPrompt</code> 时解析一次并缓存 <code>*template.Template</code>。</div>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">ui markdown 渲染器缓存无上限</span><span class="loc">ui/common/markdown.go:30</span></div>
+  <p>按 width 缓存渲染器，终端频繁 resize 时不断创建新渲染器，旧条目永不淘汰。</p>
+  <div class="fix"><b>修复:</b> 加 LRU 淘汰或限制条目数。</div>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">ui diffview 渲染路径 panic</span><span class="loc">ui/diffview/diffview.go:236</span></div>
+  <p><code>default: panic("unknown diffview layout")</code>。渲染路径不应 panic，layout 非法值会崩溃整个 TUI。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">message.Clone() 对 BinaryContent.Data 浅拷贝</span><span class="loc">message/content.go:457</span></div>
+  <p>底层数组共享，违反 Clone 深拷贝语义契约。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">skills DiscoverWithStates 跟随符号链接</span><span class="loc">skills/skills.go:242</span></div>
+  <p><code>Follow: true</code> 可能遍历到沙箱外路径，与 fsext.Glob 的 <code>Follow: false</code> 策略不一致。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">commands.loadAll 静默吞掉所有错误</span><span class="loc">commands/commands.go:138</span></div>
+  <p>权限错误、IO 错误均被忽略，用户自定义命令加载失败无任何反馈。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">log.RecoverPanic 文件创建失败时静默丢弃</span><span class="loc">log/log.go:66</span></div>
+  <p><code>os.Create</code> 失败时整个 panic 信息、堆栈、cleanup 被跳过，恶劣环境下完全无法追踪。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">go vet 警告: csync.Map 按值传递含 mutex</span><span class="loc">internal/csync/maps.go:137</span></div>
+  <p><code>JSONSchemaAlias()</code> 值接收者传递含 <code>sync.RWMutex</code> 的 Map。已用 <code>//nolint</code> 标注（jsonschema 库要求值接收者），实际不访问 mu，属可接受的 false positive。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">server 错误信息泄露内部细节</span><span class="loc">server/proto.go:1107</span></div>
+  <p><code>handleError</code> 直接返回 <code>err.Error()</code>，可能泄露内部路径、数据库错误。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">server 无请求体大小限制</span><span class="loc">server/proto.go (多处)</span></div>
+  <p>所有 <code>json.NewDecoder(r.Body).Decode</code> 未用 <code>io.LimitReader</code>，可被超大请求体 OOM。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">herdr unixSender.close 不等待 writeLoop 退出</span><span class="loc">herdr/client.go:330</span></div>
+  <p>仅 cancel context，不等待 goroutine，关闭不彻底。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">pubsub Shutdown 与 Subscribe 并发可能 panic</span><span class="loc">pubsub/broker.go:120</span></div>
+  <p>低概率二次 close channel。建议用 <code>sync.Once</code> 包装。</p>
+</div>
+<div class="issue yellow">
+  <div class="head"><span class="badge yellow">轻微</span><span class="title">shell 流式输出 UI 跟不上时静默丢块</span><span class="loc">ui/model/ui.go:3516</span></div>
+  <p>缓冲区满时丢弃输出块，用户可能看到不完整输出，无日志提示。</p>
+</div>
+
+<!-- ============ 总结建议 ============ -->
+<h2>总结与建议</h2>
+
+<h3>整体评价</h3>
+<div class="note">
+  <p>admAgent 是一个<b>工程质量较高</b>的大型 Go 项目（约 10.7 万行）。代码结构清晰、注释详尽（尤其是并发设计的"为什么"注释）、
+  测试覆盖较好（164 个测试文件）、错误处理普遍规范、无 SQL 注入、无命令注入（shell 全部走 mvdan 解释器）。</p>
+  <p>主要风险集中在三个领域：</p>
+  <ul class="tight">
+    <li><b>并发安全</b>：6 个严重问题中有 4 个是数据竞争（ClearQueue、staleness map、event baseProps、history 跨 session）。虽然 <code>go test -race</code> 通过，但现有测试未覆盖到这些并发路径。</li>
+    <li><b>安全防护</b>：server 模块的 socket 权限 + 无认证是最大攻击面；permission 的路径规范化缺失可绕过授权；download 无大小限制可致磁盘耗尽。</li>
+    <li><b>资源无界</b>：后台任务缓冲区、hook stdout、abandon goroutine、markdown 渲染器缓存均无上限，长期运行有内存增长风险。</li>
+  </ul>
+</div>
+
+<h3>修复优先级</h3>
+<table class="score-table">
+  <thead><tr><th>优先级</th><th>问题</th><th>建议时间</th></tr></thead>
+  <tbody>
+    <tr><td><span class="badge red">P0</span></td><td>server socket/pipe 权限 + 认证（#s4）</td><td>立即</td></tr>
+    <tr><td><span class="badge red">P0</span></td><td>download 工具大小限制（#s2）</td><td>立即</td></tr>
+    <tr><td><span class="badge red">P0</span></td><td>4 处数据竞争（#s1 #s3 #s5 #s6）</td><td>本周</td></tr>
+    <tr><td><span class="badge orange">P1</span></td><td>permission 路径规范化 + auto-approve 范围</td><td>下个迭代</td></tr>
+    <tr><td><span class="badge orange">P1</span></td><td>MCP 并发重建 + Header 串扰</td><td>下个迭代</td></tr>
+    <tr><td><span class="badge orange">P1</span></td><td>lsp 模块并发安全（4 处）</td><td>下个迭代</td></tr>
+    <tr><td><span class="badge orange">P1</span></td><td>资源无界问题（shell/hooks/ui 缓冲区）</td><td>下个迭代</td></tr>
+    <tr><td><span class="badge yellow">P2</span></td><td>proto JSON 标签 + db 注释 + 轻微问题</td><td>择机</td></tr>
+  </tbody>
+</table>
+
+<h3>建议补充的测试</h3>
+<ul class="tight">
+  <li><b>并发测试</b>：针对 ClearQueue + drainQueueForStep、staleness map 读写、event baseProps 并发写、history 跨 session 版本号添加 <code>-race</code> 并发测试用例。</li>
+  <li><b>安全测试</b>：permission 路径变体绕过测试（<code>/proj</code> vs <code>/proj/../proj</code> vs 符号链接）。</li>
+  <li><b>资源限制测试</b>：download 大文件拒绝、shell 后台任务输出超限截断。</li>
+  <li><b>pubsub/history 模块</b>：当前无测试文件，建议补充基础 CRUD 与并发测试。</li>
+</ul>
+
+<p class="sub" style="margin-top:40px;">— 报告生成于 2026-07-11 · admAgent 全面代码审查 —</p>
+
+</div>
+</body>
+</html>

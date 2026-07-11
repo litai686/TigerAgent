@@ -10,12 +10,13 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/stringext"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/agent/tools"
+	"github.com/admAgent/admAgent/internal/fsext"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/permission"
+	"github.com/admAgent/admAgent/internal/stringext"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -101,64 +102,64 @@ func defaultPermissionsKeyMap() permissionsKeyMap {
 	return permissionsKeyMap{
 		Left: key.NewBinding(
 			key.WithKeys("left", "h"),
-			key.WithHelp("←", "previous"),
+			key.WithHelp("←", i18n.S("previous")),
 		),
 		Right: key.NewBinding(
 			key.WithKeys("right", "l"),
-			key.WithHelp("→", "next"),
+			key.WithHelp("→", i18n.S("next")),
 		),
 		Tab: key.NewBinding(
 			key.WithKeys("tab"),
-			key.WithHelp("tab", "next option"),
+			key.WithHelp("tab", i18n.S("next option")),
 		),
 		Select: key.NewBinding(
 			key.WithKeys("enter", "ctrl+y"),
-			key.WithHelp("enter", "confirm"),
+			key.WithHelp("enter", i18n.S("confirm")),
 		),
 		Allow: key.NewBinding(
 			key.WithKeys("a", "A", "ctrl+a"),
-			key.WithHelp("a", "allow"),
+			key.WithHelp("a", i18n.S("allow")),
 		),
 		AllowSession: key.NewBinding(
 			key.WithKeys("s", "S", "ctrl+s"),
-			key.WithHelp("s", "allow session"),
+			key.WithHelp("s", i18n.S("allow session")),
 		),
 		Deny: key.NewBinding(
 			key.WithKeys("d", "D"),
-			key.WithHelp("d", "deny"),
+			key.WithHelp("d", i18n.S("deny")),
 		),
 		Close: CloseKey,
 		ToggleDiffMode: key.NewBinding(
 			key.WithKeys("t"),
-			key.WithHelp("t", "toggle diff view"),
+			key.WithHelp("t", i18n.S("toggle diff view")),
 		),
 		ToggleFullscreen: key.NewBinding(
 			key.WithKeys("f"),
-			key.WithHelp("f", "toggle fullscreen"),
+			key.WithHelp("f", i18n.S("toggle fullscreen")),
 		),
 		ScrollUp: key.NewBinding(
 			key.WithKeys("shift+up", "K"),
-			key.WithHelp("shift+↑", "scroll up"),
+			key.WithHelp("shift+↑", i18n.S("scroll up")),
 		),
 		ScrollDown: key.NewBinding(
 			key.WithKeys("shift+down", "J"),
-			key.WithHelp("shift+↓", "scroll down"),
+			key.WithHelp("shift+↓", i18n.S("scroll down")),
 		),
 		ScrollLeft: key.NewBinding(
 			key.WithKeys("shift+left", "H"),
-			key.WithHelp("shift+←", "scroll left"),
+			key.WithHelp("shift+←", i18n.S("scroll left")),
 		),
 		ScrollRight: key.NewBinding(
 			key.WithKeys("shift+right", "L"),
-			key.WithHelp("shift+→", "scroll right"),
+			key.WithHelp("shift+→", i18n.S("scroll right")),
 		),
 		Choose: key.NewBinding(
 			key.WithKeys("left", "right"),
-			key.WithHelp("←/→", "choose"),
+			key.WithHelp("←/→", i18n.S("choose")),
 		),
 		Scroll: key.NewBinding(
 			key.WithKeys("shift+left", "shift+down", "shift+up", "shift+right"),
-			key.WithHelp("shift+←↓↑→", "scroll"),
+			key.WithHelp("shift+←↓↑→", i18n.S("scroll")),
 		),
 	}
 }
@@ -448,12 +449,12 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 func (p *Permissions) renderHeader(contentWidth int) string {
 	t := p.com.Styles
 
-	title := common.DialogTitle(t, "Permission Required", contentWidth-t.Dialog.Title.GetHorizontalFrameSize(), t.Dialog.TitleGradFromColor, t.Dialog.TitleGradToColor)
+	title := common.DialogTitle(t, i18n.S("Permission Required"), contentWidth-t.Dialog.Title.GetHorizontalFrameSize(), t.Dialog.TitleGradFromColor, t.Dialog.TitleGradToColor)
 	title = t.Dialog.Title.Render(title)
 
 	// Tool info.
 	toolLine := p.renderToolName(contentWidth)
-	pathLine := p.renderKeyValue("Path", fsext.PrettyPath(p.permission.Path), contentWidth)
+	pathLine := p.renderKeyValue(i18n.S("Path"), fsext.PrettyPath(p.permission.Path), contentWidth)
 
 	lines := []string{title, "", toolLine, pathLine}
 
@@ -461,12 +462,12 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 	switch p.permission.ToolName {
 	case tools.BashToolName:
 		if params, ok := p.permission.Params.(tools.BashPermissionsParams); ok {
-			lines = append(lines, p.renderKeyValue("Desc", params.Description, contentWidth))
+			lines = append(lines, p.renderKeyValue(i18n.S("Desc"), params.Description, contentWidth))
 		}
 	case tools.DownloadToolName:
 		if params, ok := p.permission.Params.(tools.DownloadPermissionsParams); ok {
-			lines = append(lines, p.renderKeyValue("URL", params.URL, contentWidth))
-			lines = append(lines, p.renderKeyValue("File", fsext.PrettyPath(params.FilePath), contentWidth))
+			lines = append(lines, p.renderKeyValue(i18n.S("URL"), params.URL, contentWidth))
+			lines = append(lines, p.renderKeyValue(i18n.S("File"), fsext.PrettyPath(params.FilePath), contentWidth))
 		}
 	case tools.EditToolName, tools.WriteToolName, tools.MultiEditToolName, tools.ViewToolName:
 		var filePath string
@@ -481,11 +482,11 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 			filePath = params.FilePath
 		}
 		if filePath != "" {
-			lines = append(lines, p.renderKeyValue("File", fsext.PrettyPath(filePath), contentWidth))
+			lines = append(lines, p.renderKeyValue(i18n.S("File"), fsext.PrettyPath(filePath), contentWidth))
 		}
 	case tools.LSToolName:
 		if params, ok := p.permission.Params.(tools.LSPermissionsParams); ok {
-			lines = append(lines, p.renderKeyValue("Directory", fsext.PrettyPath(params.Path), contentWidth))
+			lines = append(lines, p.renderKeyValue(i18n.S("Directory"), fsext.PrettyPath(params.Path), contentWidth))
 		}
 	}
 
@@ -516,7 +517,7 @@ func (p *Permissions) renderToolName(width int) string {
 		}
 	}
 
-	return p.renderKeyValue("Tool", toolName, width)
+	return p.renderKeyValue(i18n.S("Tool"), toolName, width)
 }
 
 // prettyName converts snake_case or kebab-case to Title Case.
@@ -619,9 +620,9 @@ func (p *Permissions) renderDownloadContent(width int) string {
 		return ""
 	}
 
-	content := fmt.Sprintf("URL: %s\nFile: %s", params.URL, fsext.PrettyPath(params.FilePath))
+	content := fmt.Sprintf(i18n.S("URL: %s\nFile: %s"), params.URL, fsext.PrettyPath(params.FilePath))
 	if params.Timeout > 0 {
-		content += fmt.Sprintf("\nTimeout: %ds", params.Timeout)
+		content += fmt.Sprintf(i18n.S("\nTimeout: %ds"), params.Timeout)
 	}
 
 	return p.renderContentPanel(content, width)
@@ -644,9 +645,9 @@ func (p *Permissions) renderAgenticFetchContent(width int) string {
 
 	var content string
 	if params.URL != "" {
-		content = fmt.Sprintf("URL: %s\n\nPrompt: %s", params.URL, params.Prompt)
+		content = fmt.Sprintf(i18n.S("URL: %s\n\nPrompt: %s"), params.URL, params.Prompt)
 	} else {
-		content = fmt.Sprintf("Prompt: %s", params.Prompt)
+		content = fmt.Sprintf(i18n.S("Prompt: %s"), params.Prompt)
 	}
 
 	return p.renderContentPanel(content, width)
@@ -658,12 +659,12 @@ func (p *Permissions) renderViewContent(width int) string {
 		return ""
 	}
 
-	content := fmt.Sprintf("File: %s", fsext.PrettyPath(params.FilePath))
+	content := fmt.Sprintf(i18n.S("File: %s"), fsext.PrettyPath(params.FilePath))
 	if params.Offset > 0 {
-		content += fmt.Sprintf("\nStarting from line: %d", params.Offset+1)
+		content += fmt.Sprintf(i18n.S("\nStarting from line: %d"), params.Offset+1)
 	}
 	if params.Limit > 0 && params.Limit != 2000 {
-		content += fmt.Sprintf("\nLines to read: %d", params.Limit)
+		content += fmt.Sprintf(i18n.S("\nLines to read: %d"), params.Limit)
 	}
 
 	return p.renderContentPanel(content, width)
@@ -675,9 +676,9 @@ func (p *Permissions) renderLSContent(width int) string {
 		return ""
 	}
 
-	content := fmt.Sprintf("Directory: %s", fsext.PrettyPath(params.Path))
+	content := fmt.Sprintf(i18n.S("Directory: %s"), fsext.PrettyPath(params.Path))
 	if len(params.Ignore) > 0 {
-		content += fmt.Sprintf("\nIgnore patterns: %s", strings.Join(params.Ignore, ", "))
+		content += fmt.Sprintf(i18n.S("\nIgnore patterns: %s"), strings.Join(params.Ignore, ", "))
 	}
 
 	return p.renderContentPanel(content, width)
@@ -736,9 +737,9 @@ func (p *Permissions) renderContentPanel(content string, width int) string {
 
 func (p *Permissions) renderButtons(contentWidth int) string {
 	buttons := []common.ButtonOpts{
-		{Text: "Allow", UnderlineIndex: 0, Selected: p.selectedOption == 0},
-		{Text: "Allow for Session", UnderlineIndex: 10, Selected: p.selectedOption == 1},
-		{Text: "Deny", UnderlineIndex: 0, Selected: p.selectedOption == 2},
+		{Text: i18n.S("Allow"), UnderlineIndex: 0, Selected: p.selectedOption == 0},
+		{Text: i18n.S("Allow for Session"), UnderlineIndex: 10, Selected: p.selectedOption == 1},
+		{Text: i18n.S("Deny"), UnderlineIndex: 0, Selected: p.selectedOption == 2},
 	}
 
 	content := common.ButtonGroup(p.com.Styles, buttons, "  ")

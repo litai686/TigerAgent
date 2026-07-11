@@ -9,9 +9,8 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/oauth"
-	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/proto"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,28 +48,6 @@ func TestSetProviderAPIKeyStringSendsKind(t *testing.T) {
 	require.Equal(t, "sk-xyz", decoded)
 }
 
-func TestSetProviderAPIKeyOAuthSendsKind(t *testing.T) {
-	t.Parallel()
-
-	var got proto.ConfigProviderKeyRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
-		require.NoError(t, json.Unmarshal(body, &got))
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	tok := &oauth.Token{AccessToken: "a", RefreshToken: "r", ExpiresIn: 60, ExpiresAt: 1234567890}
-	c := captureClient(t, srv)
-	require.NoError(t, c.SetProviderAPIKey(context.Background(), "ws1", config.ScopeGlobal, "hyper", tok))
-
-	require.Equal(t, proto.APIKeyKindOAuth, got.Kind)
-	decoded, err := got.DecodeAPIKey()
-	require.NoError(t, err)
-	require.Equal(t, tok, decoded.(*oauth.Token))
-}
-
 func TestSetProviderAPIKeyUnsupportedTypeFailsLocally(t *testing.T) {
 	t.Parallel()
 
@@ -86,16 +63,4 @@ func TestSetProviderAPIKeyUnsupportedTypeFailsLocally(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unsupported api key type")
 	require.False(t, called, "server should not have been reached")
-}
-
-func TestSetProviderAPIKeyNilOAuthFailsLocally(t *testing.T) {
-	t.Parallel()
-
-	c := captureClient(t, httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})))
-
-	var tok *oauth.Token
-	err := c.SetProviderAPIKey(context.Background(), "ws1", config.ScopeGlobal, "x", tok)
-	require.Error(t, err)
 }

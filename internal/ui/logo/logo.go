@@ -6,7 +6,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/styles"
 )
 
 type Opts struct {
@@ -25,10 +26,10 @@ func cleanVersion(v string) string {
 
 func Render(base lipgloss.Style, version string, o Opts) string {
 	lines := []string{
-		"ADM-Agent 专门为本地大模型适配开发",
-		"请配合ADM一键部署本地模型工具使用效果更佳",
-		"我们的宗旨是让人人都用得起大模型",
-		fmt.Sprintf("当前版本号：%s", cleanVersion(version)),
+		i18n.S("ADM-Agent is specifically developed for local large model adaptation"),
+		i18n.S("Please use with ADM one-click local model deployment tool for better results"),
+		i18n.S("Our mission is to make large models affordable for everyone"),
+		fmt.Sprintf(i18n.S("Current version: %s"), cleanVersion(version)),
 	}
 
 	var sb strings.Builder
@@ -36,7 +37,7 @@ func Render(base lipgloss.Style, version string, o Opts) string {
 		var styledLine string
 		if i == 0 {
 			agentPart := "ADM-Agent"
-			restPart := " 专门为本地大模型适配开发"
+			restPart := i18n.S(" is specifically developed for local large model adaptation")
 			gradAgent := styles.ApplyBoldForegroundGrad(base, agentPart, o.BrandColorA, o.BrandColorB)
 			restStyled := base.Foreground(o.TextColor).Render(restPart)
 			styledLine = gradAgent + restStyled

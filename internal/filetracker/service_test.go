@@ -6,7 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/db"
+	"github.com/admAgent/admAgent/internal/db"
 	"github.com/stretchr/testify/require"
 )
 

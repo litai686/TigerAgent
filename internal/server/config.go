@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/admAgent/admAgent/internal/proto"
 )
 
 // handlePostWorkspaceConfigSet sets a configuration field.
@@ -153,55 +153,6 @@ func (c *controllerV1) handlePostWorkspaceConfigProviderKey(w http.ResponseWrite
 	}
 
 	if err := c.backend.SetProviderAPIKey(id, req.Scope, req.ProviderID, apiKey); err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-}
-
-// handlePostWorkspaceConfigImportCopilot imports Copilot credentials.
-//
-//	@Summary		Import Copilot credentials
-//	@Tags			config
-//	@Produce		json
-//	@Param			id	path		string						true	"Workspace ID"
-//	@Success		200	{object}	proto.ImportCopilotResponse
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/config/import-copilot [post]
-func (c *controllerV1) handlePostWorkspaceConfigImportCopilot(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	token, ok, err := c.backend.ImportCopilot(id)
-	if err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	jsonEncode(w, proto.ImportCopilotResponse{Token: token, Success: ok})
-}
-
-// handlePostWorkspaceConfigRefreshOAuth refreshes an OAuth token for a provider.
-//
-//	@Summary		Refresh OAuth token
-//	@Tags			config
-//	@Accept			json
-//	@Param			id		path	string							true	"Workspace ID"
-//	@Param			request	body	proto.ConfigRefreshOAuthRequest	true	"Refresh OAuth request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/config/refresh-oauth [post]
-func (c *controllerV1) handlePostWorkspaceConfigRefreshOAuth(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-
-	var req proto.ConfigRefreshOAuthRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
-		return
-	}
-
-	if err := c.backend.RefreshOAuthToken(r.Context(), id, req.Scope, req.ProviderID); err != nil {
 		c.handleError(w, r, err)
 		return
 	}

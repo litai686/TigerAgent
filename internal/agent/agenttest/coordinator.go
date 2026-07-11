@@ -8,11 +8,11 @@ package agenttest
 import (
 	"context"
 
-	"github.com/charmbracelet/crush/internal/agent"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/session"
+	"github.com/admAgent/admAgent/internal/agent"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/permission"
+	"github.com/admAgent/admAgent/internal/session"
 )
 
 // NewCoordinator builds a real agent.Coordinator through the production
@@ -45,12 +45,12 @@ func NewCoordinator(
 		modelID    = "test-model"
 	)
 	cfg.Config().Providers.Set(providerID, config.ProviderConfig{
-		ID:      providerID,
-		Name:    "Test",
+		ID:       providerID,
+		Name:     "Test",
 		Protocol: config.Protocol("openaicompat"),
-		BaseURL: "http://127.0.0.1:0/v1",
-		APIKey:  "test",
-		Models:  []config.ModelInfo{{ID: modelID, DefaultMaxTokens: 4096}},
+		BaseURL:  "http://127.0.0.1:0/v1",
+		APIKey:   "test",
+		Models:   []config.ModelInfo{{ID: modelID, DefaultMaxTokens: 4096}},
 	})
 	selected := config.SelectedModel{Provider: providerID, Model: modelID}
 	cfg.OverridePreferredModel(config.SelectedModelTypeLarge, selected)

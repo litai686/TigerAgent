@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/lsp"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/lsp"
 )
 
 const LSPRestartToolName = "lsp_restart"

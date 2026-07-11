@@ -3,8 +3,8 @@ package config
 // ModelInfo describes a single model's capabilities and pricing. It is the
 // config-driven replacement for the previous catwalk.Model metadata: instead
 // of being fetched from an embedded/remote vendor catalog, every field is
-// supplied by the user in crush.json (or discovered at runtime). Only the
-// fields Crush actually consumes are represented here.
+// supplied by the user in admAgent.json (or discovered at runtime). Only the
+// fields admAgent actually consumes are represented here.
 //
 // Phase 0: this type is introduced but not yet wired in. Later phases migrate
 // ProviderConfig.Models and the agent's Model.CatwalkCfg over to ModelInfo.
@@ -51,7 +51,7 @@ type ModelInfoOptions struct {
 	// The following optional scalars override the per-request sampling
 	// parameters when the user has not set them. They mirror the fields
 	// previously carried by catwalk's ModelOptions and let a model entry
-	// in crush.json pin sensible defaults (e.g. a reasoning model's
+	// in admAgent.json pin sensible defaults (e.g. a reasoning model's
 	// temperature) without a vendor catalog.
 	Temperature      *float64 `json:"temperature,omitempty"`
 	TopP             *float64 `json:"top_p,omitempty"`

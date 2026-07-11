@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/charmbracelet/crush/internal/config/config",
+  "$id": "https://github.com/admAgent/admAgent/internal/config/config",
   "$ref": "#/$defs/Config",
   "$defs": {
     "Attribution": {
@@ -22,7 +22,7 @@
         },
         "generated_with": {
           "type": "boolean",
-          "description": "Add Generated with Crush line to commit messages and issues and PRs",
+          "description": "Add Generated with admAgent line to commit messages and issues and PRs",
           "default": true
         }
       },
@@ -390,7 +390,7 @@
             "type": "string",
             "examples": [
               ".cursorrules",
-              "CRUSH.md"
+              "ADMAGENT.md"
             ]
           },
           "type": "array",
@@ -403,7 +403,7 @@
           "type": "array",
           "description": "Paths to files containing global context information for the AI",
           "default": [
-            "~/.config/crush/CRUSH.md",
+            "~/.config/admAgent/ADMAGENT.md",
             "~/.config/AGENTS.md"
           ]
         },
@@ -411,7 +411,7 @@
           "items": {
             "type": "string",
             "examples": [
-              "~/.config/crush/skills",
+              "~/.config/admAgent/skills",
               "./skills"
             ]
           },
@@ -490,9 +490,9 @@
         "data_directory": {
           "type": "string",
           "description": "Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.",
-          "default": ".crush",
+          "default": ".admAgent",
           "examples": [
-            ".crush"
+            ".admAgent"
           ]
         },
         "disabled_tools": {
@@ -526,7 +526,7 @@
           "default": "AGENTS.md",
           "examples": [
             "AGENTS.md",
-            "CRUSH.md",
+            "ADMAGENT.md",
             "CLAUDE.md",
             "docs/LLMs.md"
           ]
@@ -562,7 +562,7 @@
           "items": {
             "type": "string",
             "examples": [
-              "crush-config"
+              "admAgent-config"
             ]
           },
           "type": "array",
@@ -625,9 +625,6 @@
             "openrouter",
             "vercel",
             "azure",
-            "copilot",
-            "hyper",
-            "hyper",
             "litellm",
             "llamacpp",
             "lmstudio",
@@ -643,10 +640,6 @@
           "examples": [
             "$OPENAI_API_KEY"
           ]
-        },
-        "oauth": {
-          "$ref": "#/$defs/Token",
-          "description": "OAuth2 token for authentication with the provider"
         },
         "disable": {
           "type": "boolean",
@@ -794,6 +787,15 @@
           ],
           "description": "Diff mode for the TUI interface"
         },
+        "language": {
+          "type": "string",
+          "enum": [
+            "en",
+            "zh-CN"
+          ],
+          "description": "UI display language",
+          "default": "zh-CN"
+        },
         "completions": {
           "$ref": "#/$defs/Completions",
           "description": "Completions UI options"
@@ -816,30 +818,6 @@
       },
       "additionalProperties": false,
       "type": "object"
-    },
-    "Token": {
-      "properties": {
-        "access_token": {
-          "type": "string"
-        },
-        "refresh_token": {
-          "type": "string"
-        },
-        "expires_in": {
-          "type": "integer"
-        },
-        "expires_at": {
-          "type": "integer"
-        }
-      },
-      "additionalProperties": false,
-      "type": "object",
-      "required": [
-        "access_token",
-        "refresh_token",
-        "expires_in",
-        "expires_at"
-      ]
     },
     "ToolGlob": {
       "properties": {

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/llm"
+	"github.com/admAgent/admAgent/internal/agent/tools"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/llm"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/stretchr/testify/require"
 )
 

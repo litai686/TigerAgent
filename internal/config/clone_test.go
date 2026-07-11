@@ -3,7 +3,7 @@ package config
 import (
 	"testing"
 
-	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/admAgent/admAgent/internal/csync"
 	"github.com/stretchr/testify/require"
 )
 

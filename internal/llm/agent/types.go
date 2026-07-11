@@ -1,7 +1,7 @@
 // Package llmagent is a self-contained, dependency-free mirror of the subset
-// of the external "charm.land/fantasy" module that Crush actually uses.
+// of the external "charm.land/fantasy" module that admAgent actually uses.
 //
-// It exists so Crush can talk directly to its own OpenAI-compatible
+// It exists so admAgent can talk directly to its own OpenAI-compatible
 // transport (internal/llm) without pulling in the multi-provider fantasy
 // framework. The type and method names intentionally match fantasy's public
 // API so the surrounding call sites only needed an import-path swap.
@@ -13,7 +13,7 @@ package llmagent
 import "context"
 
 // ProviderOptions carries provider-specific options. In the original fantasy
-// module this was a map of provider-name -> typed option structs; since Crush
+// module this was a map of provider-name -> typed option structs; since admAgent
 // now speaks OpenAI only, it is just an open map. It is kept as a named type so
 // the AgentTool interface and tool metadata fields read naturally.
 type ProviderOptions = map[string]any

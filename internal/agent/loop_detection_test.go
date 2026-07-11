@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
 // makeStep creates a StepResult with the given tool calls and results in its Content.

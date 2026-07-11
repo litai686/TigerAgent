@@ -12,8 +12,6 @@ import (
 // provider-to-theme mapping; [ThemeForProvider] builds on it.
 func ThemeKeyForProvider(providerID string) string {
 	switch providerID {
-	case "hyper":
-		return "hyper"
 	default:
 		return "default"
 	}
@@ -24,8 +22,6 @@ func ThemeKeyForProvider(providerID string) string {
 // theme.
 func ThemeForProvider(providerID string) Styles {
 	switch ThemeKeyForProvider(providerID) {
-	case "hyper":
-		return HypercrushObsidiana()
 	default:
 		return CharmtonePantera()
 	}
@@ -108,9 +104,4 @@ func CharmtonePantera() Styles {
 		Foreground(charmtone.Hazy)
 
 	return s
-}
-
-// HypercrushObsidiana returns the Hypercrush dark theme.
-func HypercrushObsidiana() Styles {
-	return CharmtonePantera()
 }

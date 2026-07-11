@@ -14,9 +14,10 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/home"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	fimage "github.com/charmbracelet/crush/internal/ui/image"
+	"github.com/admAgent/admAgent/internal/home"
+	"github.com/admAgent/admAgent/internal/i18n"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	fimage "github.com/admAgent/admAgent/internal/ui/image"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -69,31 +70,31 @@ func NewFilePicker(com *common.Common) (*FilePicker, tea.Cmd) {
 
 	f.km.Select = key.NewBinding(
 		key.WithKeys("enter"),
-		key.WithHelp("enter", "accept"),
+		key.WithHelp("enter", i18n.S("accept")),
 	)
 	f.km.Down = key.NewBinding(
 		key.WithKeys("down", "j"),
-		key.WithHelp("down/j", "move down"),
+		key.WithHelp("down/j", i18n.S("move down")),
 	)
 	f.km.Up = key.NewBinding(
 		key.WithKeys("up", "k"),
-		key.WithHelp("up/k", "move up"),
+		key.WithHelp("up/k", i18n.S("move up")),
 	)
 	f.km.Forward = key.NewBinding(
 		key.WithKeys("right", "l"),
-		key.WithHelp("right/l", "move forward"),
+		key.WithHelp("right/l", i18n.S("move forward")),
 	)
 	f.km.Backward = key.NewBinding(
 		key.WithKeys("left", "h"),
-		key.WithHelp("left/h", "move backward"),
+		key.WithHelp("left/h", i18n.S("move backward")),
 	)
 	f.km.Navigate = key.NewBinding(
 		key.WithKeys("right", "l", "left", "h", "up", "k", "down", "j"),
-		key.WithHelp("↑↓←→", "navigate"),
+		key.WithHelp("↑↓←→", i18n.S("navigate")),
 	)
 	f.km.Close = key.NewBinding(
 		key.WithKeys("esc", "alt+esc"),
-		key.WithHelp("esc", "close/exit"),
+		key.WithHelp("esc", i18n.S("close/exit")),
 	)
 
 	fp := filepicker.New()

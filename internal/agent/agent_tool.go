@@ -5,11 +5,11 @@ import (
 	_ "embed"
 	"errors"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 
-	"github.com/charmbracelet/crush/internal/agent/prompt"
-	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/config"
+	"github.com/admAgent/admAgent/internal/agent/prompt"
+	"github.com/admAgent/admAgent/internal/agent/tools"
+	"github.com/admAgent/admAgent/internal/config"
 )
 
 //go:embed templates/agent_tool.md

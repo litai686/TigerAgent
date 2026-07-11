@@ -14,26 +14,26 @@ import (
 	"strings"
 	"time"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
-const CrushLogsToolName = "crush_logs"
+const AdmAgentLogsToolName = "admAgent_logs"
 
-//go:embed crush_logs.md.tpl
-var crushLogsDescriptionTmpl []byte
+//go:embed admAgent_logs.md.tpl
+var admAgentLogsDescriptionTmpl []byte
 
-var crushLogsDescriptionTpl = template.Must(
-	template.New("crushLogsDescription").
-		Parse(string(crushLogsDescriptionTmpl)),
+var admAgentLogsDescriptionTpl = template.Must(
+	template.New("admAgentLogsDescription").
+		Parse(string(admAgentLogsDescriptionTmpl)),
 )
 
-type crushLogsDescriptionData struct {
+type admAgentLogsDescriptionData struct {
 	DefaultLines int
 	MaxLines     int
 }
 
-func crushLogsDescription() string {
-	return renderTemplate(crushLogsDescriptionTpl, crushLogsDescriptionData{
+func admAgentLogsDescription() string {
+	return renderTemplate(admAgentLogsDescriptionTpl, admAgentLogsDescriptionData{
 		DefaultLines: defaultLogLines,
 		MaxLines:     maxLogLines,
 	})
@@ -69,23 +69,23 @@ var sensitiveKeys = []string{
 	"credential",
 }
 
-type CrushLogsParams struct {
+type AdmAgentLogsParams struct {
 	Lines int `json:"lines,omitempty" description:"Number of recent log entries to return (default 50, max 100)"`
 }
 
-func NewCrushLogsTool(logFile string) fantasy.AgentTool {
+func NewAdmAgentLogsTool(logFile string) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
-		CrushLogsToolName,
-		crushLogsDescription(),
-		func(ctx context.Context, params CrushLogsParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			result := runCrushLogs(logFile, params)
+		AdmAgentLogsToolName,
+		admAgentLogsDescription(),
+		func(ctx context.Context, params AdmAgentLogsParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			result := runAdmAgentLogs(logFile, params)
 			return fantasy.NewTextResponse(result), nil
 		},
 	)
 }
 
-// runCrushLogs reads and formats the last N log entries from the given file.
-func runCrushLogs(logFile string, params CrushLogsParams) string {
+// runAdmAgentLogs reads and formats the last N log entries from the given file.
+func runAdmAgentLogs(logFile string, params AdmAgentLogsParams) string {
 	// Validate and clamp the lines parameter.
 	lines := params.Lines
 	if lines <= 0 {

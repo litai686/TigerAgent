@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"testing"
 
-	"github.com/charmbracelet/crush/internal/config"
+	"github.com/admAgent/admAgent/internal/config"
 	"github.com/stretchr/testify/require"
 )
 

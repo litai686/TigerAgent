@@ -5,8 +5,8 @@ import (
 	_ "embed"
 	"fmt"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/shell"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/shell"
 )
 
 const (

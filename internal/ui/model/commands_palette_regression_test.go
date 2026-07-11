@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/dialog"
-	"github.com/charmbracelet/crush/internal/workspace"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/ui/common"
+	"github.com/admAgent/admAgent/internal/ui/dialog"
+	"github.com/admAgent/admAgent/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,16 +40,16 @@ func newReproUI(cfg *config.Config) *UI {
 // load. With no providers, IsConfigured() is false and the app starts in
 // uiOnboarding, where handleKeyPressMsg returns immediately for every key —
 // so the command palette (ctrl+p / "/") could never open. The real project
-// crush.json uses exactly such a provider, so this test loads it and asserts
+// admAgent.json uses exactly such a provider, so this test loads it and asserts
 // that ctrl+p now opens the commands dialog.
 func TestCommandsPaletteOpensWithRealConfig(t *testing.T) {
-	src := filepath.Join("..", "..", "..", "crush.json")
+	src := filepath.Join("..", "..", "..", "admAgent.json")
 	data, err := os.ReadFile(src)
 	if err != nil {
-		t.Skipf("no crush.json at %s: %v", src, err)
+		t.Skipf("no admAgent.json at %s: %v", src, err)
 	}
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "crush.json"), data, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "admAgent.json"), data, 0o644))
 
 	store, err := config.Load(dir, dir, false)
 	require.NoError(t, err)

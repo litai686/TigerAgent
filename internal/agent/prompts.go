@@ -4,8 +4,8 @@ import (
 	"context"
 	_ "embed"
 
-	"github.com/charmbracelet/crush/internal/agent/prompt"
-	"github.com/charmbracelet/crush/internal/config"
+	"github.com/admAgent/admAgent/internal/agent/prompt"
+	"github.com/admAgent/admAgent/internal/config"
 )
 
 //go:embed templates/coder.md.tpl

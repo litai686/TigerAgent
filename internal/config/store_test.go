@@ -9,8 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/admAgent/admAgent/internal/csync"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -19,31 +18,31 @@ func TestConfigStore_ConfigPath_GlobalAlwaysWorks(t *testing.T) {
 	t.Parallel()
 
 	store := &ConfigStore{
-		globalDataPath: "/some/global/crush.json",
+		globalDataPath: "/some/global/admAgent.json",
 	}
 
 	path, err := store.configPath(ScopeGlobal)
 	require.NoError(t, err)
-	require.Equal(t, "/some/global/crush.json", path)
+	require.Equal(t, "/some/global/admAgent.json", path)
 }
 
 func TestConfigStore_ConfigPath_WorkspaceReturnsPath(t *testing.T) {
 	t.Parallel()
 
 	store := &ConfigStore{
-		workspacePath: "/some/workspace/.crush/crush.json",
+		workspacePath: "/some/workspace/.admAgent/admAgent.json",
 	}
 
 	path, err := store.configPath(ScopeWorkspace)
 	require.NoError(t, err)
-	require.Equal(t, "/some/workspace/.crush/crush.json", path)
+	require.Equal(t, "/some/workspace/.admAgent/admAgent.json", path)
 }
 
 func TestConfigStore_ConfigPath_WorkspaceErrorsWhenEmpty(t *testing.T) {
 	t.Parallel()
 
 	store := &ConfigStore{
-		globalDataPath: "/some/global/crush.json",
+		globalDataPath: "/some/global/admAgent.json",
 		workspacePath:  "",
 	}
 
@@ -70,7 +69,7 @@ func TestConfigStore_SetConfigField_GlobalScopeAlwaysWorks(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	globalPath := filepath.Join(dir, "crush.json")
+	globalPath := filepath.Join(dir, "admAgent.json")
 	store := &ConfigStore{
 		config:         &Config{},
 		globalDataPath: globalPath,
@@ -140,7 +139,7 @@ func TestConfigStore_RuntimeOverrides_MutableViaPointer(t *testing.T) {
 
 func TestGlobalWorkspaceDir(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("CRUSH_GLOBAL_DATA", dir)
+	t.Setenv("ADMAGENT_GLOBAL_DATA", dir)
 
 	wsDir := GlobalWorkspaceDir()
 	globalData := GlobalConfigData()
@@ -161,7 +160,7 @@ func TestConfigStaleness_CleanImmediatelyAfterSnapshot(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 
 	// Create a config file
 	content := []byte(`{"options": {"debug": true}}`)
@@ -183,7 +182,7 @@ func TestConfigStaleness_DetectsFileContentChange(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 
 	// Create initial config file
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"debug": false}`), 0o600))
@@ -208,7 +207,7 @@ func TestConfigStaleness_DetectsFileDeletion(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 
 	// Create initial config file
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"debug": true}`), 0o600))
@@ -232,7 +231,7 @@ func TestConfigStaleness_DetectsNewFile(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 
 	// Don't create file initially
 	store := &ConfigStore{
@@ -287,7 +286,7 @@ func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 
 	// Create initial config file
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"debug": false}`), 0o600))
@@ -321,12 +320,12 @@ func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
 // so the new config values are used rather than stale pre-reload values.
 func TestReloadFromDisk_UsesNewConfigValues(t *testing.T) {
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 
 	// Isolate from the host's global config so only test-provided
 	// providers are visible.
-	t.Setenv("CRUSH_GLOBAL_CONFIG", dir)
-	t.Setenv("CRUSH_GLOBAL_DATA", dir)
+	t.Setenv("ADMAGENT_GLOBAL_CONFIG", dir)
+	t.Setenv("ADMAGENT_GLOBAL_DATA", dir)
 	resetProviderState()
 	t.Cleanup(resetProviderState)
 
@@ -391,7 +390,7 @@ func TestSetConfigField_AutoReloads(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 
 	// Create initial config file with debug = false
 	initialConfig := `{"options": {"debug": false}}`
@@ -426,7 +425,7 @@ func TestRemoveConfigField_AutoReloads(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 
 	// Create initial config file with a custom option
 	initialConfig := `{"options": {"debug": true, "custom_field": "value"}}`
@@ -458,7 +457,7 @@ func TestSetConfigField_AutoReloadSkipsWhenNoWorkingDir(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 
 	// Create a store without working directory (like some test setups)
 	store := &ConfigStore{
@@ -477,43 +476,6 @@ func TestSetConfigField_AutoReloadSkipsWhenNoWorkingDir(t *testing.T) {
 	require.Contains(t, string(data), "foo")
 }
 
-// TestAutoReloadDisabledDuringReload verifies that auto-reload is suppressed
-// during ReloadFromDisk to prevent re-entrant/nested reload calls.
-func TestAutoReloadDisabledDuringReload(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
-
-	// Create initial config with a provider that will trigger config modification during reload
-	// (simulating the anthropic OAuth token removal case)
-	initialConfig := `{
-		"providers": {
-			"anthropic": {
-				"api_key": "test-key",
-				"oauth": {"access_token": "token", "refresh_token": "refresh"}
-			}
-		}
-	}`
-	require.NoError(t, os.WriteFile(configPath, []byte(initialConfig), 0o600))
-
-	// Load will trigger configureProviders which removes anthropic OAuth config.
-	// This should NOT cause infinite recursion — writeMu prevents re-entrant reloads.
-	store, err := Load(dir, dir, false)
-	require.NoError(t, err)
-
-	// Capture snapshot and verify reload also works without recursion
-	store.globalDataPath = configPath
-	store.CaptureStalenessSnapshot([]string{configPath})
-
-	// Modify file and reload — this should work without re-entrancy issues
-	time.Sleep(10 * time.Millisecond)
-	require.NoError(t, os.WriteFile(configPath, []byte(`{"options": {"debug": true}}`), 0o600))
-
-	err = store.ReloadFromDisk(context.Background())
-	require.NoError(t, err)
-}
-
 // TestSetConfigFields_AutoReloadsAtomically verifies that SetConfigFields writes
 // multiple fields in a single disk write and triggers only one auto-reload,
 // avoiding intermediate states where only some fields are persisted.
@@ -521,7 +483,7 @@ func TestSetConfigFields_AutoReloadsAtomically(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 
 	// Create initial config file.
 	initialConfig := `{"options": {"debug": false}}`
@@ -546,186 +508,6 @@ func TestSetConfigFields_AutoReloadsAtomically(t *testing.T) {
 	require.True(t, store.config.Options.Debug)
 }
 
-func TestLoadTokenFromDisk_ReturnsNewerToken(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
-
-	// Create config file with a newer token on disk
-	configContent := `{
-		"providers": {
-			"hyper": {
-				"oauth": {
-					"access_token": "newer-token-from-disk",
-					"refresh_token": "refresh-abc",
-					"expires_in": 3600,
-					"expires_at": 9999999999
-				}
-			}
-		}
-	}`
-	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
-
-	store := &ConfigStore{
-		config:         &Config{},
-		globalDataPath: configPath,
-	}
-
-	token, err := store.loadTokenFromDisk(ScopeGlobal, "hyper")
-	require.NoError(t, err)
-	require.NotNil(t, token)
-	require.Equal(t, "newer-token-from-disk", token.AccessToken)
-	require.Equal(t, "refresh-abc", token.RefreshToken)
-	require.Equal(t, 3600, token.ExpiresIn)
-	require.Equal(t, int64(9999999999), token.ExpiresAt)
-}
-
-func TestLoadTokenFromDisk_ReturnsNilWhenSameToken(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
-
-	// Create config file with the same token
-	configContent := `{
-		"providers": {
-			"hyper": {
-				"oauth": {
-					"access_token": "same-token",
-					"refresh_token": "refresh-abc",
-					"expires_in": 3600,
-					"expires_at": 9999999999
-				}
-			}
-		}
-	}`
-	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
-
-	store := &ConfigStore{
-		config:         &Config{},
-		globalDataPath: configPath,
-	}
-
-	token, err := store.loadTokenFromDisk(ScopeGlobal, "hyper")
-	require.NoError(t, err)
-	require.NotNil(t, token)
-	require.Equal(t, "same-token", token.AccessToken)
-}
-
-func TestLoadTokenFromDisk_ReturnsNilWhenFileMissing(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "nonexistent.json")
-
-	store := &ConfigStore{
-		config:         &Config{},
-		globalDataPath: configPath,
-	}
-
-	token, err := store.loadTokenFromDisk(ScopeGlobal, "hyper")
-	require.NoError(t, err)
-	require.Nil(t, token)
-}
-
-func TestLoadTokenFromDisk_ReturnsNilWhenProviderMissing(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
-
-	// Create config file without the hyper provider
-	configContent := `{"providers": {"openai": {"api_key": "test-key"}}}`
-	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
-
-	store := &ConfigStore{
-		config:         &Config{},
-		globalDataPath: configPath,
-	}
-
-	token, err := store.loadTokenFromDisk(ScopeGlobal, "hyper")
-	require.NoError(t, err)
-	require.Nil(t, token)
-}
-
-func TestLoadTokenFromDisk_ReturnsNilWhenOAuthMissing(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
-
-	// Create config file with provider but no OAuth token
-	configContent := `{"providers": {"hyper": {"api_key": "test-key"}}}`
-	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
-
-	store := &ConfigStore{
-		config:         &Config{},
-		globalDataPath: configPath,
-	}
-
-	token, err := store.loadTokenFromDisk(ScopeGlobal, "hyper")
-	require.NoError(t, err)
-	require.Nil(t, token)
-}
-
-func TestRefreshOAuthToken_UsesDiskTokenWhenDifferent(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
-
-	// Create config file with a newer token on disk
-	configContent := `{
-		"providers": {
-			"hyper": {
-				"api_key": "newer-access-token",
-				"oauth": {
-					"access_token": "newer-access-token",
-					"refresh_token": "refresh-abc",
-					"expires_in": 3600,
-					"expires_at": 9999999999
-				}
-			}
-		}
-	}`
-	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
-
-	// Set up store with an older in-memory token
-	oldToken := &oauth.Token{
-		AccessToken:  "older-access-token",
-		RefreshToken: "refresh-abc",
-		ExpiresIn:    3600,
-		ExpiresAt:    time.Now().Add(-time.Hour).Unix(), // Expired
-	}
-
-	providers := csync.NewMap[string, ProviderConfig]()
-	providers.Set("hyper", ProviderConfig{
-		ID:         "hyper",
-		Name:       "Hyper",
-		APIKey:     oldToken.AccessToken,
-		OAuthToken: oldToken,
-	})
-
-	store := &ConfigStore{
-		config: &Config{
-			Providers: providers,
-		},
-		globalDataPath: configPath,
-	}
-
-	// Refresh should use the disk token without making an external call
-	err := store.RefreshOAuthToken(context.Background(), ScopeGlobal, "hyper")
-	require.NoError(t, err)
-
-	// Verify the in-memory token was updated to the disk token
-	updatedConfig, ok := store.config.Providers.Get("hyper")
-	require.True(t, ok)
-	require.Equal(t, "newer-access-token", updatedConfig.APIKey)
-	require.Equal(t, "newer-access-token", updatedConfig.OAuthToken.AccessToken)
-	require.Equal(t, "refresh-abc", updatedConfig.OAuthToken.RefreshToken)
-}
-
 // TestConfigStore_SetConfigFields_concurrentInProcess verifies that
 // concurrent in-process writes do not lose data when serialized by the
 // s.mu mutex. This does not exercise the cross-process flock; testing
@@ -734,7 +516,7 @@ func TestConfigStore_SetConfigFields_concurrentInProcess(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "crush.json")
+	configPath := filepath.Join(dir, "admAgent.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
 	require.NoError(t, os.WriteFile(configPath, []byte("{}"), 0o600))
 

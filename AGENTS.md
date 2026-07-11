@@ -1,11 +1,11 @@
-# Crush Development Guide
+# admAgent Development Guide
 
 Terminal-based AI coding assistant by [Charm](https://charm.land). Module
-path: `github.com/charmbracelet/crush`.
+path: `admAgent`.
 
 ## Build
 
-Crush builds with CGO disabled. The version string is written into
+admAgent builds with CGO disabled. The version string is written into
 `internal/version/version.go` at build time in the form
 `v0.0.1-<short-git-hash>` and the working tree is left clean afterwards.
 
@@ -82,7 +82,7 @@ main.go                     CLI entry (cobra via internal/cmd)
 internal/
   app/app.go                Top-level wiring: DB, config, agents, LSP, MCP, events
   cmd/                      CLI commands (root, run, login, models, stats, sessions)
-  config/                   Config struct, crush.json loading, provider resolution
+  config/                   Config struct, admAgent.json loading, provider resolution
   agent/                    SessionAgent, Coordinator, tools, prompt templates
     tools/                  Built-in tools — each has .go + .md description
     templates/              System prompt Go templates (*.md.tpl)
@@ -107,7 +107,7 @@ internal/
   in `internal/agent/tools/`.
 - **System prompts are Go templates**: `internal/agent/templates/*.md.tpl`
   with runtime data injected.
-- **Context files**: Crush reads AGENTS.md, CRUSH.md, CLAUDE.md, GEMINI.md
+- **Context files**: admAgent reads AGENTS.md, ADMAGENT.md, CLAUDE.md, GEMINI.md
   (and `.local` variants) from the working directory.
 - **Hooks run before permission checks**. Engine is `internal/hooks/`,
   decorator is `internal/agent/hooked_tool.go`. See `HOOKS.md` for the

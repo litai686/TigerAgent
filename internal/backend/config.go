@@ -5,14 +5,13 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/charmbracelet/crush/internal/agent"
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/commands"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/oauth"
-	"github.com/charmbracelet/crush/internal/proto"
-	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/admAgent/admAgent/internal/agent"
+	mcptools "github.com/admAgent/admAgent/internal/agent/tools/mcp"
+	"github.com/admAgent/admAgent/internal/commands"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/proto"
+	"github.com/admAgent/admAgent/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/skills"
 )
 
 // publishConfigChanged publishes a ConfigChanged event on the workspace's
@@ -99,32 +98,6 @@ func (b *Backend) SetProviderAPIKey(workspaceID string, scope config.Scope, prov
 		return err
 	}
 	if err := ws.Cfg.SetProviderAPIKey(scope, providerID, apiKey); err != nil {
-		return err
-	}
-	publishConfigChanged(ws)
-	return nil
-}
-
-// ImportCopilot attempts to import a GitHub Copilot token from disk.
-func (b *Backend) ImportCopilot(workspaceID string) (*oauth.Token, bool, error) {
-	ws, err := b.GetWorkspace(workspaceID)
-	if err != nil {
-		return nil, false, err
-	}
-	token, ok := ws.Cfg.ImportCopilot()
-	if ok {
-		publishConfigChanged(ws)
-	}
-	return token, ok, nil
-}
-
-// RefreshOAuthToken refreshes the OAuth token for a provider.
-func (b *Backend) RefreshOAuthToken(ctx context.Context, workspaceID string, scope config.Scope, providerID string) error {
-	ws, err := b.GetWorkspace(workspaceID)
-	if err != nil {
-		return err
-	}
-	if err := ws.Cfg.RefreshOAuthToken(ctx, scope, providerID); err != nil {
 		return err
 	}
 	publishConfigChanged(ws)

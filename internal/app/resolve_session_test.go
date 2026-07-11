@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/session"
+	"github.com/admAgent/admAgent/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/session"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,6 +65,9 @@ func (m *mockSessionService) UpdateTitleAndUsage(context.Context, string, string
 }
 
 func (m *mockSessionService) SetContextTokens(string, int64) {
+}
+
+func (m *mockSessionService) UpdateRuntimeUsage(context.Context, string, int64, float64, bool) {
 }
 
 func (m *mockSessionService) Rename(context.Context, string, string) error {

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
 type SourcegraphParams struct {
@@ -118,7 +118,7 @@ func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
 			}
 
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("User-Agent", "crush/1.0")
+			req.Header.Set("User-Agent", "github.com/admAgent/admAgent/1.0")
 
 			resp, err := client.Do(req)
 			if err != nil {

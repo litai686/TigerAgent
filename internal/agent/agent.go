@@ -1,4 +1,4 @@
-// Package agent is the core orchestration layer for Crush AI agents.
+// Package agent is the core orchestration layer for admAgent AI agents.
 //
 // It provides session-based AI agent functionality for managing
 // conversations, tool execution, and message handling. It coordinates
@@ -16,29 +16,25 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/agent/hyper"
-	"github.com/charmbracelet/crush/internal/agent/notify"
-	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/llm"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/stringext"
-	"github.com/charmbracelet/crush/internal/version"
+	"github.com/admAgent/admAgent/internal/agent/notify"
+	"github.com/admAgent/admAgent/internal/agent/tools"
+	"github.com/admAgent/admAgent/internal/agent/tools/mcp"
+	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/csync"
+	"github.com/admAgent/admAgent/internal/llm"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/session"
+	"github.com/admAgent/admAgent/internal/stringext"
+	"github.com/admAgent/admAgent/internal/version"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/exp/charmtone"
 )
 
 const (
@@ -66,7 +62,7 @@ const (
 	summarizeResumeNote = "The previous session was interrupted because it got too long; resume the original task."
 )
 
-var userAgent = fmt.Sprintf("Charm-Crush/%s (https://charm.land/crush)", version.Version)
+var userAgent = fmt.Sprintf("Charm-admAgent/%s (https://charm.land/admAgent)", version.Version)
 
 //go:embed templates/title.md
 var titlePrompt []byte
@@ -87,7 +83,7 @@ type SessionAgentCall struct {
 	// this turn. It is preserved when the call is enqueued behind a
 	// busy session so the queued turn's terminal event is still
 	// recognisable to the original caller. Callers that need a
-	// reliable completion contract (e.g. `crush run` against a
+	// reliable completion contract (e.g. `admAgent run` against a
 	// session that may be busy) MUST set it; SessionID alone is
 	// ambiguous when concurrent turns share the same session.
 	RunID            string
@@ -106,7 +102,7 @@ type SessionAgentCall struct {
 	// callback instead of emitting it on the RunComplete broker. The
 	// coordinator uses this hook to coalesce the unauthorized →
 	// re-auth → retry chain into a single user-visible terminal
-	// event, so non-interactive clients (e.g. `crush run`) don't
+	// event, so non-interactive clients (e.g. `admAgent run`) don't
 	// exit on a stale failed-attempt RunComplete before the
 	// successful retry. It is intentionally stripped when queueing
 	// a busy-session call (see Run): the originating
@@ -156,10 +152,10 @@ type SessionAgent interface {
 }
 
 type Model struct {
-	Client     llm.ModelRunner // OpenAI-compatible transport; drives the agentic loop. Production supplies *llm.Client; tests may supply fakes/adapters.
+	Client llm.ModelRunner // OpenAI-compatible transport; drives the agentic loop. Production supplies *llm.Client; tests may supply fakes/adapters.
 	// ModelInfo carries the model metadata the runtime actually needs
 	// (context window, image support, reasoning capabilities, pricing)
-	// sourced from crush.json rather than a vendor catalog.
+	// sourced from admAgent.json rather than a vendor catalog.
 	ModelInfo config.ModelInfo
 	ModelCfg  config.SelectedModel
 	FlatRate  bool
@@ -172,10 +168,10 @@ type sessionAgent struct {
 	systemPrompt       *csync.Value[string]
 	tools              *csync.Slice[fantasy.AgentTool]
 
-	isSubAgent           bool
-	sessions             session.Service
-	messages             message.Service
-	disableAutoSummarize bool
+	isSubAgent                  bool
+	sessions                    session.Service
+	messages                    message.Service
+	disableAutoSummarize        bool
 	summarizeRatio              float64
 	summaryRatio                float64
 	summaryMaxTokens            int
@@ -188,8 +184,8 @@ type sessionAgent struct {
 	summarizeTierRatioRecent    float64
 	summarizeTierRatioOld       float64
 	isYolo                      bool
-	notify               pubsub.Publisher[notify.Notification]
-	runComplete          pubsub.Publisher[notify.RunComplete]
+	notify                      pubsub.Publisher[notify.Notification]
+	runComplete                 pubsub.Publisher[notify.RunComplete]
 
 	messageQueue   *csync.Map[string, []SessionAgentCall]
 	activeRequests *csync.Map[string, context.CancelFunc]
@@ -233,43 +229,43 @@ type sessionAgent struct {
 }
 
 type SessionAgentOptions struct {
-	LargeModel           Model
-	SmallModel           Model
-	SystemPromptPrefix   string
-	SystemPrompt         string
-	IsSubAgent           bool
-	DisableAutoSummarize bool
+	LargeModel                  Model
+	SmallModel                  Model
+	SystemPromptPrefix          string
+	SystemPrompt                string
+	IsSubAgent                  bool
+	DisableAutoSummarize        bool
 	SummarizeRatio              float64
 	SummaryRatio                float64
 	SummaryMaxTokens            int
-		ToolResultCompressEnabled   bool
-		ToolResultCompressThreshold int
-		ToolResultMaxTokens         int
-		DisableNarrativeStopRetry   bool
-		MaxNarrativeStopRetries     int
-		SummarizeKeepRecent         int
-		SummarizeTierRatioRecent    float64
-		SummarizeTierRatioOld       float64
-		IsYolo                      bool
-	Sessions             session.Service
-	Messages             message.Service
-	Tools                []fantasy.AgentTool
-	Notify               pubsub.Publisher[notify.Notification]
-	RunComplete          pubsub.Publisher[notify.RunComplete]
+	ToolResultCompressEnabled   bool
+	ToolResultCompressThreshold int
+	ToolResultMaxTokens         int
+	DisableNarrativeStopRetry   bool
+	MaxNarrativeStopRetries     int
+	SummarizeKeepRecent         int
+	SummarizeTierRatioRecent    float64
+	SummarizeTierRatioOld       float64
+	IsYolo                      bool
+	Sessions                    session.Service
+	Messages                    message.Service
+	Tools                       []fantasy.AgentTool
+	Notify                      pubsub.Publisher[notify.Notification]
+	RunComplete                 pubsub.Publisher[notify.RunComplete]
 }
 
 func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	return &sessionAgent{
-		largeModel:           csync.NewValue(opts.LargeModel),
-		smallModel:           csync.NewValue(opts.SmallModel),
-		systemPromptPrefix:   csync.NewValue(opts.SystemPromptPrefix),
-		systemPrompt:         csync.NewValue(opts.SystemPrompt),
-		isSubAgent:           opts.IsSubAgent,
-		sessions:             opts.Sessions,
-		messages:             opts.Messages,
-		disableAutoSummarize: opts.DisableAutoSummarize,
+		largeModel:                  csync.NewValue(opts.LargeModel),
+		smallModel:                  csync.NewValue(opts.SmallModel),
+		systemPromptPrefix:          csync.NewValue(opts.SystemPromptPrefix),
+		systemPrompt:                csync.NewValue(opts.SystemPrompt),
+		isSubAgent:                  opts.IsSubAgent,
+		sessions:                    opts.Sessions,
+		messages:                    opts.Messages,
+		disableAutoSummarize:        opts.DisableAutoSummarize,
 		summarizeRatio:              opts.SummarizeRatio,
 		summaryRatio:                opts.SummaryRatio,
 		summaryMaxTokens:            opts.SummaryMaxTokens,
@@ -282,14 +278,14 @@ func NewSessionAgent(
 		summarizeTierRatioRecent:    opts.SummarizeTierRatioRecent,
 		summarizeTierRatioOld:       opts.SummarizeTierRatioOld,
 		tools:                       csync.NewSliceFrom(opts.Tools),
-		isYolo:               opts.IsYolo,
-		notify:               opts.Notify,
-		runComplete:          opts.RunComplete,
-		messageQueue:         csync.NewMap[string, []SessionAgentCall](),
-		activeRequests:       csync.NewMap[string, context.CancelFunc](),
-		dispatchMu:           csync.NewMap[string, *sync.Mutex](),
-		acceptedRuns:         csync.NewMap[string, int](),
-		cancelMark:           csync.NewMap[string, uint64](),
+		isYolo:                      opts.IsYolo,
+		notify:                      opts.Notify,
+		runComplete:                 opts.RunComplete,
+		messageQueue:                csync.NewMap[string, []SessionAgentCall](),
+		activeRequests:              csync.NewMap[string, context.CancelFunc](),
+		dispatchMu:                  csync.NewMap[string, *sync.Mutex](),
+		acceptedRuns:                csync.NewMap[string, int](),
+		cancelMark:                  csync.NewMap[string, uint64](),
 	}
 }
 
@@ -420,7 +416,7 @@ func (a *sessionAgent) enqueueCall(call SessionAgentCall) {
 // Calls covered by a pending cancel are dropped; the dropped ones that
 // carry a RunID are returned in canceledWithRunID so the caller can
 // publish their terminal cancelled RunComplete (a caller waiting on that
-// RunID, e.g. `crush run`, would otherwise hang). Uncanceled calls without
+// RunID, e.g. `admAgent run`, would otherwise hang). Uncanceled calls without
 // a RunID are returned in fold to be folded into the active turn,
 // preserving the existing follow-up behavior. Uncanceled calls that carry
 // a RunID are left in the queue so each runs as its own turn via the
@@ -459,7 +455,7 @@ func (a *sessionAgent) drainQueueForStep(sessionID string) (fold, canceledWithRu
 // every dropped queued call that carries a RunID. A queued prompt removed
 // from the queue without ever running — covered by a pending cancel, or
 // cleared by Cancel/ClearQueue — would otherwise leave a caller blocked on
-// that RunID: `crush run` ignores live message events and exits only on a
+// that RunID: `admAgent run` ignores live message events and exits only on a
 // RunComplete whose RunID matches. Calls without a RunID had no such waiter
 // and are dropped silently as before. A detached, bounded context keeps the
 // must-deliver publish alive even when the run context that triggered the
@@ -491,7 +487,7 @@ func (a *sessionAgent) publishCanceledQueueDrops(drops []SessionAgentCall) {
 
 // clearQueueAndNotify removes all queued prompts for the session and
 // publishes a terminal cancelled RunComplete for any that carried a RunID,
-// so callers waiting on those RunIDs (e.g. `crush run`) are not left
+// so callers waiting on those RunIDs (e.g. `admAgent run`) are not left
 // hanging when their queued prompt is discarded without running.
 func (a *sessionAgent) clearQueueAndNotify(sessionID string) {
 	queued, ok := a.messageQueue.Get(sessionID)
@@ -565,7 +561,7 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 // ctx is used only for the bounded-blocking must-deliver publish; the
 // terminal payload is supplied by the caller. This is the single emit path
 // shared by the streaming defer and the cancel-on-entry early return so a
-// caller waiting on RunComplete (e.g. `crush run` with a RunID) always
+// caller waiting on RunComplete (e.g. `admAgent run` with a RunID) always
 // observes exactly one terminal event regardless of which Run branch ends
 // the turn.
 func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgentCall, complete notify.RunComplete) {
@@ -634,7 +630,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// This path returns before the streaming defer that
 			// publishes RunComplete is installed, so emit the terminal
 			// event explicitly. Without it, a caller waiting on
-			// RunComplete for this RunID (e.g. `crush run`, which
+			// RunComplete for this RunID (e.g. `admAgent run`, which
 			// ignores message events and blocks on RunComplete) would
 			// hang on an immediately-canceled accepted run.
 			call.Accepted.Close()
@@ -835,7 +831,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	a.eventPromptResponded(call.SessionID, time.Since(startTime).Truncate(time.Second))
 
 	if err != nil {
-		isHyper := largeModel.ModelCfg.Provider == hyper.Name
 		isCancelErr := errors.Is(err, context.Canceled)
 		if currentAssistant == nil {
 			// Cancel-before-assistant-creation window: the run was
@@ -920,27 +915,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		var fantasyErr *fantasy.Error
 		var providerErr *fantasy.ProviderError
 		const defaultTitle = "Provider Error"
-		linkStyle := lipgloss.NewStyle().Foreground(charmtone.Guac).Underline(true)
 		if isCancelErr {
 			currentAssistant.AddFinish(message.FinishReasonCanceled, "User canceled request", "")
-		} else if isHyper && errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusUnauthorized {
-			currentAssistant.AddFinish(message.FinishReasonError, "Unauthorized", `Please re-authenticate with Hyper. You can also run "crush auth" to re-authenticate.`)
-		} else if isHyper && errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusPaymentRequired {
-			url := hyper.BaseURL()
-			link := linkStyle.Hyperlink(url, "id=hyper").Render(url)
-			currentAssistant.AddFinish(message.FinishReasonError, "No credits", "You're out of credits. Add more at "+link)
 		} else if errors.As(err, &providerErr) {
-			if providerErr.Message == "The requested model is not supported." {
-				url := "https://github.com/settings/copilot/features"
-				link := linkStyle.Hyperlink(url, "id=copilot").Render(url)
-				currentAssistant.AddFinish(
-					message.FinishReasonError,
-					"Copilot model not enabled",
-					fmt.Sprintf("%q is not enabled in Copilot. Go to the following page to enable it. Then, wait 5 minutes before trying again. %s", largeModel.ModelInfo.Name, link),
-				)
-			} else {
-				currentAssistant.AddFinish(message.FinishReasonError, cmp.Or(stringext.Capitalize(providerErr.Title), defaultTitle), providerErr.Message)
-			}
+			currentAssistant.AddFinish(message.FinishReasonError, cmp.Or(stringext.Capitalize(providerErr.Title), defaultTitle), providerErr.Message)
 		} else if errors.As(err, &fantasyErr) {
 			currentAssistant.AddFinish(message.FinishReasonError, cmp.Or(stringext.Capitalize(fantasyErr.Title), defaultTitle), fantasyErr.Message)
 		} else {
@@ -1158,7 +1136,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	// the recent tail is compressed in tiers.
 	//
 	// Earlier this keyed "keep" off the *last user message*. That is wrong for
-	// Crush's typical workflow — one task prompt followed by many tool-call
+	// admAgent's typical workflow — one task prompt followed by many tool-call
 	// rounds. There is only a single user message (at index 0), so "from the
 	// last user message onward" equalled the ENTIRE session, leaving nothing to
 	// compress and silently turning summarization into a no-op (the context
@@ -1418,8 +1396,8 @@ func (a *sessionAgent) summarizeInto(
 		summaryTarget = 512
 	}
 	req := &llm.Request{
-		Model:    largeModel.ModelCfg.Model,
-		Messages: stepMessages,
+		Model:     largeModel.ModelCfg.Model,
+		Messages:  stepMessages,
 		MaxTokens: &summaryTarget,
 	}
 	handlers := llm.Handlers{
@@ -1552,8 +1530,8 @@ func (a *sessionAgent) compressToolResult(ctx context.Context, content string) (
 // tail we preserve from a tool result. toolResultMaxSignalLines caps how many
 // error/warning lines we keep verbatim (beyond this they are summarized too).
 const (
-	toolResultKeepHeadLines = 25
-	toolResultKeepTailLines = 25
+	toolResultKeepHeadLines  = 25
+	toolResultKeepTailLines  = 25
 	toolResultMaxSignalLines = 50
 )
 
@@ -1907,7 +1885,7 @@ func (a *sessionAgent) GenerateTitle(ctx context.Context, sessionID string, user
 			},
 		}
 		if err := client.Stream(ctx, req, handlers); err != nil {
-			slog.Error("Error generating title with " + attempt.name + " model; trying next", "err", err)
+			slog.Error("Error generating title with "+attempt.name+" model; trying next", "err", err)
 			continue
 		}
 		model = attempt.model
@@ -1970,12 +1948,6 @@ func (a *sessionAgent) GenerateTitle(ctx context.Context, sessionID string, user
 // stability.
 func (a *sessionAgent) openrouterCost(_ fantasy.ProviderMetadata) *float64 {
 	return nil
-}
-
-// extractHyperCredits previously read hypercredits from OpenAI provider
-// metadata. The OpenAI-compatible transport (internal/llm) does not produce
-// that provider-specific metadata, so this is now a no-op.
-func extractHyperCredits(_ fantasy.ProviderMetadata) {
 }
 
 func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session, usage fantasy.Usage, overrideCost *float64, estimated bool) {

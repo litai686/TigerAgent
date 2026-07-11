@@ -5,11 +5,11 @@
 # so the working tree stays clean.
 #
 # Usage:
-#   .\build.ps1                # Release build  -> ./crush.exe
-#   .\build.ps1 -debug          # Debug build    -> ./crush_dbg.exe
+#   .\build.ps1                # Release build  -> ./admAgent.exe
+#   .\build.ps1 -debug          # Debug build    -> ./admAgent_dbg.exe
 #                            #   Unoptimized (no inlining) so it can be attached with
-#                            #   delve. Run it with $env:CRUSH_DBG_LOOP=1 to emit the
-#                            #   [loop] STEP/END/EMPTY_STOP_RETRY logs to ~/crush_loop.log.
+#                            #   delve. Run it with $env:ADMAGENT_DBG_LOOP=1 to emit the
+#                            #   [loop] STEP/END/EMPTY_STOP_RETRY logs to ~/admAgent_loop.log.
 
 param(
     # Plain [switch]$Debug: we deliberately omit [CmdletBinding()] so its
@@ -47,12 +47,12 @@ try {
     $env:GOEXPERIMENT = "greenteagc"
 
     if ($Debug) {
-        go build -gcflags="all=-N -l" -o crush_dbg.exe .
-        Write-Host "Built ./crush_dbg.exe ($NEW_VERSION) — unoptimized debug build."
-        Write-Host "Tip: run with `$env:CRUSH_DBG_LOOP=1 to emit [loop] logs to ~/crush_loop.log"
+        go build -gcflags="all=-N -l" -o admAgent_dbg.exe .
+        Write-Host "Built ./admAgent_dbg.exe ($NEW_VERSION) — unoptimized debug build."
+        Write-Host "Tip: run with `$env:ADMAGENT_DBG_LOOP=1 to emit [loop] logs to ~/admAgent_loop.log"
     } else {
-        go build -o crush.exe .
-        Write-Host "Built ./crush.exe ($NEW_VERSION)"
+        go build -o admAgent.exe .
+        Write-Host "Built ./admAgent.exe ($NEW_VERSION)"
     }
 } finally {
     Move-Item $BACKUP $VERSION_FILE -Force

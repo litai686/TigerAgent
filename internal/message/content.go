@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
-	"github.com/charmbracelet/crush/internal/stringext"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/stringext"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -61,7 +61,7 @@ func (ReasoningContent) isPart() {}
 // ResponsesReasoningMetadata mirrors the OpenAI Responses API reasoning
 // metadata that was previously supplied by fantasy's openai provider. It is
 // kept as a plain struct with the same JSON shape so persisted session data
-// remains readable after the external fantasy module was removed. Crush now
+// remains readable after the external fantasy module was removed. admAgent now
 // talks to its own OpenAI-compatible transport, which does not consume this
 // provider-specific metadata.
 type ResponsesReasoningMetadata struct {

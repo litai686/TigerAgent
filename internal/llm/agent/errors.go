@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// Error is a custom error type, mirroring charm.land/fantasy.Error. Crush only
+// Error is a custom error type, mirroring charm.land/fantasy.Error. admAgent only
 // uses it via errors.As in error presentation, so the shape (Message/Title/
 // Cause) is what matters for call-site compatibility.
 type Error struct {

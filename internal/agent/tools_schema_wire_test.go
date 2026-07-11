@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	fantasy "github.com/charmbracelet/crush/internal/llm/agent"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
 // TestToolSchemaWireFormat verifies that tool definitions sent to the model

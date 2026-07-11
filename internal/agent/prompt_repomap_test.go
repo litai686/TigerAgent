@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/charmbracelet/crush/internal/agent/prompt"
-	"github.com/charmbracelet/crush/internal/config"
+	"github.com/admAgent/admAgent/internal/agent/prompt"
+	"github.com/admAgent/admAgent/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
