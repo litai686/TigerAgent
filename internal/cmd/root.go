@@ -703,7 +703,45 @@ func restartIfStale(cmd *cobra.Command, hostURL *url.URL) (restarted bool, err e
 	}
 	// Force-remove if the socket is still lingering.
 	_ = os.Remove(hostURL.Host)
+	// The old server may have stopped listening but still be alive
+	// (it holds admAgent.exe open on Windows), which blocks a
+	// subsequent binary replacement/relaunch and makes upgrades fail
+	// until the process is killed by hand. Terminate it by PID so the
+	// executable lock is released before we spawn the new server.
+	killServerProcess(vi.Pid)
+	// Give the OS a moment to reclaim the socket/pipe after the
+	// process exits, so the relaunched server can bind cleanly.
+	for range 10 {
+		if _, err := os.Stat(hostURL.Host); errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		select {
+		case <-cmd.Context().Done():
+			return true, cmd.Context().Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	_ = os.Remove(hostURL.Host)
 	return true, nil
+}
+
+// killServerProcess terminates the process with the given PID. It is
+// best-effort: errors (e.g. the process already exited) are ignored
+// because the caller only cares that the process is no longer running
+// and no longer holding its executable open. On Windows this releases
+// the exclusive lock on admAgent.exe so an upgraded binary can replace
+// it.
+func killServerProcess(pid int) {
+	if pid <= 0 {
+		return
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return
+	}
+	if err := p.Kill(); err != nil {
+		slog.Debug("Failed to kill stale server process", "pid", pid, "error", err)
+	}
 }
 
 var safeNameRegexp = regexp.MustCompile(`[^a-zA-Z0-9._-]`)

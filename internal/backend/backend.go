@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -666,6 +667,12 @@ func (b *Backend) VersionInfo() proto.VersionInfo {
 		BuildID:   version.BuildID,
 		GoVersion: runtime.Version(),
 		Platform:  fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
+		// Expose the PID so an upgrader can terminate this exact
+		// process before replacing the binary. On Windows a running
+		// process holds an exclusive lock on its executable, so the
+		// lock must be released (process killed) for an upgrade to
+		// succeed while the server is live.
+		Pid: os.Getpid(),
 	}
 }
 

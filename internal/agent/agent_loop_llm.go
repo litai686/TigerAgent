@@ -567,7 +567,20 @@ func fantasyMessagesToLLM(msgs []fantasy.Message) []llm.Message {
 	out := make([]llm.Message, 0, len(msgs))
 	for _, m := range msgs {
 		if m.Role == fantasy.MessageRoleTool {
-			out = append(out, llm.Message{Role: llm.RoleTool, RawText: fantasyToolResultText(m)})
+			lm := llm.Message{Role: llm.RoleTool, RawText: fantasyToolResultText(m)}
+			// The ToolCallID on a tool result message is critical for
+			// pairing it with the corresponding assistant tool call.
+			// normalizeMessagesForWire uses it to avoid injecting a
+			// synthetic "interrupted" result for tool calls that actually
+			// completed. fantasyToolResultText discards it, so copy the
+			// first ToolResultPart's ToolCallID into the llm.Message.
+			for _, p := range m.Content {
+				if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](p); ok && tr.ToolCallID != "" {
+					lm.ToolCallID = tr.ToolCallID
+					break
+				}
+			}
+			out = append(out, lm)
 			continue
 		}
 

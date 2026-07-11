@@ -11,14 +11,15 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Default values for the client.
 const (
-	defaultMaxRetries = 3
-	defaultTimeout    = 5 * time.Minute
-	defaultAPIPath    = "/chat/completions"
+	defaultMaxRetries  = 3
+	defaultIdleTimeout = 5 * time.Minute
+	defaultAPIPath     = "/chat/completions"
 )
 
 // Client talks to an OpenAI-compatible /chat/completions endpoint.
@@ -69,7 +70,10 @@ func WithHTTPClient(h *http.Client) Option {
 // WithMaxRetries sets the maximum number of retries on retryable failures.
 func WithMaxRetries(n int) Option { return func(c *Client) { c.maxRetries = n } }
 
-// WithTimeout sets the per-request timeout.
+// WithTimeout sets the idle timeout for streaming responses: the maximum gap
+// allowed between consecutive chunks. A stalled stream (server alive but not
+// producing tokens) is aborted after this duration, while a slow but active
+// stream may run for any length of time. Pass <=0 to disable the idle timeout.
 func WithTimeout(d time.Duration) Option { return func(c *Client) { c.timeout = d } }
 
 // New constructs an OpenAI-compatible Client. baseURL should be the API root
@@ -77,14 +81,18 @@ func WithTimeout(d time.Duration) Option { return func(c *Client) { c.timeout = 
 // local endpoints.
 func New(baseURL, apiKey string, opts ...Option) *Client {
 	c := &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		apiPath:    defaultAPIPath,
-		apiKey:     apiKey,
-		headers:    map[string]string{},
-		extraBody:  map[string]any{},
-		httpClient: &http.Client{Timeout: defaultTimeout},
+		baseURL:   strings.TrimRight(baseURL, "/"),
+		apiPath:   defaultAPIPath,
+		apiKey:    apiKey,
+		headers:   map[string]string{},
+		extraBody: map[string]any{},
+		// No overall request timeout: for streaming responses the body read
+		// must not be capped by a total deadline (slow local models can take
+		// many minutes to generate). Stalled streams are instead handled by
+		// the idle timeout in doStream.
+		httpClient: &http.Client{Timeout: 0},
 		maxRetries: defaultMaxRetries,
-		timeout:    defaultTimeout,
+		timeout:    defaultIdleTimeout,
 	}
 	for _, o := range opts {
 		o(c)
@@ -158,6 +166,73 @@ func (c *Client) buildBody(req any) ([]byte, error) {
 	return merged, nil
 }
 
+// idleTimeoutReader aborts a streaming body read if no data arrives within
+// idle. Unlike http.Client.Timeout, it does not cap the total transfer time,
+// so a slow but continuously-producing stream is never cut off. When the idle
+// deadline elapses it interrupts the blocked Read by closing the underlying
+// ReadCloser.
+type idleTimeoutReader struct {
+	rc    io.ReadCloser
+	idle  time.Duration
+	mu    sync.Mutex
+	timer *time.Timer
+	done  bool
+}
+
+func newIdleTimeoutReader(rc io.ReadCloser, idle time.Duration) *idleTimeoutReader {
+	r := &idleTimeoutReader{rc: rc, idle: idle}
+	r.reset()
+	return r
+}
+
+// reset restarts the idle timer. It is called after every successful read.
+func (r *idleTimeoutReader) reset() {
+	if r.idle <= 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.done {
+		return
+	}
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	r.timer = time.AfterFunc(r.idle, func() {
+		r.mu.Lock()
+		r.done = true
+		r.mu.Unlock()
+		// Interrupt the blocked Read by closing the body.
+		_ = r.rc.Close()
+	})
+}
+
+// stop cancels the idle timer without closing the body.
+func (r *idleTimeoutReader) stop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.done = true
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+}
+
+func (r *idleTimeoutReader) Read(p []byte) (int, error) {
+	n, err := r.rc.Read(p)
+	if err == nil {
+		// Activity on the stream: restart the idle timer.
+		r.reset()
+		return n, nil
+	}
+	r.mu.Lock()
+	idle := r.done
+	r.mu.Unlock()
+	if idle {
+		return n, fmt.Errorf("stream idle timeout exceeded after %s", r.idle)
+	}
+	return n, err
+}
+
 // doStream performs a single HTTP request and processes the SSE stream.
 func (c *Client) doStream(ctx context.Context, body []byte, h Handlers) (StepResult, error) {
 	url := c.baseURL + c.apiPath
@@ -188,7 +263,12 @@ func (c *Client) doStream(ctx context.Context, body []byte, h Handlers) (StepRes
 		return StepResult{}, readError(resp)
 	}
 
-	return c.consumeSSE(resp.Body, h)
+	// Wrap the body with an idle timeout so a stalled stream is aborted, while
+	// a slow-but-active stream can run for any length of time. http.Client has
+	// no overall timeout (set to 0 in New), so this is the only transfer guard.
+	idle := newIdleTimeoutReader(resp.Body, c.timeout)
+	defer idle.stop()
+	return c.consumeSSE(idle, h)
 }
 
 // consumeSSE reads the event stream, dispatches to handlers, and returns the
@@ -357,7 +437,7 @@ type openAIChunk struct {
 			Content   string `json:"content"`
 			Reasoning string `json:"reasoning_content"`
 			ToolCalls []struct {
-				Index    int `json:"index"`
+				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
 					Name      string `json:"name"`
