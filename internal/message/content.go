@@ -286,6 +286,19 @@ func (m *Message) AppendContent(delta string) {
 	}
 }
 
+// PrependContent inserts delta at the front of the message's text content,
+// creating a TextContent part if none exists. Used to inject a protected
+// anchor block ahead of a compressed summary so it always leads the context.
+func (m *Message) PrependContent(delta string) {
+	for i, part := range m.Parts {
+		if c, ok := part.(TextContent); ok {
+			m.Parts[i] = TextContent{Text: delta + c.Text}
+			return
+		}
+	}
+	m.Parts = append([]ContentPart{TextContent{Text: delta}}, m.Parts...)
+}
+
 func (m *Message) AppendReasoningContent(delta string) {
 	found := false
 	for i, part := range m.Parts {

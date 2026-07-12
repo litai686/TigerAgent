@@ -141,11 +141,22 @@ func (a *sessionAgent) runMainLoopWithLLM(
 		// Compose the request: optional prompt prefix, system prompt, then the
 		// running conversation. Provider options / cache control are ignored for
 		// the OpenAI-compatible transport.
-		stepMessages := make([]llm.Message, 0, len(messages)+2+len(nudges))
+		stepMessages := make([]llm.Message, 0, len(messages)+3+len(nudges))
 		if promptPrefix != "" {
 			stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: promptPrefix})
 		}
 		stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: systemPrompt})
+
+		// ---- Rail 3 auto-recall ----
+		// Re-surface compressed-away history relevant to the current user
+		// request so the Salience Gate's archived detail is not lost. The query
+		// is the latest user message; the recall is recomputed every step and
+		// injected as a wire-only system message (never persisted), keeping
+		// working memory lean while still giving the model its lost context.
+		if recalled := a.recallContextForStep(call.SessionID, messages); recalled != "" {
+			stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: recalled})
+		}
+
 		stepMessages = append(stepMessages, normalizeMessagesForWire(messages)...)
 		stepMessages = append(stepMessages, nudges...)
 
@@ -556,6 +567,47 @@ func (a *sessionAgent) buildCurrentUserMessage(call SessionAgentCall, files []fa
 	}
 	msg.Content = parts
 	return msg
+}
+
+// recallContextForStep returns a formatted system-message body containing the
+// most relevant archived history for the current user request, or "" when
+// recall is disabled, no manager is wired, or nothing has been archived yet.
+func (a *sessionAgent) recallContextForStep(sessionID string, messages []llm.Message) string {
+	if a.disableContextRecall || a.ctxMgr == nil {
+		return ""
+	}
+	q := latestUserQuery(messages)
+	if q == "" {
+		return ""
+	}
+	k := a.contextRecallK
+	if k <= 0 {
+		k = 4
+	}
+	text := a.ctxMgr.RecallText(sessionID, q, k)
+	if text == "" {
+		return ""
+	}
+	return "## Recalled archived history (Rail 3)\n" +
+		"The following context was compressed earlier in this session. It may be relevant to the current request; use it if helpful:\n\n" + text
+}
+
+// latestUserQuery returns the text of the most recent user-role message in the
+// running conversation. That message is the user's actual request and becomes
+// the auto-recall query (tool results and assistant turns are ignored so the
+// recall stays aligned with the user's intent across multi-step runs).
+func latestUserQuery(messages []llm.Message) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		if m.Role != llm.RoleUser {
+			continue
+		}
+		if m.RawText != "" {
+			return m.RawText
+		}
+		return contentText(m.Content)
+	}
+	return ""
 }
 
 // fantasyMessagesToLLM converts a fantasy message history into the llm wire

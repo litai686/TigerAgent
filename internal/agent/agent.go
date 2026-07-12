@@ -26,6 +26,7 @@ import (
 	"github.com/admAgent/admAgent/internal/agent/tools"
 	"github.com/admAgent/admAgent/internal/agent/tools/mcp"
 	"github.com/admAgent/admAgent/internal/config"
+	railctx "github.com/admAgent/admAgent/internal/context"
 	"github.com/admAgent/admAgent/internal/csync"
 	"github.com/admAgent/admAgent/internal/llm"
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
@@ -187,6 +188,19 @@ type sessionAgent struct {
 	notify                      pubsub.Publisher[notify.Notification]
 	runComplete                 pubsub.Publisher[notify.RunComplete]
 
+	// ctxMgr owns the five-rail context architecture (Rail 0 protected
+	// anchors, Rail 3 retrieval index, Rail 4 externalized state). The
+	// Salience Gate runs through it before every summarization so
+	// low-frequency / high-stakes facts survive compression.
+	ctxMgr *railctx.Manager
+
+	// disableContextRecall turns off the automatic Rail 3 recall injection
+	// that re-surfaces compressed-away history for the current request.
+	disableContextRecall bool
+	// contextRecallK caps how many archived history entries Rail 3
+	// auto-recall injects per generation step. 0 selects a sensible default.
+	contextRecallK int
+
 	messageQueue   *csync.Map[string, []SessionAgentCall]
 	activeRequests *csync.Map[string, context.CancelFunc]
 
@@ -247,6 +261,8 @@ type SessionAgentOptions struct {
 	SummarizeTierRatioRecent    float64
 	SummarizeTierRatioOld       float64
 	IsYolo                      bool
+	DisableContextRecall        bool
+	ContextRecallK              int
 	Sessions                    session.Service
 	Messages                    message.Service
 	Tools                       []fantasy.AgentTool
@@ -277,10 +293,13 @@ func NewSessionAgent(
 		summarizeKeepRecent:         opts.SummarizeKeepRecent,
 		summarizeTierRatioRecent:    opts.SummarizeTierRatioRecent,
 		summarizeTierRatioOld:       opts.SummarizeTierRatioOld,
+		disableContextRecall:        opts.DisableContextRecall,
+		contextRecallK:              opts.ContextRecallK,
 		tools:                       csync.NewSliceFrom(opts.Tools),
 		isYolo:                      opts.IsYolo,
 		notify:                      opts.Notify,
 		runComplete:                 opts.RunComplete,
+		ctxMgr:                      railctx.NewManager(),
 		messageQueue:                csync.NewMap[string, []SessionAgentCall](),
 		activeRequests:              csync.NewMap[string, context.CancelFunc](),
 		dispatchMu:                  csync.NewMap[string, *sync.Mutex](),
@@ -1170,6 +1189,13 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			"session", sessionID, "messages", len(msgs))
 		return nil
 	}
+
+	// Rail 0 + Rail 3: run the Salience Gate before compressing oldMsgs.
+	// Protected anchors (constraints/goals/decisions/facts) are promoted into
+	// the never-compress store; the full text is archived into the retrieval
+	// index so compressed-away detail stays recallable.
+	anchorBlock := a.ctxMgr.Compact(sessionID, oldMsgs)
+
 	// Verbatim tail = original task goal + trailing recent window.
 	recentMsgs := make([]message.Message, 0, recentCount+1)
 	recentMsgs = append(recentMsgs, msgs[firstUserIdx])
@@ -1269,6 +1295,15 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	summaryMessage.AddFinish(message.FinishReasonEndTurn, "", "")
 	if err = a.messages.Update(genCtx, summaryMessage); err != nil {
 		return err
+	}
+
+	// Rail 0: pin the protected anchors at the front of the summary so they
+	// survive deletion of the original history and persist across resumes.
+	if anchorBlock != "" {
+		summaryMessage.PrependContent("---\n" + anchorBlock + "\n---\n")
+		if err = a.messages.Update(genCtx, summaryMessage); err != nil {
+			return err
+		}
 	}
 
 	usage := fantasy.Usage{
@@ -1792,6 +1827,10 @@ func (a *sessionAgent) getSessionMessages(ctx context.Context, session session.S
 			kept = append(kept, msgs[:summaryMsgIndex]...)
 			kept = append(kept, msgs[summaryMsgIndex+1:]...)
 			msgs = kept
+			// Rail 0: repopulate protected anchors from the persisted anchor
+			// block so they survive process restarts and accumulate across
+			// multiple summarizations. Idempotent (dedupe by key).
+			a.ctxMgr.Anchors.Merge(railctx.ParseAnchorsFromText(msgs[0].Content().Text))
 			msgs[0].Role = message.User
 		}
 	}
