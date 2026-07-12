@@ -1147,12 +1147,10 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "large-model", large.Model)
 		require.Equal(t, "openai", large.Provider)
-		require.Equal(t, int64(1000), large.MaxTokens)
 		// In the config-driven model, both large and small default to the
 		// provider's first model.
 		require.Equal(t, "large-model", small.Model)
 		require.Equal(t, "openai", small.Provider)
-		require.Equal(t, int64(1000), small.MaxTokens)
 	})
 	t.Run("should error if no providers configured", func(t *testing.T) {
 		cfg := &Config{
@@ -1236,10 +1234,8 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "model", large.Model)
 		require.Equal(t, "custom", large.Provider)
-		require.Equal(t, int64(600), large.MaxTokens)
 		require.Equal(t, "model", small.Model)
 		require.Equal(t, "custom", small.Provider)
-		require.Equal(t, int64(600), small.MaxTokens)
 	})
 
 	t.Run("should fail if no model configured", func(t *testing.T) {
@@ -1302,10 +1298,8 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		// The alphabetically-first enabled provider (custom) is used.
 		require.Equal(t, "large-model", large.Model)
 		require.Equal(t, "custom", large.Provider)
-		require.Equal(t, int64(1000), large.MaxTokens)
 		require.Equal(t, "large-model", small.Model)
 		require.Equal(t, "custom", small.Provider)
-		require.Equal(t, int64(1000), small.MaxTokens)
 	})
 }
 
@@ -1573,11 +1567,9 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		small := cfg.Models[SelectedModelTypeSmall]
 		require.Equal(t, "larger-model", large.Model)
 		require.Equal(t, "openai", large.Provider)
-		require.Equal(t, int64(2000), large.MaxTokens)
 		// Small is not configured, so it falls back to the provider's first model.
 		require.Equal(t, "larger-model", small.Model)
 		require.Equal(t, "openai", small.Provider)
-		require.Equal(t, int64(2000), small.MaxTokens)
 	})
 	t.Run("should be possible to use multiple providers", func(t *testing.T) {
 		cfg := &Config{
@@ -1615,9 +1607,8 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 			}),
 			Models: map[SelectedModelType]SelectedModel{
 				"small": {
-					Model:     "a-small-model",
-					Provider:  "zanthropic",
-					MaxTokens: 300,
+					Model:    "a-small-model",
+					Provider: "zanthropic",
 				},
 			},
 		}
@@ -1635,52 +1626,10 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		small := cfg.Models[SelectedModelTypeSmall]
 		require.Equal(t, "large-model", large.Model)
 		require.Equal(t, "openai", large.Provider)
-		require.Equal(t, int64(1000), large.MaxTokens)
 		require.Equal(t, "a-small-model", small.Model)
 		require.Equal(t, "zanthropic", small.Provider)
-		require.Equal(t, int64(300), small.MaxTokens)
 	})
 
-	t.Run("should override the max tokens only", func(t *testing.T) {
-		cfg := &Config{
-			Providers: csync.NewMapFrom(map[string]ProviderConfig{
-				"openai": {
-					ID:      "openai",
-					APIKey:  "abc",
-					BaseURL: "https://api.openai.com/v1",
-					Models: []ModelInfo{
-						{
-							ID:               "large-model",
-							DefaultMaxTokens: 1000,
-						},
-						{
-							ID:               "small-model",
-							DefaultMaxTokens: 500,
-						},
-					},
-				},
-			}),
-			Models: map[SelectedModelType]SelectedModel{
-				"large": {
-					MaxTokens: 100,
-				},
-			},
-		}
-		cfg.setDefaults("/tmp", "")
-		env := env.NewFromMap(map[string]string{})
-		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
-		require.NoError(t, err)
-
-		resolved, resolveErr := resolveSelectedModels(cfg)
-		require.NoError(t, resolveErr)
-		cfg.Models[SelectedModelTypeLarge] = resolved.Large
-		cfg.Models[SelectedModelTypeSmall] = resolved.Small
-		large := cfg.Models[SelectedModelTypeLarge]
-		require.Equal(t, "large-model", large.Model)
-		require.Equal(t, "openai", large.Provider)
-		require.Equal(t, int64(100), large.MaxTokens)
-	})
 	t.Run("resolve and persist fallback under writeMu does not deadlock", func(t *testing.T) {
 		dir := t.TempDir()
 		globalPath := filepath.Join(dir, "admAgent.json")

@@ -499,7 +499,6 @@ func (app *App) GetDefaultSmallModel(providerID string) config.SelectedModel {
 	return config.SelectedModel{
 		Provider:        providerID,
 		Model:           defaultSmallModelID,
-		MaxTokens:       model.DefaultMaxTokens,
 		ReasoningEffort: model.DefaultReasoningEffort,
 	}
 }

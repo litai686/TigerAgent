@@ -41,10 +41,16 @@ import (
 const (
 	DefaultSessionName = "Untitled Session"
 
-	// Constants for auto-summarization thresholds
-	largeContextWindowThreshold = 200_000
-	largeContextWindowBuffer    = 20_000
-	smallContextWindowRatio     = 0.4
+	// contextLimitRatio is the sole context-window rule: 70% of the model's
+	// context window is the hard ceiling for all input (system prompt +
+	// history + recall + tool results). The remaining 30% is reserved for
+	// model output. When committed tokens exceed this limit, summarization
+	// is triggered.
+	contextLimitRatio = 0.70
+
+	// Internal derivation constants (not user-configurable).
+	tierRatioRecent = 0.4  // near-half compression retention
+	tierRatioOld    = 0.15 // ancient-half compression retention
 
 	// maxSummarizeResumes bounds how many times a single turn may be
 	// re-queued after a summarize-triggered interruption. Without this cap a
@@ -62,6 +68,75 @@ const (
 	// settle, producing the infinite loop.
 	summarizeResumeNote = "The previous session was interrupted because it got too long; resume the original task."
 )
+
+// deriveKeepRecent returns the number of trailing messages kept verbatim
+// during summarization, scaled by context window. Clamped to [4, 12].
+func deriveKeepRecent(cw int64) int {
+	if cw <= 0 {
+		cw = 65536
+	}
+	k := int(cw / 8192)
+	if k < 4 {
+		k = 4
+	}
+	if k > 12 {
+		k = 12
+	}
+	return k
+}
+
+// deriveSummaryMaxTokens returns the hard cap on summary output tokens,
+// ~5% of context window, capped at 3072, floored at 512.
+func deriveSummaryMaxTokens(cw int64) int {
+	if cw <= 0 {
+		cw = 65536
+	}
+	m := int(float64(cw) * 0.05)
+	if m > 3072 {
+		m = 3072
+	}
+	if m < 512 {
+		m = 512
+	}
+	return m
+}
+
+// deriveToolResultMaxTokens returns the cap for compressed tool result
+// output, ~3% of context window, capped at 2000, floored at 512.
+func deriveToolResultMaxTokens(cw int64) int {
+	if cw <= 0 {
+		cw = 65536
+	}
+	m := int(float64(cw) * 0.03)
+	if m > 2000 {
+		m = 2000
+	}
+	if m < 512 {
+		m = 512
+	}
+	return m
+}
+
+// deriveToolResultCompressThreshold returns the token count above which a
+// tool result is compressed at ingress, ~12% of context window, min 2000.
+func deriveToolResultCompressThreshold(cw int64) int {
+	if cw <= 0 {
+		cw = 65536
+	}
+	t := int(float64(cw) * 0.12)
+	if t < 2000 {
+		t = 2000
+	}
+	return t
+}
+
+// contextLimit returns the 70% input ceiling for the given context window.
+func contextLimit(cw int64) int64 {
+	if cw <= 0 {
+		cw = 65536
+	}
+	return int64(float64(cw) * contextLimitRatio)
+}
 
 var userAgent = fmt.Sprintf("Charm-admAgent/%s (https://charm.land/admAgent)", version.Version)
 
@@ -169,24 +244,14 @@ type sessionAgent struct {
 	systemPrompt       *csync.Value[string]
 	tools              *csync.Slice[fantasy.AgentTool]
 
-	isSubAgent                  bool
-	sessions                    session.Service
-	messages                    message.Service
-	disableAutoSummarize        bool
-	summarizeRatio              float64
-	summaryRatio                float64
-	summaryMaxTokens            int
-	toolResultCompressEnabled   bool
-	toolResultCompressThreshold int
-	toolResultMaxTokens         int
-	disableNarrativeStopRetry   bool
-	maxNarrativeStopRetries     int
-	summarizeKeepRecent         int
-	summarizeTierRatioRecent    float64
-	summarizeTierRatioOld       float64
-	isYolo                      bool
-	notify                      pubsub.Publisher[notify.Notification]
-	runComplete                 pubsub.Publisher[notify.RunComplete]
+	isSubAgent                bool
+	sessions                  session.Service
+	messages                  message.Service
+	disableNarrativeStopRetry bool
+	maxNarrativeStopRetries   int
+	isYolo                    bool
+	notify                    pubsub.Publisher[notify.Notification]
+	runComplete               pubsub.Publisher[notify.RunComplete]
 
 	// ctxMgr owns the five-rail context architecture (Rail 0 protected
 	// anchors, Rail 3 retrieval index, Rail 4 externalized state). The
@@ -194,12 +259,9 @@ type sessionAgent struct {
 	// low-frequency / high-stakes facts survive compression.
 	ctxMgr *railctx.Manager
 
-	// disableContextRecall turns off the automatic Rail 3 recall injection
-	// that re-surfaces compressed-away history for the current request.
-	disableContextRecall bool
-	// contextRecallK caps how many archived history entries Rail 3
-	// auto-recall injects per generation step. 0 selects a sensible default.
-	contextRecallK int
+	// maxToolCallsPerStep caps how many tool calls a single model response may
+	// produce (see SessionAgentOptions.MaxToolCallsPerStep). 0 = default.
+	maxToolCallsPerStep int
 
 	messageQueue   *csync.Map[string, []SessionAgentCall]
 	activeRequests *csync.Map[string, context.CancelFunc]
@@ -243,68 +305,97 @@ type sessionAgent struct {
 }
 
 type SessionAgentOptions struct {
-	LargeModel                  Model
-	SmallModel                  Model
-	SystemPromptPrefix          string
-	SystemPrompt                string
-	IsSubAgent                  bool
-	DisableAutoSummarize        bool
-	SummarizeRatio              float64
-	SummaryRatio                float64
-	SummaryMaxTokens            int
-	ToolResultCompressEnabled   bool
-	ToolResultCompressThreshold int
-	ToolResultMaxTokens         int
-	DisableNarrativeStopRetry   bool
-	MaxNarrativeStopRetries     int
-	SummarizeKeepRecent         int
-	SummarizeTierRatioRecent    float64
-	SummarizeTierRatioOld       float64
-	IsYolo                      bool
-	DisableContextRecall        bool
-	ContextRecallK              int
-	Sessions                    session.Service
-	Messages                    message.Service
-	Tools                       []fantasy.AgentTool
-	Notify                      pubsub.Publisher[notify.Notification]
-	RunComplete                 pubsub.Publisher[notify.RunComplete]
+	LargeModel                Model
+	SmallModel                Model
+	SystemPromptPrefix        string
+	SystemPrompt              string
+	IsSubAgent                bool
+	DisableNarrativeStopRetry bool
+	MaxNarrativeStopRetries   int
+	IsYolo                    bool
+	// MaxToolCallsPerStep caps how many tool calls a single model response may
+	// produce. Local / small models that emit a huge batch in one turn easily
+	// blow their output token budget and get truncated mid-call, which cascades
+	// into malformed JSON, orphaned tool calls, and summarize thrash. Capping
+	// the batch forces the work to spread across more (bounded) steps. 0 = use
+	// the default (maxToolCallsPerStepDefault).
+	MaxToolCallsPerStep int
+	ContextDataDir      string
+	// Expander, when non-nil, enables LLM query expansion for Rail 3 recall
+	// (the no-embedding answer to paraphrase recall). Nil keeps the single
+	// query recall path and is the default.
+	Expander    railctx.QueryExpander
+	Sessions    session.Service
+	Messages    message.Service
+	Tools       []fantasy.AgentTool
+	Notify      pubsub.Publisher[notify.Notification]
+	RunComplete pubsub.Publisher[notify.RunComplete]
+}
+
+// newContextManager builds the five-rail context manager, attaching a durable
+// SQLite store (rail3.db beside admAgent.db) when a data directory is
+// configured so Rail 3 recall survives restarts. A missing or unwritable store
+// degrades to in-memory recall rather than failing the session.
+func newContextManager(dataDir string) *railctx.Manager {
+	var store railctx.EntryStore
+	if dataDir != "" {
+		if st, err := railctx.NewSQLiteStore(dataDir); err == nil {
+			store = st
+		} else {
+			slog.Error("Agent: failed to open rail3 store; falling back to in-memory recall",
+				"dir", dataDir, "error", err)
+		}
+	}
+	return railctx.NewManagerWithStore(store)
+}
+
+// buildContextManager constructs the context manager and runs a best-effort
+// reconcile so orphaned Rail 3 archives (from any past accident) self-heal.
+func buildContextManager(opts SessionAgentOptions) *railctx.Manager {
+	mgr := newContextManager(opts.ContextDataDir)
+	if opts.Expander != nil {
+		mgr.SetExpander(opts.Expander)
+	}
+	if mgr.Store != nil && opts.Sessions != nil {
+		if sessions, err := opts.Sessions.List(context.Background()); err == nil {
+			valid := make([]string, 0, len(sessions))
+			for _, s := range sessions {
+				valid = append(valid, s.ID)
+			}
+			if n, err := mgr.Reconcile(valid); err != nil {
+				slog.Error("Agent: rail3 reconcile failed; orphans may remain", "error", err)
+			} else if n > 0 {
+				slog.Info("Agent: pruned orphaned rail3 entries from deleted sessions", "count", n)
+			}
+		}
+	}
+	return mgr
 }
 
 func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	return &sessionAgent{
-		largeModel:                  csync.NewValue(opts.LargeModel),
-		smallModel:                  csync.NewValue(opts.SmallModel),
-		systemPromptPrefix:          csync.NewValue(opts.SystemPromptPrefix),
-		systemPrompt:                csync.NewValue(opts.SystemPrompt),
-		isSubAgent:                  opts.IsSubAgent,
-		sessions:                    opts.Sessions,
-		messages:                    opts.Messages,
-		disableAutoSummarize:        opts.DisableAutoSummarize,
-		summarizeRatio:              opts.SummarizeRatio,
-		summaryRatio:                opts.SummaryRatio,
-		summaryMaxTokens:            opts.SummaryMaxTokens,
-		toolResultCompressEnabled:   opts.ToolResultCompressEnabled,
-		toolResultCompressThreshold: opts.ToolResultCompressThreshold,
-		toolResultMaxTokens:         opts.ToolResultMaxTokens,
-		disableNarrativeStopRetry:   opts.DisableNarrativeStopRetry,
-		maxNarrativeStopRetries:     opts.MaxNarrativeStopRetries,
-		summarizeKeepRecent:         opts.SummarizeKeepRecent,
-		summarizeTierRatioRecent:    opts.SummarizeTierRatioRecent,
-		summarizeTierRatioOld:       opts.SummarizeTierRatioOld,
-		disableContextRecall:        opts.DisableContextRecall,
-		contextRecallK:              opts.ContextRecallK,
-		tools:                       csync.NewSliceFrom(opts.Tools),
-		isYolo:                      opts.IsYolo,
-		notify:                      opts.Notify,
-		runComplete:                 opts.RunComplete,
-		ctxMgr:                      railctx.NewManager(),
-		messageQueue:                csync.NewMap[string, []SessionAgentCall](),
-		activeRequests:              csync.NewMap[string, context.CancelFunc](),
-		dispatchMu:                  csync.NewMap[string, *sync.Mutex](),
-		acceptedRuns:                csync.NewMap[string, int](),
-		cancelMark:                  csync.NewMap[string, uint64](),
+		largeModel:                csync.NewValue(opts.LargeModel),
+		smallModel:                csync.NewValue(opts.SmallModel),
+		systemPromptPrefix:        csync.NewValue(opts.SystemPromptPrefix),
+		systemPrompt:              csync.NewValue(opts.SystemPrompt),
+		isSubAgent:                opts.IsSubAgent,
+		sessions:                  opts.Sessions,
+		messages:                  opts.Messages,
+		disableNarrativeStopRetry: opts.DisableNarrativeStopRetry,
+		maxNarrativeStopRetries:   opts.MaxNarrativeStopRetries,
+		maxToolCallsPerStep:       opts.MaxToolCallsPerStep,
+		tools:                     csync.NewSliceFrom(opts.Tools),
+		isYolo:                    opts.IsYolo,
+		notify:                    opts.Notify,
+		runComplete:               opts.RunComplete,
+		ctxMgr:                    buildContextManager(opts),
+		messageQueue:              csync.NewMap[string, []SessionAgentCall](),
+		activeRequests:            csync.NewMap[string, context.CancelFunc](),
+		dispatchMu:                csync.NewMap[string, *sync.Mutex](),
+		acceptedRuns:              csync.NewMap[string, int](),
+		cancelMark:                csync.NewMap[string, uint64](),
 	}
 }
 
@@ -971,7 +1062,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				// compressed below the guard threshold (oversized prompt or a
 				// "narrate and stop" model filling the kept-recent tail), so
 				// stop re-queuing and let the turn end instead of hanging.
-				slog.Warn("agent loop: exceeded max summarize resumes; ending turn to avoid infinite loop",
+				slog.Warn("Agent loop: exceeded max summarize resumes; ending turn to avoid infinite loop",
 					"session", call.SessionID, "max", maxSummarizeResumes)
 			} else {
 				existing, ok := a.messageQueue.Get(call.SessionID)
@@ -1167,10 +1258,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			break
 		}
 	}
-	recentCount := a.summarizeKeepRecent
-	if recentCount <= 0 {
-		recentCount = 6 // trailing window ~ last 2-3 tool-call rounds
-	}
+	recentCount := deriveKeepRecent(largeModel.ModelInfo.ContextWindow)
 	// Trailing window must never swallow the task goal.
 	if recentCount > len(msgs)-firstUserIdx-1 {
 		recentCount = len(msgs) - firstUserIdx - 1
@@ -1185,7 +1273,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		// Only the task goal plus a small recent tail remain; nothing older to
 		// compress. Bail so we never fold the just-returned context into a
 		// summary.
-		slog.Info("agent: summarize skipped, nothing older to compress",
+		slog.Info("Agent: summarize skipped, nothing older to compress",
 			"session", sessionID, "messages", len(msgs))
 		return nil
 	}
@@ -1249,18 +1337,9 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		midMsgs = oldMsgs
 	}
 
-	tierRecentRatio := a.summarizeTierRatioRecent
-	if tierRecentRatio <= 0 {
-		tierRecentRatio = 0.4
-	}
-	tierOldRatio := a.summarizeTierRatioOld
-	if tierOldRatio <= 0 {
-		tierOldRatio = 0.15
-	}
-	summaryMax := a.summaryMaxTokens
-	if summaryMax <= 0 {
-		summaryMax = 3072
-	}
+	tierRecentRatio := tierRatioRecent
+	tierOldRatio := tierRatioOld
+	summaryMax := deriveSummaryMaxTokens(largeModel.ModelInfo.ContextWindow)
 
 	var totalUsage fantasy.Usage
 	basePrompt := buildSummaryPrompt(currentSession.Todos)
@@ -1335,20 +1414,23 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			postHistoryTokens += approxTokenCount(m.Content().Text) +
 				approxTokenCount(m.ReasoningContent().String())
 		}
-		// Overhead = summarize-request prompt tokens minus the pre-compression
-		// history we just compressed. This approximates the system prompt +
-		// tool schemas that every main-loop request also carries, so the
-		// estimate lands on the safe (slightly over-counting) side.
-		overhead := usage.InputTokens - oldHistoryTokens
-		if overhead < 0 {
-			overhead = 0
-		}
-		currentSession.PromptTokens = postHistoryTokens + overhead
+		// Post-compression request estimate: the conversation history that
+		// survives compression plus the fixed system prompt + prompt prefix
+		// every main-loop request carries. This must NOT be derived from the
+		// summarize call's own input tokens: the layered summarize re-ingests
+		// the whole context (system prompt + tool schemas + recent tail) across
+		// every tier, so its input can be far larger than the next main-loop
+		// request. Using it here kept currentSession.PromptTokens above the
+		// auto-summarize guard threshold after every compression, so the guard
+		// re-fired on the next step, summarize ran again, used grew further,
+		// and the turn looped until maxSummarizeResumes killed it (see
+		// agent_loop_llm.go guard + Run).
+		currentSession.PromptTokens = a.estimatePostSummarizePromptTokens(postHistoryTokens)
 		currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
 		// The compressed history is now the live context; reflect it in the
 		// current-context signal the TUI displays.
-		currentSession.ContextTokens = postHistoryTokens + overhead
-		slog.Info("agent: layered summarize complete",
+		currentSession.ContextTokens = a.estimatePostSummarizePromptTokens(postHistoryTokens)
+		slog.Info("Agent: layered summarize complete",
 			"session", sessionID,
 			"recent_kept", len(recentMsgs),
 			"old_compressed", len(oldMsgs),
@@ -1409,11 +1491,16 @@ func (a *sessionAgent) summarizeInto(
 
 	aiMsgs, _ := a.preparePrompt(subset, largeModel.ModelInfo.SupportsImages)
 	llmMsgs := fantasyMessagesToLLM(aiMsgs)
-	stepMessages := make([]llm.Message, 0, len(llmMsgs)+3)
+	stepMessages := make([]llm.Message, 0, len(llmMsgs)+2)
+	// Fold the prompt prefix into the summary prompt so the request carries
+	// exactly one system message. llama.cpp-served models (e.g. CoPaw-Flash)
+	// reject a second system block with "System message must be at the
+	// beginning."
+	systemText := string(summaryPrompt)
 	if systemPromptPrefix != "" {
-		stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: systemPromptPrefix})
+		systemText = systemPromptPrefix + "\n\n" + systemText
 	}
-	stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: string(summaryPrompt)})
+	stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: systemText})
 	stepMessages = append(stepMessages, llmMsgs...)
 	stepMessages = append(stepMessages, llm.Message{Role: llm.RoleUser, RawText: userPrompt})
 
@@ -1487,10 +1574,7 @@ func (a *sessionAgent) compressToolResult(ctx context.Context, content string) (
 	if client == nil {
 		return "", fmt.Errorf("llm: model client is nil; cannot compress tool result")
 	}
-	maxTokens := a.toolResultMaxTokens
-	if maxTokens <= 0 {
-		maxTokens = 2000
-	}
+	maxTokens := deriveToolResultMaxTokens(largeModel.ModelInfo.ContextWindow)
 	maxTokens64 := int64(maxTokens)
 
 	// Split into verbatim head/tail + signal lines, and the bulk middle that
@@ -2038,6 +2122,26 @@ func summaryCompletionTokens(usage fantasy.Usage, summaryMessage message.Message
 	return approxTokenCount(summaryMessage.Content().Text) + approxTokenCount(summaryMessage.ReasoningContent().String())
 }
 
+// estimatePostSummarizePromptTokens returns the estimated input-token size of
+// the NEXT main-loop request after history compression: the surviving
+// conversation history (postHistoryTokens) plus the fixed system prompt and
+// prompt prefix every main-loop request carries on top of it.
+//
+// This deliberately ignores the summarize call's own input tokens. The layered
+// summarize re-ingests the whole context (system prompt + tool schemas + recent
+// tail) across every tier, so its cumulative input can be far larger than the
+// next real request. Estimating the post-summary token counter from those
+// summarize inputs kept currentSession.PromptTokens above the auto-summarize
+// guard threshold after every compression, so the guard re-fired on the next
+// step, summarize ran again, used grew further, and the turn looped until
+// maxSummarizeResumes killed it. Post-compression the request is genuinely
+// small, so the estimate must be small too.
+func (a *sessionAgent) estimatePostSummarizePromptTokens(postHistoryTokens int64) int64 {
+	return postHistoryTokens +
+		approxTokenCount(a.systemPrompt.Get()) +
+		approxTokenCount(a.systemPromptPrefix.Get())
+}
+
 func (a *sessionAgent) Cancel(sessionID string) {
 	// Serialize against the dispatch handoff in Run so the accepted ->
 	// (cancel-on-entry | queued | active) transition is atomic against
@@ -2364,15 +2468,107 @@ func providerRetryLogFields(err *fantasy.ProviderError, delay time.Duration) []a
 // Malformed input is replaced with an empty object to prevent
 // stuck conversations from truncated or malformed model output.
 // The second return value indicates whether sanitization occurred.
+// sanitizeToolInput ensures a tool-call argument string is valid JSON before
+// it reaches the tool. Provider output is occasionally malformed, most often
+// when a local model is truncated mid tool call by its output token limit:
+//
+//   - valid JSON is returned unchanged (clean, not flagged).
+//   - a truncated JSON object that can still be repaired (unterminated string
+//     or unbalanced braces, trailing comma) is salvaged and returned; the tool
+//     then executes normally with the best-effort repair instead of failing
+//     outright. It is NOT flagged as sanitized, so the downstream "arguments
+//     were not valid JSON" error override does not fire.
+//   - anything unrecoverable is replaced with "{}" and flagged, which makes the
+//     tool result report an argument error rather than crashing the loop.
 func sanitizeToolInput(toolName, toolCallID, input string) (string, bool) {
-	if !json.Valid([]byte(input)) {
+	if json.Valid([]byte(input)) {
+		return input, false
+	}
+	if repaired := salvageToolInputJSON(input); repaired != "" {
 		slog.Warn(
-			"Malformed tool call JSON from provider, replacing with empty object",
+			"Repaired truncated tool call JSON from provider",
 			"tool", toolName,
 			"id", toolCallID,
 			"input_len", len(input),
 		)
-		return "{}", true
+		return repaired, false
 	}
-	return input, false
+	slog.Warn(
+		"Malformed tool call JSON from provider, replacing with empty object",
+		"tool", toolName,
+		"id", toolCallID,
+		"input_len", len(input),
+	)
+	return "{}", true
+}
+
+// salvageToolInputJSON attempts to repair a JSON object that was truncated
+// mid-generation (e.g. the local model hit its output token limit while
+// streaming tool-call arguments). It closes any unterminated string and
+// balances unclosed braces, and tolerates a trailing comma left before the
+// closing brace. It returns "" if the input cannot be made valid, in which
+// case the caller falls back to an empty object.
+func salvageToolInputJSON(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) == 0 || s[0] != '{' {
+		return ""
+	}
+	if json.Valid([]byte(s)) {
+		return s
+	}
+	var sb strings.Builder
+	inString := false
+	escaped := false
+	depth := 0
+	for _, r := range s {
+		switch {
+		case escaped:
+			// The previous rune was a backslash; this one is part of the
+			// escape sequence and must not toggle string state.
+			escaped = false
+		case r == '\\':
+			escaped = true
+		case r == '"':
+			inString = !inString
+		case !inString && r == '{':
+			depth++
+		case !inString && r == '}':
+			depth--
+		}
+		sb.WriteRune(r)
+	}
+	if escaped {
+		// A backslash with no following character means the escape sequence
+		// was truncated mid-stream. Drop the dangling backslash; the string is
+		// still logically open, so we close it below.
+		b := []rune(sb.String())
+		if len(b) > 0 && b[len(b)-1] == '\\' {
+			b = b[:len(b)-1]
+			sb.Reset()
+			for _, r := range b {
+				sb.WriteRune(r)
+			}
+		}
+		inString = true
+	}
+	if inString {
+		// Close the dangling string so the value is well-formed.
+		sb.WriteRune('"')
+	}
+	out := strings.TrimRight(sb.String(), " \t\r\n")
+	if strings.HasSuffix(out, ",") {
+		// Drop a trailing comma left before the closing brace.
+		out = out[:len(out)-1]
+	} else if strings.HasSuffix(out, ",}") {
+		// Drop a comma left directly before an already-present closing brace.
+		out = out[:len(out)-2] + "}"
+	}
+	for depth > 0 {
+		out += "}"
+		depth--
+	}
+	if json.Valid([]byte(out)) {
+		return out
+	}
+	return ""
 }

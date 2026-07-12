@@ -83,7 +83,6 @@ func (m *ModelItem) SelectedModel() config.SelectedModel {
 		Model:           m.model.ID,
 		Provider:        m.prov.ID,
 		ReasoningEffort: m.model.DefaultReasoningEffort,
-		MaxTokens:       m.model.DefaultMaxTokens,
 	}
 }
 

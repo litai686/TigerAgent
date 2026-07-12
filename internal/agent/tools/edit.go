@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/admAgent/admAgent/internal/diff"
 	"github.com/admAgent/admAgent/internal/filepathext"
@@ -43,10 +44,7 @@ type EditResponseMetadata struct {
 
 const EditToolName = "edit"
 
-var (
-	oldStringNotFoundErr        = fantasy.NewTextErrorResponse("old_string not found in file. Make sure it matches exactly, including whitespace and line breaks.")
-	oldStringMultipleMatchesErr = fantasy.NewTextErrorResponse("old_string appears multiple times in the file. Please provide more context to ensure a unique match, or set replace_all to true")
-)
+var oldStringMultipleMatchesErr = fantasy.NewTextErrorResponse("old_string appears multiple times in the file. Please provide more context to ensure a unique match, or set replace_all to true")
 
 //go:embed edit.md
 var editDescription string
@@ -236,25 +234,24 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 
 	oldContent, isCrlf := fsext.ToUnixLineEndings(string(content))
 
+	// Resolve the substring to replace. Tries progressively looser strategies
+	// (exact → view-artifact strip → whitespace-tolerant → fuzzy) so that small
+	// indentation/whitespace drift or a few character typos from weaker local
+	// models still match instead of failing outright.
+	matchOld, _, status := matchOldString(oldContent, oldString, "", replaceAll)
+	switch status {
+	case matchAmbiguous:
+		return oldStringMultipleMatchesErr, nil
+	case matchNotFound:
+		return buildOldStringNotFoundError(oldContent), nil
+	}
+
 	var newContent string
-
 	if replaceAll {
-		newContent = strings.ReplaceAll(oldContent, oldString, "")
-		if newContent == oldContent {
-			return oldStringNotFoundErr, nil
-		}
+		newContent = strings.ReplaceAll(oldContent, matchOld, "")
 	} else {
-		index := strings.Index(oldContent, oldString)
-		if index == -1 {
-			return oldStringNotFoundErr, nil
-		}
-
-		lastIndex := strings.LastIndex(oldContent, oldString)
-		if index != lastIndex {
-			return fantasy.NewTextErrorResponse("old_string appears multiple times in the file. Please provide more context to ensure a unique match, or set replace_all to true"), nil
-		}
-
-		newContent = oldContent[:index] + oldContent[index+len(oldString):]
+		index := strings.Index(oldContent, matchOld)
+		newContent = oldContent[:index] + oldContent[index+len(matchOld):]
 	}
 
 	_, additions, removals := diff.GenerateDiff(
@@ -377,22 +374,24 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 
 	oldContent, isCrlf := fsext.ToUnixLineEndings(string(content))
 
+	// Resolve the substring to replace. Tries progressively looser strategies
+	// (exact → view-artifact strip → whitespace-tolerant → fuzzy) so that small
+	// indentation/whitespace drift or a few character typos from weaker local
+	// models still match instead of failing outright.
+	matchOld, matchNew, status := matchOldString(oldContent, oldString, newString, replaceAll)
+	switch status {
+	case matchAmbiguous:
+		return oldStringMultipleMatchesErr, nil
+	case matchNotFound:
+		return buildOldStringNotFoundError(oldContent), nil
+	}
+
 	var newContent string
-
 	if replaceAll {
-		newContent = strings.ReplaceAll(oldContent, oldString, newString)
+		newContent = strings.ReplaceAll(oldContent, matchOld, matchNew)
 	} else {
-		index := strings.Index(oldContent, oldString)
-		if index == -1 {
-			return oldStringNotFoundErr, nil
-		}
-
-		lastIndex := strings.LastIndex(oldContent, oldString)
-		if index != lastIndex {
-			return oldStringMultipleMatchesErr, nil
-		}
-
-		newContent = oldContent[:index] + newString + oldContent[index+len(oldString):]
+		index := strings.Index(oldContent, matchOld)
+		newContent = oldContent[:index] + matchNew + oldContent[index+len(matchOld):]
 	}
 
 	if oldContent == newContent {
@@ -476,4 +475,333 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 			Removals:   removals,
 		},
 	), nil
+}
+
+// --- View artifact auto-correction helpers ---
+
+// stripViewLineNumbers removes view-tool line number prefixes from text.
+// The view tool formats lines as "     1|content" (right-aligned to 6 chars).
+// If ALL non-empty lines in s have this prefix, it is stripped from all lines.
+// If only some lines have it, s is returned unchanged to avoid false positives.
+func stripViewLineNumbers(s string) string {
+	lines := strings.Split(s, "\n")
+	nonEmptyCount := 0
+	matchCount := 0
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		nonEmptyCount++
+		if hasViewLineNumberPrefix(line) {
+			matchCount++
+		}
+	}
+	if nonEmptyCount == 0 || matchCount != nonEmptyCount {
+		return s
+	}
+	result := make([]string, len(lines))
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			result[i] = line
+			continue
+		}
+		result[i] = stripLineNumberPrefix(line)
+	}
+	return strings.Join(result, "\n")
+}
+
+// hasViewLineNumberPrefix checks if a line starts with a view-tool line
+// number prefix: optional whitespace, followed by digits, followed by '|'.
+func hasViewLineNumberPrefix(line string) bool {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	if i >= len(line) || line[i] < '0' || line[i] > '9' {
+		return false
+	}
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	return i < len(line) && line[i] == '|'
+}
+
+// stripLineNumberPrefix removes the leading "number|" prefix from a line.
+func stripLineNumberPrefix(line string) string {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	if i < len(line) && line[i] == '|' {
+		return line[i+1:]
+	}
+	return line
+}
+
+// stripViewArtifacts removes view-tool formatting artifacts from text:
+// <file>/</file> wrapper lines, "(File has more lines...)" messages, and
+// line number prefixes. This helps when the model copies content directly
+// from view output into edit's old_string.
+func stripViewArtifacts(s string) string {
+	lines := strings.Split(s, "\n")
+	filtered := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "<file>" || trimmed == "</file>" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "(File has more lines.") {
+			continue
+		}
+		filtered = append(filtered, line)
+	}
+	return stripViewLineNumbers(strings.Join(filtered, "\n"))
+}
+
+// fileContentSnippet returns a portion of the file content suitable for
+// inclusion in an error response. It caps the output to avoid flooding
+// the context window.
+func fileContentSnippet(content string) string {
+	const maxLines = 50
+	const maxBytes = 5000
+
+	lines := strings.Split(content, "\n")
+	if len(lines) <= maxLines && len(content) <= maxBytes {
+		return content
+	}
+
+	var selected []string
+	totalBytes := 0
+	for i, line := range lines {
+		if i >= maxLines || totalBytes+len(line)+1 > maxBytes {
+			remaining := len(lines) - i
+			return strings.Join(selected, "\n") +
+				fmt.Sprintf("\n\n... (%d more lines)", remaining)
+		}
+		selected = append(selected, line)
+		totalBytes += len(line) + 1
+	}
+	return strings.Join(selected, "\n")
+}
+
+// buildOldStringNotFoundError returns an error response that includes a
+// snippet of the actual file content, helping the model self-correct.
+func buildOldStringNotFoundError(oldContent string) fantasy.ToolResponse {
+	snippet := fileContentSnippet(oldContent)
+	msg := fmt.Sprintf(
+		"old_string not found in file. Make sure it matches exactly, including whitespace and line breaks.\n\n"+
+			"<actual_file_content>\n%s\n</actual_file_content>",
+		snippet,
+	)
+	return fantasy.NewTextErrorResponse(msg)
+}
+
+// --- Tolerant old_string matching (local-model robustness) ---
+
+// matchStatus describes the outcome of trying to locate oldString in content.
+type matchStatus int
+
+const (
+	matchOK matchStatus = iota
+	matchAmbiguous
+	matchNotFound
+)
+
+// matchOldString locates the substring in content that oldString refers to,
+// trying progressively looser strategies so that small indentation/whitespace
+// drift or a few character typos from weaker local models still resolve:
+//
+//  1. exact substring match
+//  2. view-artifact stripped match (existing behavior)
+//  3. whitespace-insensitive line-block match
+//  4. fuzzy (Levenshtein) single-candidate line-window match
+//
+// It returns the verbatim content block to replace (matchOld) and the
+// corresponding replacement (matchNew; may be view-artifact stripped). status
+// reports whether the match was unique (matchOK), ambiguous (matchAmbiguous),
+// or absent (matchNotFound).
+//
+// replaceAll uses only the exact/strip strategies: drift fallbacks apply to a
+// single occurrence where uniqueness can be guaranteed.
+func matchOldString(content, oldString, newString string, replaceAll bool) (string, string, matchStatus) {
+	if replaceAll {
+		if strings.Count(content, oldString) > 0 {
+			return oldString, newString, matchOK
+		}
+		if s := stripViewArtifacts(oldString); s != oldString && s != "" && strings.Count(content, s) > 0 {
+			return s, stripViewArtifacts(newString), matchOK
+		}
+		return "", "", matchNotFound
+	}
+
+	c := strings.Count(content, oldString)
+	if c == 1 {
+		return oldString, newString, matchOK
+	}
+	if c > 1 {
+		return "", "", matchAmbiguous
+	}
+
+	// Exact and view-strip both missed: try drift-tolerant strategies.
+	candidates := []string{oldString}
+	if s := stripViewArtifacts(oldString); s != oldString && s != "" {
+		candidates = append(candidates, s)
+	}
+	for _, o := range candidates {
+		useStrippedNew := o != oldString
+		if m, ambiguous, ok := locateWhitespaceTolerant(content, o); ok {
+			if ambiguous {
+				return "", "", matchAmbiguous
+			}
+			slog.Debug("Edit matched via whitespace-tolerant fallback")
+			if useStrippedNew {
+				return m, stripViewArtifacts(newString), matchOK
+			}
+			return m, newString, matchOK
+		}
+		if m, ok := locateFuzzy(content, o); ok {
+			slog.Debug("Edit matched via fuzzy fallback")
+			if useStrippedNew {
+				return m, stripViewArtifacts(newString), matchOK
+			}
+			return m, newString, matchOK
+		}
+	}
+	return "", "", matchNotFound
+}
+
+// locateWhitespaceTolerant finds oldString within content after normalizing
+// per-line leading/trailing whitespace. It returns the verbatim content block
+// (original whitespace preserved) to replace. ambiguous is true when the
+// normalized block occurs more than once.
+func locateWhitespaceTolerant(content, oldString string) (matched string, ambiguous, ok bool) {
+	normOld := normalizeWhitespace(oldString)
+	if normOld == "" {
+		return "", false, false
+	}
+	normContent := normalizeWhitespace(content)
+	oldLines := strings.Split(normOld, "\n")
+	contentLines := strings.Split(normContent, "\n")
+	if len(oldLines) == 0 || len(oldLines) > len(contentLines) {
+		return "", false, false
+	}
+	var starts []int
+	for i := 0; i+len(oldLines) <= len(contentLines); i++ {
+		if sliceEqual(contentLines[i:i+len(oldLines)], oldLines) {
+			starts = append(starts, i)
+		}
+	}
+	if len(starts) == 0 {
+		return "", false, false
+	}
+	if len(starts) > 1 {
+		return "", true, true
+	}
+	// Reconstruct the verbatim block (original whitespace preserved, without a
+	// trailing newline) by joining the original content lines.
+	origLines := strings.Split(content, "\n")
+	matched = strings.Join(origLines[starts[0]:starts[0]+len(oldLines)], "\n")
+	return matched, false, true
+}
+
+// locateFuzzy finds the single best line-window in content that matches
+// oldString within a small edit-distance budget. It anchors on the first line
+// (cheap filter) then scores full blocks with Levenshtein. It returns the
+// verbatim content block to replace, or ("", false) if no candidate is close
+// enough.
+func locateFuzzy(content, oldString string) (string, bool) {
+	oldRunes := utf8.RuneCountInString(oldString)
+	if oldRunes == 0 || oldRunes > 4000 {
+		return "", false
+	}
+	oldLines := strings.Split(oldString, "\n")
+	contentLines := strings.Split(content, "\n")
+	if len(oldLines) == 0 || len(oldLines) > len(contentLines) {
+		return "", false
+	}
+	firstOld := strings.TrimSpace(oldLines[0])
+	if firstOld == "" {
+		return "", false
+	}
+	firstOldRunes := utf8.RuneCountInString(firstOld)
+	firstThresh := imax(1, firstOldRunes/8)
+
+	type candidate struct{ start int }
+	var cands []candidate
+	for i := 0; i+len(oldLines) <= len(contentLines); i++ {
+		d := levenshtein(strings.TrimSpace(contentLines[i]), firstOld)
+		if d <= firstThresh {
+			cands = append(cands, candidate{start: i})
+		}
+		if len(cands) >= 30 {
+			break
+		}
+	}
+	if len(cands) == 0 {
+		return "", false
+	}
+
+	thresh := imax(2, oldRunes/10)
+	const absCap = 200
+	if thresh > absCap {
+		thresh = absCap
+	}
+	bestStart := -1
+	bestDist := -1
+	for _, c := range cands {
+		block := strings.Join(contentLines[c.start:c.start+len(oldLines)], "\n")
+		d := levenshtein(block, oldString)
+		if bestStart == -1 || d < bestDist {
+			bestDist = d
+			bestStart = c.start
+		}
+	}
+	if bestDist > thresh {
+		return "", false
+	}
+	// Reconstruct the verbatim block (original whitespace preserved, without a
+	// trailing newline) by joining the original content lines.
+	origLines := strings.Split(content, "\n")
+	block := strings.Join(origLines[bestStart:bestStart+len(oldLines)], "\n")
+	return block, true
+}
+
+// normalizeWhitespace returns s with Unix line endings and per-line leading
+// and trailing whitespace removed, so indentation/whitespace drift does not
+// prevent a block from matching.
+func normalizeWhitespace(s string) string {
+	s, _ = fsext.ToUnixLineEndings(s)
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimSpace(l)
+	}
+	// Drop a single trailing empty line produced by a trailing newline so that
+	// "a\nb" and "a\nb\n" normalize identically and block matching is not
+	// thrown off by a dangling empty line element.
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func sliceEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func imax(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"runtime"
@@ -15,15 +16,16 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/colorprofile"
 	"github.com/admAgent/admAgent/internal/agent/tools"
 	"github.com/admAgent/admAgent/internal/config"
+	railctx "github.com/admAgent/admAgent/internal/context"
 	"github.com/admAgent/admAgent/internal/db"
 	"github.com/admAgent/admAgent/internal/event"
 	"github.com/admAgent/admAgent/internal/message"
 	"github.com/admAgent/admAgent/internal/session"
 	"github.com/admAgent/admAgent/internal/ui/chat"
 	"github.com/admAgent/admAgent/internal/ui/styles"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/charmtone"
 	"github.com/charmbracelet/x/term"
@@ -299,6 +301,14 @@ func runSessionDelete(cmd *cobra.Command, args []string) error {
 	sess, err := resolveSessionID(ctx, svc.sessions, args[0])
 	if err != nil {
 		return err
+	}
+
+	// Cascade: purge this session's Rail 3 archive FIRST (best-effort). A
+	// failure here must never block deleting the conversation itself, so the
+	// main-DB delete below always proceeds even if the archive purge errors.
+	if err := railctx.PurgeSessionArchive(svc.cfg.Config().Options.DataDirectory, sess.ID); err != nil {
+		slog.Error("Failed to purge rail3 archive; continuing with session delete",
+			"session", sess.ID, "error", err)
 	}
 
 	if err := svc.sessions.Delete(ctx, sess.ID); err != nil {

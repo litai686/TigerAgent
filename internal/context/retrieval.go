@@ -18,12 +18,28 @@ type Entry struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// RankedEntry pairs an archived Entry with its retrieval score. It is the
+// unit RRF fusion consumes: each retriever emits its own ranked list and the
+// fused result merges them by reciprocal rank.
+type RankedEntry struct {
+	Entry
+	Score float64
+}
+
 // Index is the retrieval interface for archived (compressed-away) history. A
 // real embedding-backed index can implement this same interface; the default
 // KeywordIndex is dependency-free.
 type Index interface {
 	Add(e Entry)
+	// AddPrecomputed archives an entry, reusing a precomputed dense vector
+	// when provided. It lets the Manager re-hydrate the index from the
+	// persistent store without re-running an (expensive) embedder; a nil or
+	// empty vector makes the index embed on demand (or degrade to n-gram).
+	AddPrecomputed(e Entry, vec []float32)
 	Search(sessionID, query string, k int) []Entry
+	// RankedSearch returns scored entries (not truncated to k) so the
+	// Manager can fuse multiple retrievers via RRF.
+	RankedSearch(sessionID, query string, n int) []RankedEntry
 }
 
 // KeywordIndex is a BM25-lite retriever used when no embedding model is
@@ -114,6 +130,50 @@ func (ix *KeywordIndex) Search(sessionID, query string, k int) []Entry {
 	}
 	return out
 }
+
+// RankedSearch returns the BM25-lite scored entries for query, capped at n. It
+// mirrors Search but emits RankedEntry so the Manager can fuse this sparse
+// ranking with the dense embedding ranking via RRF.
+func (ix *KeywordIndex) RankedSearch(sessionID, query string, n int) []RankedEntry {
+	q := tokenize(query)
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	nDocs := len(ix.docs)
+	type scored struct {
+		e     Entry
+		score float64
+	}
+	res := make([]scored, 0, len(q))
+	for _, d := range ix.docs {
+		if sessionID != "" && d.Entry.SessionID != sessionID {
+			continue
+		}
+		var score float64
+		for _, qt := range q {
+			c, ok := d.Terms[qt]
+			if !ok {
+				continue
+			}
+			idf := math.Log(1 + float64(nDocs)/float64(countDocsWith(ix.docs, qt)))
+			score += float64(c) * idf
+		}
+		if score > 0 {
+			res = append(res, scored{d.Entry, score})
+		}
+	}
+	sort.Slice(res, func(i, j int) bool { return res[i].score > res[j].score })
+	if n > 0 && len(res) > n {
+		res = res[:n]
+	}
+	out := make([]RankedEntry, len(res))
+	for i, r := range res {
+		out[i] = RankedEntry{Entry: r.e, Score: r.score}
+	}
+	return out
+}
+
+// AddPrecomputed is a no-op variant for the keyword index: it keeps no vectors.
+func (ix *KeywordIndex) AddPrecomputed(e Entry, _ []float32) { ix.Add(e) }
 
 // isCJK reports whether r is a CJK (or closely related) ideograph/syllabary
 // that an ASCII word tokenizer would leave as one opaque rune. We treat Han,
@@ -246,104 +306,90 @@ func (ix *NgramIndex) Search(sessionID, query string, k int) []Entry {
 	return out
 }
 
-// Embedder computes a dense vector for a piece of text. A real implementation
-// calls a local model or embedding API; the offline default (nil) makes
-// EmbeddingIndex degrade to the n-gram index, so Rail 3 always works.
-type Embedder func(text string) ([]float32, error)
-
-// EmbeddingIndex is the embedding-backed Rail 3 retriever. When an Embedder is
-// configured it ranks by cosine similarity of dense vectors; otherwise (or when
-// an embedding cannot be produced) it falls back to the offline NgramIndex so
-// already-archived history stays searchable. This is the "embedding retrieval
-// interface" of the five-rail architecture, kept dependency-free by design.
-type EmbeddingIndex struct {
-	mu       sync.RWMutex
-	embedder Embedder
-	fallback *NgramIndex
-	docs     []embeddedDoc
-}
-
-type embeddedDoc struct {
-	Entry Entry
-	Vec   []float32
-}
-
-// NewEmbeddingIndex returns an embedding-backed index. A nil embedder yields a
-// pure n-gram index (the offline default behavior).
-func NewEmbeddingIndex(e Embedder) *EmbeddingIndex {
-	return &EmbeddingIndex{embedder: e, fallback: NewNgramIndex()}
-}
-
-// Add archives the entry into both the embedding store and the n-gram fallback
-// so recall works regardless of which path is active.
-func (ix *EmbeddingIndex) Add(e Entry) {
-	ix.fallback.Add(e)
-	ed := embeddedDoc{Entry: e}
-	if ix.embedder != nil {
-		if v, err := ix.embedder(e.Text); err == nil && len(v) > 0 {
-			ed.Vec = v
+// RankedSearch returns the n-gram BM25-lite scored entries for query, capped at
+// n. It mirrors Search but emits RankedEntry so the Manager can fuse this
+// sparse (CJK-aware) ranking with the dense embedding ranking via RRF.
+func (ix *NgramIndex) RankedSearch(sessionID, query string, n int) []RankedEntry {
+	q := tokenizeNgram(query)
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	nDocs := len(ix.docs)
+	type scored struct {
+		e     Entry
+		score float64
+	}
+	res := make([]scored, 0, len(q))
+	for _, d := range ix.docs {
+		if sessionID != "" && d.Entry.SessionID != sessionID {
+			continue
+		}
+		var score float64
+		for _, qt := range q {
+			c, ok := d.Terms[qt]
+			if !ok {
+				continue
+			}
+			idf := math.Log(1 + float64(nDocs)/float64(countDocsWith(ix.docs, qt)))
+			score += float64(c) * idf
+		}
+		if score > 0 {
+			res = append(res, scored{d.Entry, score})
 		}
 	}
-	ix.mu.Lock()
-	ix.docs = append(ix.docs, ed)
-	ix.mu.Unlock()
+	sort.Slice(res, func(i, j int) bool { return res[i].score > res[j].score })
+	if n > 0 && len(res) > n {
+		res = res[:n]
+	}
+	out := make([]RankedEntry, len(res))
+	for i, r := range res {
+		out[i] = RankedEntry{Entry: r.e, Score: r.score}
+	}
+	return out
 }
 
-// Search ranks by cosine similarity of dense vectors when available; otherwise
-// it uses the offline n-gram fallback.
-func (ix *EmbeddingIndex) Search(sessionID, query string, k int) []Entry {
-	if ix.embedder != nil {
-		qv, err := ix.embedder(query)
-		if err == nil && len(qv) > 0 {
-			ix.mu.RLock()
-			type scored struct {
-				e     Entry
-				score float64
-			}
-			res := make([]scored, 0, len(ix.docs))
-			for _, d := range ix.docs {
-				if sessionID != "" && d.Entry.SessionID != sessionID {
-					continue
-				}
-				if len(d.Vec) != len(qv) {
-					continue
-				}
-				if s := cosine(d.Vec, qv); s > 0 {
-					res = append(res, scored{d.Entry, s})
-				}
-			}
-			ix.mu.RUnlock()
-			sort.Slice(res, func(i, j int) bool { return res[i].score > res[j].score })
-			if k > 0 && len(res) > k {
-				res = res[:k]
-			}
-			out := make([]Entry, len(res))
-			for i, r := range res {
-				out[i] = r.e
-			}
-			if len(out) > 0 {
-				return out
+// AddPrecomputed is a no-op variant for the n-gram index: it keeps no vectors.
+func (ix *NgramIndex) AddPrecomputed(e Entry, _ []float32) { ix.Add(e) }
+
+// rrfK is the Reciprocal Rank Fusion constant. A small k dampens the advantage
+// of a top-ranked item in one list so a result that ranks well in BOTH the
+// dense and sparse lists still wins; this is what makes Rail 3 recall robust
+// to either retriever missing on its own.
+const rrfK = 60
+
+// rrfFuse merges multiple ranked result lists by Reciprocal Rank Fusion. Each
+// list contributes 1/(rank+k) to an entry's fused score; an entry that surfaces
+// highly in both the embedding and n-gram lists therefore floats to the top
+// even when neither list would surface it alone. Duplicate entries across lists
+// accumulate their contributions.
+func rrfFuse(lists ...[]RankedEntry) []RankedEntry {
+	fused := make(map[string]RankedEntry)
+	for _, list := range lists {
+		for rank, re := range list {
+			id := re.Entry.ID
+			add := 1.0 / float64(rank+1+rrfK)
+			if cur, ok := fused[id]; ok {
+				cur.Score += add
+				fused[id] = cur
+			} else {
+				fused[id] = RankedEntry{Entry: re.Entry, Score: add}
 			}
 		}
 	}
-	return ix.fallback.Search(sessionID, query, k)
+	out := make([]RankedEntry, 0, len(fused))
+	for _, re := range fused {
+		out = append(out, re)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Score > out[j].Score })
+	return out
 }
 
-// cosine returns the cosine similarity of two equal-length vectors.
-func cosine(a, b []float32) float64 {
-	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
+// approxTokens is the context package's dependency-free token estimate
+// (≈4 chars/token). It is intentionally crude: recall budgeting only needs to
+// approximate how much of the 70% context target the recalled history will
+// consume, not bill precisely.
+func approxTokens(s string) int64 {
+	if s == "" {
 		return 0
 	}
-	var dot, na, nb float64
-	for i := range a {
-		av := float64(a[i])
-		bv := float64(b[i])
-		dot += av * bv
-		na += av * av
-		nb += bv * bv
-	}
-	if na == 0 || nb == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+	return int64((len([]rune(s)) + 3) / 4)
 }

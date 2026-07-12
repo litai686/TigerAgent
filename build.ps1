@@ -8,8 +8,8 @@
 #   .\build.ps1                # Release build  -> ./admAgent.exe
 #   .\build.ps1 -debug          # Debug build    -> ./admAgent_dbg.exe
 #                            #   Unoptimized (no inlining) so it can be attached with
-#                            #   delve. Run it with $env:ADMAGENT_DBG_LOOP=1 to emit the
-#                            #   [loop] STEP/END/EMPTY_STOP_RETRY logs to ~/admAgent_loop.log.
+#                            #   delve. Pass --debug to emit full agentic-loop logs
+#                            #   (per-step, summarize, compress) to admAgent.log.
 
 param(
     # Plain [switch]$Debug: we deliberately omit [CmdletBinding()] so its
@@ -49,7 +49,7 @@ try {
     if ($Debug) {
         go build -gcflags="all=-N -l" -o admAgent_dbg.exe .
         Write-Host "Built ./admAgent_dbg.exe ($NEW_VERSION) — unoptimized debug build."
-        Write-Host "Tip: run with `$env:ADMAGENT_DBG_LOOP=1 to emit [loop] logs to ~/admAgent_loop.log"
+        Write-Host "Tip: pass --debug to emit full agentic-loop logs (per-step, summarize, compress) to admAgent.log"
     } else {
         go build -o admAgent.exe .
         Write-Host "Built ./admAgent.exe ($NEW_VERSION)"

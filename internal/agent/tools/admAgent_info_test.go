@@ -195,36 +195,28 @@ func TestAdmAgentInfo_Options(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options: &config.Options{
-			DataDirectory:        "/Users/user/project/.admAgent",
-			Debug:                true,
-			DisableAutoSummarize: true,
+			DataDirectory: "/Users/user/project/.admAgent",
+			Debug:        true,
 		},
 	})
 
 	output := buildAdmAgentInfo(cfg, nil, nil, nil, nil)
 	require.Contains(t, output, "[options]")
 	require.Contains(t, output, "auto_lsp = true")
-	require.Contains(t, output, "auto_summarize = false")
+	require.Contains(t, output, "auto_summarize = true")
 	require.Contains(t, output, "data_directory = /Users/user/project/.admAgent")
 	require.Contains(t, output, "debug = true")
 }
 
-func TestAdmAgentInfo_AutoSummarizeInversion(t *testing.T) {
+func TestAdmAgentInfo_AutoSummarizeAlwaysOn(t *testing.T) {
 	t.Parallel()
 
-	cfgFalse := config.NewTestStore(&config.Config{
+	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
-		Options:   &config.Options{DisableAutoSummarize: true},
+		Options:   &config.Options{},
 	})
-	outputFalse := buildAdmAgentInfo(cfgFalse, nil, nil, nil, nil)
-	require.Contains(t, outputFalse, "auto_summarize = false")
-
-	cfgTrue := config.NewTestStore(&config.Config{
-		Providers: csync.NewMap[string, config.ProviderConfig](),
-		Options:   &config.Options{DisableAutoSummarize: false},
-	})
-	outputTrue := buildAdmAgentInfo(cfgTrue, nil, nil, nil, nil)
-	require.Contains(t, outputTrue, "auto_summarize = true")
+	output := buildAdmAgentInfo(cfg, nil, nil, nil, nil)
+	require.Contains(t, output, "auto_summarize = true")
 }
 
 func TestAdmAgentInfo_NoSecrets(t *testing.T) {

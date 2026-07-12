@@ -69,8 +69,6 @@ type SelectedModel struct {
 	// Used by anthropic models that can reason to indicate if the model should think.
 	Think bool `json:"think,omitempty" jsonschema:"description=Enable thinking mode for Anthropic models that support reasoning"`
 
-	// Overrides the default model configuration.
-	MaxTokens        int64    `json:"max_tokens,omitempty" jsonschema:"description=Maximum number of tokens for model responses,maximum=200000,example=4096"`
 	Temperature      *float64 `json:"temperature,omitempty" jsonschema:"description=Sampling temperature,minimum=0,maximum=1,example=0.7"`
 	TopP             *float64 `json:"top_p,omitempty" jsonschema:"description=Top-p (nucleus) sampling parameter,minimum=0,maximum=1,example=0.9"`
 	TopK             *int64   `json:"top_k,omitempty" jsonschema:"description=Top-k sampling parameter"`
@@ -248,35 +246,11 @@ type Options struct {
 	TUI                  *TUIOptions `json:"tui,omitempty" jsonschema:"description=Terminal user interface options"`
 	Debug                bool        `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
 	DebugLSP             bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
-	DisableAutoSummarize bool        `json:"disable_auto_summarize,omitempty" jsonschema:"description=Disable automatic conversation summarization,default=false"`
-	// Context-window compression tuning for small local models.
-	SummarizeRatio   float64 `json:"summarize_ratio,omitempty" jsonschema:"description=Auto-summarize trigger ratio of used context window (triggers when used >= ratio*cw). 0 = auto-derived from context_window/default_max_tokens with a safety margin,default=auto"`
-	SummaryRatio     float64 `json:"summary_ratio,omitempty" jsonschema:"description=Relative compression target for the summary itself (summary output <= ratio * compressed-history tokens). Default 0.2,default=0.2"`
-	SummaryMaxTokens int     `json:"summary_max_tokens,omitempty" jsonschema:"description=Hard cap on summary output tokens. 0 = auto (~5% of context window, capped at 3072),default=auto"`
-	// ToolResultCompressEnabled enables compressing oversized tool results at
-	// ingress to avoid context overflow. nil (omitted from config) means
-	// "auto" and resolves to enabled by default; set explicitly to true/false
-	// to force the behaviour.
-	ToolResultCompressEnabled   *bool `json:"tool_result_compress_enabled,omitempty" jsonschema:"description=Compress oversized tool results at ingress to avoid context overflow. Omit (nil) to auto-enable; set true/false to force,default=auto (enabled)"`
-	ToolResultCompressThreshold int   `json:"tool_result_compress_threshold,omitempty" jsonschema:"description=Tool result token count above which it is compressed at ingress. 0 = auto (~12% of context window),default=auto"`
-	ToolResultMaxTokens         int   `json:"tool_result_max_tokens,omitempty" jsonschema:"description=Hard cap on compressed tool result tokens. 0 = auto (~3% of context window, capped at 2000),default=auto"`
 	// Anti "narrate-and-stop" resilience for small/local models: if the model
 	// returns a non-empty finish_reason="stop" with no tool calls and never used
 	// any tool this run, retry with a nudge that forces it to act.
 	DisableNarrativeStopRetry bool `json:"disable_narrative_stop_retry,omitempty" jsonschema:"description=Disable the narrative-stop retry that re-prompts small/local models which stop with text but no tool calls. Default false (enabled),default=false"`
 	MaxNarrativeStopRetries   int  `json:"max_narrative_stop_retries,omitempty" jsonschema:"description=Max times to retry a narrative stop before accepting it. Default 2,default=2"`
-	// SummarizeKeepRecent is the number of trailing messages kept VERBATIM
-	// (never compressed) during auto-summarization. 0 = keep the entire last
-	// turn (everything from the last user message onward), which preserves the
-	// most recently returned context. Default 0,default=0
-	SummarizeKeepRecent int `json:"summarize_keep_recent,omitempty" jsonschema:"description=Trailing messages kept verbatim during summarization. 0 = keep the last full turn. Default 0,default=0"`
-	// SummarizeTierRatioRecent is the compression retention ratio for the
-	// nearer (more recent) half of the history being compressed. Higher =
-	// more detail kept. Default 0.4,default=0.4
-	SummarizeTierRatioRecent float64 `json:"summarize_tier_ratio_recent,omitempty" jsonschema:"description=Retention ratio for the recent-old tier of layered compression. Default 0.4,default=0.4"`
-	// SummarizeTierRatioOld is the compression retention ratio for the oldest
-	// half of the history being compressed. Lower = more aggressive. Default 0.15,default=0.15
-	SummarizeTierRatioOld float64 `json:"summarize_tier_ratio_old,omitempty" jsonschema:"description=Retention ratio for the ancient tier of layered compression. Default 0.15,default=0.15"`
 	// DataDirectory is where admAgent keeps per-project state such as
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used
@@ -292,101 +266,6 @@ type Options struct {
 	DisableNotifications    bool         `json:"disable_notifications,omitempty" jsonschema:"description=Deprecated: Use notification_style instead. Disable desktop notifications,default=false"`
 	NotificationStyle       string       `json:"notification_style,omitempty" jsonschema:"description=Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
 	DisabledSkills          []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=admAgent-config"`
-}
-
-// WithAutoCompression resolves any unset (zero/nil) compression-related option
-// from the model's context window and default max output tokens, so a user only
-// needs to set default_max_tokens (and context_window) and everything else
-// adapts automatically. An explicitly set value always wins over the derived one.
-//
-// Derivation rules (all anchored to cw = context_window, mt = default_max_tokens):
-//   - summarize_ratio: must fire before a full mt response would overflow, so
-//     ratio >= mt/cw; +15% margin, clamped to [0.25, 0.75].
-//   - tier ratios: layered detail fade (recent 0.4, ancient 0.15).
-//   - summary_max_tokens: ~5% of cw, capped at 3072, floored at 512.
-//   - summarize_keep_recent: scales with window (~cw/8192), clamped [4, 12].
-//   - tool_result_compress: enabled by default (nil => enabled).
-//   - tool_result_compress_threshold: ~12% of cw (min 2000).
-//   - tool_result_max_tokens: ~3% of cw, capped at 2000, floored at 512.
-//   - max_narrative_stop_retries: 2.
-func (o Options) WithAutoCompression(cw, mt int64) Options {
-	if cw <= 0 {
-		cw = 65536
-	}
-	if mt <= 0 {
-		mt = cw / 4
-	}
-
-	if o.SummarizeRatio <= 0 {
-		r := float64(mt)/float64(cw) + 0.15
-		if r < 0.25 {
-			r = 0.25
-		}
-		if r > 0.75 {
-			r = 0.75
-		}
-		o.SummarizeRatio = r
-	}
-
-	if o.SummarizeTierRatioRecent <= 0 {
-		o.SummarizeTierRatioRecent = 0.4
-	}
-	if o.SummarizeTierRatioOld <= 0 {
-		o.SummarizeTierRatioOld = 0.15
-	}
-
-	if o.SummaryMaxTokens <= 0 {
-		m := int(float64(cw) * 0.05)
-		if m > 3072 {
-			m = 3072
-		}
-		if m < 512 {
-			m = 512
-		}
-		o.SummaryMaxTokens = m
-	}
-
-	if o.SummarizeKeepRecent <= 0 {
-		k := int(cw / 8192)
-		if k < 4 {
-			k = 4
-		}
-		if k > 12 {
-			k = 12
-		}
-		o.SummarizeKeepRecent = k
-	}
-
-	if o.ToolResultCompressEnabled == nil {
-		enabled := true
-		o.ToolResultCompressEnabled = &enabled
-	}
-	if o.ToolResultCompressThreshold <= 0 {
-		t := int(float64(cw) * 0.12)
-		if t < 2000 {
-			t = 2000
-		}
-		o.ToolResultCompressThreshold = t
-	}
-	if o.ToolResultMaxTokens <= 0 {
-		m := int(float64(cw) * 0.03)
-		if m > 2000 {
-			m = 2000
-		}
-		if m < 512 {
-			m = 512
-		}
-		o.ToolResultMaxTokens = m
-	}
-
-	if o.MaxNarrativeStopRetries <= 0 {
-		o.MaxNarrativeStopRetries = 2
-	}
-	if o.SummaryRatio <= 0 {
-		o.SummaryRatio = 0.2
-	}
-
-	return o
 }
 
 type MCPs map[string]MCPConfig

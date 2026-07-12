@@ -29,7 +29,6 @@ REPLACEMENTS = [
     ('github.com/charmbracelet/crush', 'admAgent'),
 
     # 2. Specific environment variables (before generic CRUSH_ catch-all)
-    ('CRUSH_DBG_LOOP', 'ADMAGENT_DBG_LOOP'),
     ('CRUSH_SKIP_DATADIR_LOCK', 'ADMAGENT_SKIP_DATADIR_LOCK'),
     ('CRUSH_CLIENT_SERVER', 'ADMAGENT_CLIENT_SERVER'),
     ('CRUSH_SERVER_READY_TIMEOUT', 'ADMAGENT_SERVER_READY_TIMEOUT'),

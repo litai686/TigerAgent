@@ -2040,18 +2040,13 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					cmds = append(cmds, cmd)
 				}
 
-			case key.Matches(msg, m.keyMap.Editor.PasteImage):
-				if !m.currentModelSupportsImages() {
-					break
-				}
-				cmds = append(cmds, m.pasteImageFromClipboard)
+		case key.Matches(msg, m.keyMap.Editor.PasteImage):
+			if !m.currentModelSupportsImages() {
+				break
+			}
+			cmds = append(cmds, m.pasteImageFromClipboard)
 
-			case key.Matches(msg, m.keyMap.Chat.Copy):
-				if value := m.textarea.Value(); value != "" {
-					cmds = append(cmds, common.CopyToClipboard(value, "Copied to clipboard"))
-				}
-
-			case key.Matches(msg, m.keyMap.Editor.SendMessage):
+		case key.Matches(msg, m.keyMap.Editor.SendMessage):
 				prevHeight := m.textarea.Height()
 				value := m.textarea.Value()
 				if before, ok := strings.CutSuffix(value, "\\"); ok {

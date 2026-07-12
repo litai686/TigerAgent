@@ -1,6 +1,7 @@
 package context
 
 import (
+	"context"
 	"strings"
 
 	"github.com/admAgent/admAgent/internal/message"
@@ -16,18 +17,50 @@ type Manager struct {
 	Index     Index
 	States    *StateStore
 	Extractor Extractor
+	// EntityIndex is the optional entity-weighted sparse retriever fused with
+	// Index via RRF. It promotes code entities (paths, symbols, IDs) above
+	// incidental n-gram overlap so the right archived detail surfaces. Nil
+	// disables it (Index alone is used, preserving the pure n-gram behavior).
+	EntityIndex Index
+	// Expander rewrites the recall query into variants before retrieval
+	// (LLM query expansion). Nil means no expansion. It is the no-embedding
+	// answer to paraphrase recall: every variant is fused via RRF.
+	Expander QueryExpander
+	// Store durably persists archived Rail 3 history (text + optional vector)
+	// so recall survives process restarts. A nil store makes the Manager
+	// operate in-memory only; recall still works within a single session.
+	Store EntryStore
 }
 
-// NewManager returns a manager wired with the default offline components. Rail
-// 3 uses the CJK-aware NgramIndex so Chinese recall works without an embedding
-// model; upgrade it with SetEmbedder when a dense retriever is available.
-func NewManager() *Manager {
-	return &Manager{
-		Anchors:   NewAnchorStore(),
-		Index:     NewNgramIndex(),
-		States:    NewStateStore(),
-		Extractor: RuleExtractor{},
+// NewManagerWithStore returns a manager wired with the default offline
+// components and, when store is non-nil, re-hydrates the in-memory index from
+// previously persisted history (across all sessions; Search filters by
+// sessionID). Rail 3 uses the CJK-aware NgramIndex so Chinese recall works
+// without an embedding model.
+func NewManagerWithStore(store EntryStore) *Manager {
+	m := &Manager{
+		Anchors:     NewAnchorStore(),
+		Index:       NewNgramIndex(),
+		EntityIndex: NewEntityNgramIndex(),
+		States:      NewStateStore(),
+		Extractor:   RuleExtractor{},
+		Store:       store,
 	}
+	if store != nil {
+		for _, se := range store.LoadAll("") {
+			m.Index.AddPrecomputed(se.Entry, se.Vec)
+			if m.EntityIndex != nil {
+				m.EntityIndex.AddPrecomputed(se.Entry, se.Vec)
+			}
+		}
+	}
+	return m
+}
+
+// NewManager returns an in-memory manager (recall lost on restart). Prefer
+// NewManagerWithStore when a data directory is available so history persists.
+func NewManager() *Manager {
+	return NewManagerWithStore(nil)
 }
 
 // Compact runs the Salience Gate over the messages about to be compressed:
@@ -44,23 +77,33 @@ func (m *Manager) Compact(sessionID string, msgs []message.Message) string {
 		m.Anchors.Merge(m.Extractor.Extract(msgs))
 	}
 	// Prevent unbounded anchor accumulation across many summarizations.
-	// 256 tokens (~1KB of stored anchors) is generous for any realistic
+	// 512 tokens (~2KB of stored anchors) is generous for any realistic
 	// session; the lowest-salience facts drop first while constraints and
 	// goals survive.
-	const anchorTokenBudget = 256
+	const anchorTokenBudget = 512
 	m.Anchors.CompactToBudget(anchorTokenBudget)
 	for i, msg := range msgs {
 		text := msg.Content().Text
 		if text == "" {
 			continue
 		}
-		m.Index.Add(Entry{
+		e := Entry{
 			ID:        msg.ID,
 			SessionID: sessionID,
 			Text:      text,
 			Turn:      i,
 			CreatedAt: msg.CreatedAt,
-		})
+		}
+		m.Index.Add(e)
+		if m.EntityIndex != nil {
+			m.EntityIndex.Add(e)
+		}
+		// Phase B: durably persist the archived text so recall survives
+		// restarts. Best-effort: a persistence failure must never break a
+		// summarization step.
+		if m.Store != nil {
+			m.Store.Save(e, nil)
+		}
 	}
 	return m.Anchors.Render()
 }
@@ -84,15 +127,124 @@ func (m *Manager) RecallText(sessionID, query string, k int) string {
 	return sb.String()
 }
 
-// SetEmbedder upgrades Rail 3 to an embedding-backed index. The already-archived
-// history remains searchable via the offline n-gram fallback, so switching
-// retrievers never loses recallable context. Pass nil to revert to the pure
-// n-gram index. The default Manager already uses the n-gram index, so this is
-// only needed when a real dense Embedder is configured.
-func (m *Manager) SetEmbedder(e Embedder) {
-	if e == nil {
-		m.Index = NewNgramIndex()
-		return
+// RecallRanked returns RRF-fused scored history for query (top n from each
+// retriever and each expanded query variant before fusion). It fuses the
+// dense embedding ranking (when configured) with the sparse n-gram ranking and
+// the entity-weighted ranking, so recall survives any single retriever missing
+// on its own. When an Expander is set, the query is first expanded into
+// variants and every variant contributes its ranked lists to the fusion.
+func (m *Manager) RecallRanked(ctx context.Context, sessionID, query string, n int) []RankedEntry {
+	if n <= 0 {
+		n = 12
 	}
-	m.Index = NewEmbeddingIndex(e)
+	queries := m.expandQueries(ctx, query)
+	var lists [][]RankedEntry
+	for _, q := range queries {
+		lists = append(lists, m.baseRanked(sessionID, q, n)...)
+	}
+	if len(lists) == 0 {
+		return nil
+	}
+	return rrfFuse(lists...)
+}
+
+// baseRanked collects the per-query ranked lists from each active retriever.
+func (m *Manager) baseRanked(sessionID, query string, n int) [][]RankedEntry {
+	var lists [][]RankedEntry
+	if m.Index == nil && m.EntityIndex == nil {
+		return lists
+	}
+	if m.Index != nil {
+		lists = append(lists, m.Index.RankedSearch(sessionID, query, n))
+	}
+	if m.EntityIndex != nil {
+		lists = append(lists, m.EntityIndex.RankedSearch(sessionID, query, n))
+	}
+	return lists
+}
+
+// expandQueries returns the original query plus any expander-produced
+// variants. On error or empty result it returns just the original query, so
+// expansion can never reduce recall.
+func (m *Manager) expandQueries(ctx context.Context, query string) []string {
+	if m.Expander == nil {
+		return []string{query}
+	}
+	vars, err := m.Expander.Expand(ctx, query)
+	if err != nil || len(vars) == 0 {
+		return []string{query}
+	}
+	out := make([]string, 0, len(vars)+1)
+	out = append(out, query)
+	seen := map[string]bool{query: true}
+	for _, v := range vars {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// RecallRankedWithin returns RRF-fused recalled history capped at tokenBudget
+// (approx tokens). At least one entry is always returned when anything matches,
+// so a recall is never silently dropped just because the first hit is long.
+func (m *Manager) RecallRankedWithin(ctx context.Context, sessionID, query string, n int, tokenBudget int64) []Entry {
+	ranked := m.RecallRanked(ctx, sessionID, query, n)
+	if len(ranked) == 0 {
+		return nil
+	}
+	out := make([]Entry, 0, len(ranked))
+	var used int64
+	for _, re := range ranked {
+		t := approxTokens(re.Entry.Text)
+		if used+t > tokenBudget && len(out) > 0 {
+			break
+		}
+		out = append(out, re.Entry)
+		used += t
+	}
+	return out
+}
+
+// SetEntityIndex swaps the entity-weighted retriever (or disables it with
+// nil). It re-hydrates from the persisted store so switching never loses
+// recallable context.
+func (m *Manager) SetEntityIndex(ix Index) {
+	m.EntityIndex = ix
+	if m.Store != nil && ix != nil {
+		for _, se := range m.Store.LoadAll("") {
+			ix.AddPrecomputed(se.Entry, se.Vec)
+		}
+	}
+}
+
+// SetExpander installs a query expander (LLM query expansion). Pass nil to
+// disable expansion and restore the single-query recall path.
+func (m *Manager) SetExpander(e QueryExpander) {
+	m.Expander = e
+}
+
+// DeleteSession cascades a session deletion into the Rail 3 archive: it
+// removes the session's archived entries from the durable store. The manager
+// is per-session and torn down after deletion, so the in-memory index is not
+// purged here — the next rehydration reads from the now-clean store.
+// Best-effort: a nil store (in-memory mode) or store error is returned for the
+// caller to log, never fatal to the conversation deletion.
+func (m *Manager) DeleteSession(sessionID string) error {
+	if m.Store == nil {
+		return nil
+	}
+	return m.Store.Delete(sessionID)
+}
+
+// Reconcile is the self-healing GC: it prunes archived entries for sessions
+// that no longer exist in the main DB. Run at startup (or periodically) so
+// orphans left by any accident — crash mid-delete, manual main-DB edit, prior
+// bugs — are reclaimed automatically.
+func (m *Manager) Reconcile(validSessionIDs []string) (int64, error) {
+	if m.Store == nil {
+		return 0, nil
+	}
+	return m.Store.PruneOrphans(validSessionIDs)
 }

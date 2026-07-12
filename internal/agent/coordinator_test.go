@@ -205,41 +205,6 @@ func TestRunSubAgent(t *testing.T) {
 		assert.Equal(t, "Sub-agent completed but produced no text output.", resp.Content)
 	})
 
-	t.Run("ModelCfg.MaxTokens overrides default", func(t *testing.T) {
-		env := testEnv(t)
-		coord := newTestCoordinator(t, env, providerID, providerCfg)
-
-		parentSession, err := env.sessions.Create(t.Context(), "Parent")
-		require.NoError(t, err)
-
-		agent := &mockSessionAgent{
-			model: Model{
-				ModelInfo: config.ModelInfo{
-					DefaultMaxTokens: 4096,
-				},
-				ModelCfg: config.SelectedModel{
-					Provider:  providerID,
-					MaxTokens: 8192,
-				},
-			},
-			runFunc: func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
-				assert.Equal(t, int64(8192), call.MaxOutputTokens)
-				return agentResultWithText("ok"), nil
-			},
-		}
-
-		resp, err := coord.runSubAgent(t.Context(), subAgentParams{
-			Agent:          agent,
-			SessionID:      parentSession.ID,
-			AgentMessageID: "msg-1",
-			ToolCallID:     "call-1",
-			Prompt:         "test",
-			SessionTitle:   "Test",
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "ok", resp.Content)
-	})
-
 	t.Run("session creation failure with canceled context", func(t *testing.T) {
 		env := testEnv(t)
 		coord := newTestCoordinator(t, env, providerID, providerCfg)

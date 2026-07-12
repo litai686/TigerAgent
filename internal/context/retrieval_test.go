@@ -44,39 +44,34 @@ func TestNgramIndexChineseRecall(t *testing.T) {
 	require.Equal(t, "1", got[0].ID)
 }
 
-func TestEmbeddingIndexFallsBackToNgram(t *testing.T) {
-	// A nil embedder must degrade to the offline n-gram index so Chinese
-	// recall keeps working without an embedding model.
-	ix := NewEmbeddingIndex(nil)
-	ix.Add(Entry{ID: "1", SessionID: "s1", Text: "构建分层压缩抗丢失的五轨上下文架构"})
-	ix.Add(Entry{ID: "2", SessionID: "s1", Text: "天气不错去散步"})
-
-	got := ix.Search("s1", "五轨 上下文 架构", 1)
-	require.Len(t, got, 1)
-	require.Equal(t, "1", got[0].ID)
-}
-
-// fakeEmbedder is a deterministic bag-of-bigrams embedder used only to exercise
-// the cosine-similarity ranking path of EmbeddingIndex.
-func fakeEmbedder(text string) ([]float32, error) {
-	const dims = 256
-	v := make([]float32, dims)
-	for _, t := range tokenizeNgram(text) {
-		h := 0
-		for _, r := range t {
-			h = h*31 + int(r)
-		}
-		v[h%dims] += 1.0
+// TestRRFFusePromotesCrossListHits verifies that Reciprocal Rank Fusion pushes
+// an entry to the top when it ranks well in BOTH the dense and sparse lists,
+// even though neither list ranks it first alone. This is the property that
+// makes Rail 3 recall robust to either retriever missing on its own.
+func TestRRFFusePromotesCrossListHits(t *testing.T) {
+	listA := []RankedEntry{
+		{Entry: Entry{ID: "x"}, Score: 0.9},
+		{Entry: Entry{ID: "z"}, Score: 0.8},
 	}
-	return v, nil
+	listB := []RankedEntry{
+		{Entry: Entry{ID: "y"}, Score: 0.9},
+		{Entry: Entry{ID: "x"}, Score: 0.8},
+	}
+	fused := rrfFuse(listA, listB)
+	require.Equal(t, "x", fused[0].Entry.ID,
+		"x ranks first in A and second in B, so it should fuse to the top")
+	require.Greater(t, fused[0].Score, fused[1].Score)
 }
 
-func TestEmbeddingIndexCosineRanking(t *testing.T) {
-	ix := NewEmbeddingIndex(fakeEmbedder)
-	ix.Add(Entry{ID: "1", SessionID: "s1", Text: "上下文压缩会丢失关键信息"})
-	ix.Add(Entry{ID: "2", SessionID: "s1", Text: "今天天气真好我们去公园"})
+// TestNgramIndexRankedSearchReturnsScores verifies the RRF input path emits
+// scored entries (not just the truncated top-k of Search).
+func TestNgramIndexRankedSearchReturnsScores(t *testing.T) {
+	ix := NewNgramIndex()
+	ix.Add(Entry{ID: "1", SessionID: "s1", Text: "五轨架构 上下文 压缩 抗丢失"})
+	ix.Add(Entry{ID: "2", SessionID: "s1", Text: "今天午饭吃什么 不重要"})
 
-	got := ix.Search("s1", "上下文 关键信息 压缩", 1)
-	require.Len(t, got, 1)
-	require.Equal(t, "1", got[0].ID)
+	ranked := ix.RankedSearch("s1", "五轨 架构 上下文", 5)
+	require.Len(t, ranked, 1)
+	require.Equal(t, "1", ranked[0].Entry.ID)
+	require.Greater(t, ranked[0].Score, 0.0)
 }

@@ -571,15 +571,13 @@ func (c *Config) defaultModelSelection() (largeModel SelectedModel, smallModel S
 	}
 	defaultLargeModel := c.GetModel(providerConfig.ID, providerConfig.Models[0].ID)
 	largeModel = SelectedModel{
-		Provider:  providerConfig.ID,
-		Model:     defaultLargeModel.ID,
-		MaxTokens: defaultLargeModel.DefaultMaxTokens,
+		Provider: providerConfig.ID,
+		Model:    defaultLargeModel.ID,
 	}
 	defaultSmallModel := c.GetModel(providerConfig.ID, providerConfig.Models[0].ID)
 	smallModel = SelectedModel{
-		Provider:  providerConfig.ID,
-		Model:     defaultSmallModel.ID,
-		MaxTokens: defaultSmallModel.DefaultMaxTokens,
+		Provider: providerConfig.ID,
+		Model:    defaultSmallModel.ID,
 	}
 	return largeModel, smallModel, err
 }
@@ -619,11 +617,6 @@ func resolveSelectedModels(cfg *Config) (resolvedModels, error) {
 			large = defaultLarge
 			result.LargeFallback = true
 		} else {
-			if largeModelSelected.MaxTokens > 0 {
-				large.MaxTokens = largeModelSelected.MaxTokens
-			} else {
-				large.MaxTokens = model.DefaultMaxTokens
-			}
 			if largeModelSelected.ReasoningEffort != "" {
 				large.ReasoningEffort = largeModelSelected.ReasoningEffort
 			} else {
@@ -661,11 +654,6 @@ func resolveSelectedModels(cfg *Config) (resolvedModels, error) {
 			small = defaultSmall
 			result.SmallFallback = true
 		} else {
-			if smallModelSelected.MaxTokens > 0 {
-				small.MaxTokens = smallModelSelected.MaxTokens
-			} else {
-				small.MaxTokens = model.DefaultMaxTokens
-			}
 			if smallModelSelected.ReasoningEffort != "" {
 				small.ReasoningEffort = smallModelSelected.ReasoningEffort
 			} else {

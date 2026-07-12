@@ -35,9 +35,20 @@ func Setup(logFile string, debug bool, ws ...io.Writer) {
 			level = slog.LevelDebug
 		}
 
+		// Reformat the default `time` field into a detailed, human-readable
+		// layout (year-month-day hour:minute:second.millis, local tz) so each
+		// log line carries an unambiguous timestamp at the front for triage.
 		opts := &slog.HandlerOptions{
 			Level:     level,
 			AddSource: true,
+			ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+				if a.Key == slog.TimeKey {
+					if t, ok := a.Value.Any().(time.Time); ok {
+						a.Value = slog.StringValue(t.Format("2006-01-02 15:04:05.000"))
+					}
+				}
+				return a
+			},
 		}
 
 		var handlers []slog.Handler

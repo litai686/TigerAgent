@@ -424,28 +424,24 @@ func applyEditToContent(content string, edit MultiEditOperation) (string, error)
 		return "", fmt.Errorf("old_string cannot be empty for content replacement")
 	}
 
+	// Resolve the substring to replace. Reuses the same tolerant matching as
+	// the edit tool (exact → view-artifact strip → whitespace-tolerant →
+	// fuzzy) so that small indentation/whitespace drift or a few character
+	// typos from weaker local models still match.
+	matchOld, matchNew, status := matchOldString(content, edit.OldString, edit.NewString, edit.ReplaceAll)
+	switch status {
+	case matchAmbiguous:
+		return "", fmt.Errorf("old_string appears multiple times in the content. Please provide more context to ensure a unique match, or set replace_all to true")
+	case matchNotFound:
+		return "", fmt.Errorf("old_string not found in content. Make sure it matches exactly, including whitespace and line breaks")
+	}
+
 	var newContent string
-	var replacementCount int
-
 	if edit.ReplaceAll {
-		newContent = strings.ReplaceAll(content, edit.OldString, edit.NewString)
-		replacementCount = strings.Count(content, edit.OldString)
-		if replacementCount == 0 {
-			return "", fmt.Errorf("old_string not found in content. Make sure it matches exactly, including whitespace and line breaks")
-		}
+		newContent = strings.ReplaceAll(content, matchOld, matchNew)
 	} else {
-		index := strings.Index(content, edit.OldString)
-		if index == -1 {
-			return "", fmt.Errorf("old_string not found in content. Make sure it matches exactly, including whitespace and line breaks")
-		}
-
-		lastIndex := strings.LastIndex(content, edit.OldString)
-		if index != lastIndex {
-			return "", fmt.Errorf("old_string appears multiple times in the content. Please provide more context to ensure a unique match, or set replace_all to true")
-		}
-
-		newContent = content[:index] + edit.NewString + content[index+len(edit.OldString):]
-		replacementCount = 1
+		index := strings.Index(content, matchOld)
+		newContent = content[:index] + matchNew + content[index+len(matchOld):]
 	}
 
 	return newContent, nil

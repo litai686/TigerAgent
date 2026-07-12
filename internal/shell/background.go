@@ -17,6 +17,14 @@ const (
 	MaxBackgroundJobs = 50
 	// CompletedJobRetentionMinutes is how long to keep completed jobs before auto-cleanup (8 hours)
 	CompletedJobRetentionMinutes = 8 * 60
+	// bgShellKillTimeout is the maximum time to wait for a background shell
+	// to exit after its context is cancelled. If the shell doesn't exit
+	// within this period, Kill returns anyway — the shell is already removed
+	// from the manager and its context is cancelled, so it cannot be tracked
+	// or waited on further. This prevents indefinite hangs when a child
+	// process holds pipe handles open after the parent is killed (common on
+	// Windows).
+	bgShellKillTimeout = 10 * time.Second
 )
 
 // syncBuffer is a thread-safe wrapper around bytes.Buffer.
@@ -143,7 +151,11 @@ func (m *BackgroundShellManager) Remove(id string) error {
 	return nil
 }
 
-// Kill terminates a background shell by ID.
+// Kill terminates a background shell by ID. It cancels the shell's context
+// and waits up to bgShellKillTimeout for the shell to exit. If the shell
+// does not exit within that period (e.g. a child process holds pipe handles
+// open), Kill returns without blocking further — the shell is already
+// removed from the manager and its context is cancelled.
 func (m *BackgroundShellManager) Kill(id string) error {
 	shell, ok := m.shells.Take(id)
 	if !ok {
@@ -151,7 +163,13 @@ func (m *BackgroundShellManager) Kill(id string) error {
 	}
 
 	shell.cancel()
-	<-shell.done
+	select {
+	case <-shell.done:
+	case <-time.After(bgShellKillTimeout):
+		// The shell didn't exit within the timeout. It's already removed
+		// from the manager and its context is cancelled, so we return
+		// without blocking indefinitely.
+	}
 	return nil
 }
 

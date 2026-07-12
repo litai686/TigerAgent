@@ -1,14 +1,24 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
+	stdctx "context"
+
+	"github.com/admAgent/admAgent/internal/config"
 	"github.com/admAgent/admAgent/internal/context"
 	"github.com/admAgent/admAgent/internal/llm"
 	"github.com/admAgent/admAgent/internal/message"
 	"github.com/stretchr/testify/require"
 )
+
+// recallTestModel is a large-context model used to exercise the token-budgeted
+// recall assembly without the budget collapsing to zero.
+func recallTestModel() Model {
+	return Model{ModelInfo: config.ModelInfo{ContextWindow: 200_000, DefaultMaxTokens: 8_000}}
+}
 
 func TestLatestUserQueryPicksLastUser(t *testing.T) {
 	msgs := []llm.Message{
@@ -30,9 +40,11 @@ func TestLatestUserQueryEmptyWhenNoUser(t *testing.T) {
 
 func TestRecallContextForStep(t *testing.T) {
 	a := &sessionAgent{ctxMgr: context.NewManager()}
+	model := recallTestModel()
 
 	// Nothing archived yet -> no injection.
-	require.Equal(t, "", a.recallContextForStep("s", []llm.Message{{Role: llm.RoleUser, RawText: "x"}}))
+	require.Equal(t, "",
+		a.recallContextForStep(stdctx.Background(), "s", []llm.Message{{Role: llm.RoleUser, RawText: "x"}}, model, 0))
 
 	// Archive a relevant fact via the Salience Gate / Rail 3 path.
 	a.ctxMgr.Compact("s", []message.Message{{
@@ -43,17 +55,57 @@ func TestRecallContextForStep(t *testing.T) {
 		},
 	}})
 
-	got := a.recallContextForStep("s", []llm.Message{{Role: llm.RoleUser, RawText: "rail 0 anchor safety"}})
+	got := a.recallContextForStep(stdctx.Background(), "s",
+		[]llm.Message{{Role: llm.RoleUser, RawText: "rail 0 anchor safety"}}, model, 0)
 	require.True(t, strings.Contains(got, "Recalled archived history"),
 		"recall should inject a labeled system block")
 	require.Contains(t, got, "Rail 0 anchor layer")
-
-	// Disabled -> empty again even with archived content.
-	a.disableContextRecall = true
-	require.Equal(t, "", a.recallContextForStep("s", []llm.Message{{Role: llm.RoleUser, RawText: "rail 0 anchor safety"}}))
 }
 
 func TestRecallContextForStepNilManager(t *testing.T) {
 	a := &sessionAgent{} // ctxMgr nil
-	require.Equal(t, "", a.recallContextForStep("s", []llm.Message{{Role: llm.RoleUser, RawText: "x"}}))
+	model := recallTestModel()
+	require.Equal(t, "",
+		a.recallContextForStep(stdctx.Background(), "s", []llm.Message{{Role: llm.RoleUser, RawText: "x"}}, model, 0))
+}
+
+// TestRecallContextForStepBudgetCap verifies the recall caps the
+// recalled history at the 70% context limit, even
+// when far more archived history is relevant.
+func TestRecallContextForStepBudgetCap(t *testing.T) {
+	a := &sessionAgent{ctxMgr: context.NewManager()}
+	model := recallTestModel()
+
+	// Build a large body of archived history sharing a theme so it all matches
+	// the query. Each entry carries a unique "item-N" marker so we can count
+	// how many entries were actually recalled (not substring occurrences).
+	const n = 60
+	for i := 0; i < n; i++ {
+		a.ctxMgr.Compact("s", []message.Message{{
+			ID:   messageIDFor(i),
+			Role: message.User,
+			Parts: []message.ContentPart{
+				message.TextContent{Text: fmt.Sprintf(
+					"anchor layer safety design token budget item-%d ", i,
+				) +
+					strings.Repeat("padding padding ", 30)},
+			},
+		}})
+	}
+
+	// Push committedTokens high so the 70% context limit leaves room for only
+	// ~2 entries; the recall must respect that cap instead of dumping all 60.
+	committed := int64(0.70*200_000) - 300
+	got := a.recallContextForStep(stdctx.Background(), "s",
+		[]llm.Message{{Role: llm.RoleUser, RawText: "anchor layer safety design"}}, model, committed)
+	require.NotEmpty(t, got)
+
+	// Each recalled entry contains exactly one "item-" marker.
+	count := strings.Count(got, "item-")
+	require.Greater(t, count, 0, "at least one entry should always be recalled when something matches")
+	require.LessOrEqual(t, count, 3, "recalled entries must respect the 70%% target cap")
+}
+
+func messageIDFor(i int) string {
+	return "m" + string(rune('a'+i%26)) + string(rune('0'+i/26))
 }

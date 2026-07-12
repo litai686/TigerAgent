@@ -18,6 +18,7 @@ import (
 	"github.com/admAgent/admAgent/internal/agent/prompt"
 	"github.com/admAgent/admAgent/internal/agent/tools"
 	"github.com/admAgent/admAgent/internal/config"
+	railctx "github.com/admAgent/admAgent/internal/context"
 	"github.com/admAgent/admAgent/internal/filetracker"
 	"github.com/admAgent/admAgent/internal/history"
 	"github.com/admAgent/admAgent/internal/hooks"
@@ -188,9 +189,6 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 
 	model := c.currentAgent.Model()
 	maxTokens := model.ModelInfo.DefaultMaxTokens
-	if model.ModelCfg.MaxTokens != 0 {
-		maxTokens = model.ModelCfg.MaxTokens
-	}
 
 	if !model.ModelInfo.SupportsImages && attachments != nil {
 		// filter out image attachments
@@ -383,38 +381,30 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 	}
 
 	largeProviderCfg, _ := c.cfg.Config().Providers.Get(large.ModelCfg.Provider)
-	// Derive every compression-related option from the model's context window
-	// and default max output tokens. A user only needs to set
-	// default_max_tokens (and context_window); unset options auto-adapt.
-	resolvedOpts := c.cfg.Config().Options.WithAutoCompression(
-		int64(large.ModelInfo.ContextWindow),
-		int64(large.ModelInfo.DefaultMaxTokens),
-	)
-	toolResultCompress := resolvedOpts.ToolResultCompressEnabled != nil && *resolvedOpts.ToolResultCompressEnabled
+	opts := c.cfg.Config().Options
 	result := NewSessionAgent(SessionAgentOptions{
-		LargeModel:                  large,
-		SmallModel:                  small,
-		SystemPromptPrefix:          largeProviderCfg.SystemPromptPrefix,
-		SystemPrompt:                "",
-		IsSubAgent:                  isSubAgent,
-		DisableAutoSummarize:        c.cfg.Config().Options.DisableAutoSummarize,
-		SummarizeRatio:              resolvedOpts.SummarizeRatio,
-		SummaryRatio:                resolvedOpts.SummaryRatio,
-		SummaryMaxTokens:            resolvedOpts.SummaryMaxTokens,
-		ToolResultCompressEnabled:   toolResultCompress,
-		ToolResultCompressThreshold: resolvedOpts.ToolResultCompressThreshold,
-		ToolResultMaxTokens:         resolvedOpts.ToolResultMaxTokens,
-		DisableNarrativeStopRetry:   resolvedOpts.DisableNarrativeStopRetry,
-		MaxNarrativeStopRetries:     resolvedOpts.MaxNarrativeStopRetries,
-		SummarizeKeepRecent:         resolvedOpts.SummarizeKeepRecent,
-		SummarizeTierRatioRecent:    resolvedOpts.SummarizeTierRatioRecent,
-		SummarizeTierRatioOld:       resolvedOpts.SummarizeTierRatioOld,
-		IsYolo:                      c.permissions.SkipRequests(),
-		Sessions:                    c.sessions,
-		Messages:                    c.messages,
-		Tools:                       nil,
-		Notify:                      c.notify,
-		RunComplete:                 c.runComplete,
+		LargeModel:                large,
+		SmallModel:                small,
+		SystemPromptPrefix:        largeProviderCfg.SystemPromptPrefix,
+		SystemPrompt:              "",
+		IsSubAgent:                isSubAgent,
+		DisableNarrativeStopRetry: opts.DisableNarrativeStopRetry,
+		MaxNarrativeStopRetries:   opts.MaxNarrativeStopRetries,
+		ContextDataDir:            opts.DataDirectory,
+		// LLM query expansion (no-embedding recall) is wired on
+		// unconditionally: this is a local-model agent with no per-call
+		// cost, and the goal is to keep recall accurate as history grows
+		// inside a fixed context window. The small model is used for the
+		// expansion side-task so the large model stays free for generation;
+		// the expander degrades to the original query on any error, so it
+		// can never reduce recall.
+		Expander:    railctx.NewLLMExpander(newExpanderCompletion(small.Client, small.ModelInfo.ID)),
+		IsYolo:      c.permissions.SkipRequests(),
+		Sessions:    c.sessions,
+		Messages:    c.messages,
+		Tools:       nil,
+		Notify:      c.notify,
+		RunComplete: c.runComplete,
 	})
 
 	c.readyWg.Go(func() error {
@@ -436,6 +426,36 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 	})
 
 	return result, nil
+}
+
+// newExpanderCompletion returns a CompletionFunc that asks the given local
+// model for short text (used by Rail 3 LLM query expansion). The call is
+// deliberately cheap and deterministic: a low token cap and a cool temperature
+// keep the per-step recall overhead small. Local models have no per-call cost,
+// so the expander is wired on unconditionally to keep recall accurate as
+// history grows inside a fixed context window.
+func newExpanderCompletion(client llm.ModelRunner, modelID string) railctx.CompletionFunc {
+	maxTok := int64(256)
+	temp := 0.2
+	return func(ctx context.Context, prompt string) (string, error) {
+		var sb strings.Builder
+		req := &llm.Request{
+			Model:       modelID,
+			Messages:    []llm.Message{{Role: llm.RoleUser, RawText: prompt}},
+			MaxTokens:   &maxTok,
+			Temperature: &temp,
+		}
+		err := client.Stream(ctx, req, llm.Handlers{
+			TextDelta: func(_ string, text string) error {
+				sb.WriteString(text)
+				return nil
+			},
+		})
+		if err != nil {
+			return "", err
+		}
+		return sb.String(), nil
+	}
 }
 
 func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool) ([]fantasy.AgentTool, error) {
@@ -814,9 +834,6 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 	// Get model configuration
 	model := params.Agent.Model()
 	maxTokens := model.ModelInfo.DefaultMaxTokens
-	if model.ModelCfg.MaxTokens != 0 {
-		maxTokens = model.ModelCfg.MaxTokens
-	}
 
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	if !ok {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"sort"
@@ -114,6 +115,8 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 		return err
 	}
 
+	logLLMRequest(c, req)
+
 	var lastErr error
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
 		if attempt > 0 {
@@ -136,6 +139,7 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 			}
 			continue
 		}
+		logLLMResponse(req, step)
 		if h.StepFinish != nil {
 			if ferr := h.StepFinish(step); ferr != nil {
 				return ferr
@@ -540,4 +544,91 @@ func mergeJSON(base []byte, b map[string]any) ([]byte, error) {
 		return nil, &Error{Message: fmt.Sprintf("failed to marshal merged request: %v", err)}
 	}
 	return out, nil
+}
+
+// ---- debug logging ----
+
+// logLLMRequest emits a structured Debug log of the full request payload so
+// developers can inspect exactly what was sent to the model. It is a no-op
+// unless the global slog level is Debug (i.e. admAgent was started with
+// --debug), so release builds and non-debug runs are unaffected. Secrets (API
+// key, custom auth headers) are never included; image data URIs are truncated
+// to keep logs readable.
+func logLLMRequest(c *Client, req *Request) {
+	slog.Debug("LLM request",
+		"model", req.Model,
+		"base_url", c.baseURL+c.apiPath,
+		"stream", req.Stream,
+		"messages", slog.Any("messages", messagesForLog(req.Messages)),
+		"tools", slog.Any("tools", req.Tools),
+		"temperature", req.Temperature,
+		"top_p", req.TopP,
+		"top_k", req.TopK,
+		"max_tokens", req.MaxTokens,
+		"frequency_penalty", req.FrequencyPenalty,
+		"presence_penalty", req.PresencePenalty,
+		"reasoning_effort", req.ReasoningEffort,
+	)
+}
+
+// logLLMResponse emits a structured Debug log of the step outcome (finish
+// reason and token usage) so per-turn behaviour is traceable.
+func logLLMResponse(req *Request, step StepResult) {
+	slog.Debug("LLM response",
+		"model", req.Model,
+		"finish_reason", step.FinishReason,
+		"prompt_tokens", step.Usage.PromptTokens,
+		"completion_tokens", step.Usage.CompletionTokens,
+	)
+}
+
+// messagesForLog renders messages as a JSON-friendly structure that surfaces
+// the raw text (which the wire Message keeps in RawText, json:"-") and
+// truncates image data URIs so they do not bloat the log.
+func messagesForLog(msgs []Message) []map[string]any {
+	out := make([]map[string]any, 0, len(msgs))
+	for _, m := range msgs {
+		entry := map[string]any{"role": string(m.Role)}
+		if m.RawText != "" {
+			entry["content"] = m.RawText
+		} else if len(m.Content) > 0 {
+			parts := make([]map[string]any, 0, len(m.Content))
+			for _, p := range m.Content {
+				if p.Type == PartImage {
+					parts = append(parts, map[string]any{"type": "image", "image_url": truncateImageURL(p.ImageURL)})
+				} else {
+					parts = append(parts, map[string]any{"type": "text", "text": p.Text})
+				}
+			}
+			entry["content"] = parts
+		}
+		if m.ToolCallID != "" {
+			entry["tool_call_id"] = m.ToolCallID
+		}
+		if len(m.ToolCalls) > 0 {
+			tcs := make([]map[string]any, 0, len(m.ToolCalls))
+			for _, tc := range m.ToolCalls {
+				tcs = append(tcs, map[string]any{"id": tc.ID, "name": tc.Name, "input": tc.Input})
+			}
+			entry["tool_calls"] = tcs
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// truncateImageURL keeps a data: URI prefix and drops the (potentially huge)
+// base64 payload so it does not bloat the logs.
+func truncateImageURL(u string) string {
+	const max = 80
+	if len(u) <= max {
+		return u
+	}
+	prefix := u
+	if i := strings.Index(u, ";base64,"); i >= 0 {
+		prefix = u[:i+9]
+	} else if len(prefix) > max {
+		prefix = prefix[:max]
+	}
+	return fmt.Sprintf("%s...[%d bytes truncated]", prefix, len(u)-len(prefix))
 }

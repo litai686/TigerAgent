@@ -226,7 +226,7 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	if tree, terr := fsext.BuildProjectTree(workingDir, 4, 600); terr == nil {
 		data.FileTree = tree
 	} else {
-		slog.Debug("failed to build project tree for system prompt", "error", terr)
+		slog.Debug("Failed to build project tree for system prompt", "error", terr)
 	}
 
 	if isGit {
