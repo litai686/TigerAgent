@@ -121,6 +121,27 @@ func (a *sessionAgent) runMainLoopWithLLM(
 		narrativeMax = 2
 	}
 
+	// Context-estimate anchoring state (see the committedTokens block below).
+	// anchoredInput is the REAL input-token count the provider reported for the
+	// last request we successfully sent; 0 means "no anchor yet, do a full
+	// recompute". sentMsgLen is the length of messages at that send, so the
+	// next step can measure only what was appended since. This removes the
+	// lossy char/4 heuristic's systematic undercount of CJK / JSON / code for
+	// the bulk of the context.
+	//
+	// Seed the anchor from the session's last persisted REAL context size
+	// (recorded by a prior successful turn, possibly in an earlier process).
+	// On a resumed, already-large session this lets step 1's pre-send guard
+	// fire off ground-truth instead of the lossy heuristic — which otherwise
+	// under-counts, sails past the 70% guard, and only discovers the overflow
+	// via a wasted provider round-trip (the exceed_context_size_error path).
+	// The estimate below takes max(fresh recompute, anchor), so a stale-low or
+	// zero seed can never LOWER the estimate; it only ever adds a real-data
+	// floor.
+	anchoredInput := currentSession.ContextTokens
+	sentMsgLen := len(messages)
+	var prevRecall int64
+
 	for stepIdx := 0; stepIdx < maxAgentSteps; stepIdx++ {
 		// ---- PrepareStep equivalent ----
 		// Fold any queued follow-up prompts into this turn.
@@ -179,6 +200,31 @@ func (a *sessionAgent) runMainLoopWithLLM(
 			appendSys(recalled)
 			recalledTokens = approxTokenCount(recalled)
 			committedTokens += recalledTokens
+		}
+		// Every wire request also carries the tool catalogue's JSON schemas,
+		// but the per-message estimate above never counted them. For a typical
+		// 21-tool catalogue that is tens of thousands of tokens of fixed
+		// overhead the overflow guard must see. (The anchored estimate below
+		// uses the REAL input the provider reported, which already embeds the
+		// tool schemas, so this addition applies to the fresh recompute only.)
+		committedTokens += toolSchemaTokens(llmTools)
+		// Anchor the estimate to a ground-truth input token count (the previous
+		// step's real usage, or — at step 1 — the session's last persisted real
+		// context size) plus only the tokens appended since. The lossy char/4
+		// heuristic systematically undercounts CJK, JSON and code by ~2x;
+		// anchoring removes that error for the bulk of the context. We take the
+		// MAX of the fresh recompute and the anchored value so the anchor can
+		// only ever RAISE the estimate toward reality, never lower it below the
+		// conservative per-message sum. That keeps the 70% overflow guard from
+		// being fooled into thinking there is headroom.
+		if anchoredInput > 0 {
+			anchoredEstimate := anchoredInput +
+				messagesDeltaTokens(messages, sentMsgLen) +
+				nudgesTokens(nudges) +
+				(recalledTokens - prevRecall)
+			if anchoredEstimate > committedTokens {
+				committedTokens = anchoredEstimate
+			}
 		}
 		// submittedTokens is the TRUE size of this wire request (committed
 		// conversation + the ephemeral Rail-3 recall folded into the system
@@ -323,6 +369,11 @@ func (a *sessionAgent) runMainLoopWithLLM(
 
 				*currentSession = updatedSession
 				a.sessions.UpdateRuntimeUsage(genCtx, call.SessionID, updatedSession.ContextTokens, updatedSession.Cost, updatedSession.EstimatedUsage)
+				// Anchor the next step's context-size estimate to this step's REAL
+				// input token count so the 70% overflow guard is not fooled by the
+				// lossy char/4 heuristic (see the committedTokens anchor block).
+				anchoredInput = updatedSession.ContextTokens
+				prevRecall = recalledTokens
 				return a.messages.Update(genCtx, **currentAssistant)
 			},
 			Retry: func(err *llm.Error, delaySeconds float64) {
@@ -336,6 +387,11 @@ func (a *sessionAgent) runMainLoopWithLLM(
 		// how full the window is for this request — the primary signal for
 		// context-overflow triage. max_output_tokens is the model's output
 		// token ceiling for this request.
+		// Record the request size we are about to send so the next step can
+		// measure only what is appended afterwards (see the committedTokens
+		// anchor above). Captured here, after the pre-send guard has passed.
+		sentMsgLen = len(messages)
+
 		slog.Info("Loop step request",
 			"step", stepIdx+1, "model", modelID,
 			"est_input_tokens", submittedTokens,
@@ -346,6 +402,22 @@ func (a *sessionAgent) runMainLoopWithLLM(
 			"nudges", len(nudges))
 
 		if err := client.Stream(stepCtx, req, handlers); err != nil {
+			if isContextOverflowError(err) {
+				slog.Warn("Agent loop: provider rejected request as context overflow; forcing summarization and retry",
+					"step", stepIdx+1, "model", modelID, "error", err.Error())
+				// Mirror the pre-send guard: drop the empty assistant message
+				// we just created for this (never-sent) step and let the caller
+				// compact the context and re-queue the turn. Retrying the same
+				// oversized request cannot succeed, so summarization is the fix.
+				if *currentAssistant != nil {
+					if delErr := a.messages.Delete(genCtx, (*currentAssistant).ID); delErr != nil {
+						slog.Warn("Agent loop: failed to delete overflow assistant message", "error", delErr)
+					}
+					*currentAssistant = nil
+				}
+				shouldSummarize = true
+				return nil, shouldSummarize, nil
+			}
 			return nil, shouldSummarize, err
 		}
 
@@ -933,6 +1005,73 @@ func contentText(parts []llm.ContentPart) string {
 		}
 	}
 	return sb.String()
+}
+
+// toolSchemaTokens estimates the token cost of the tool catalogue sent with
+// every request. The pre-send overflow guard historically ignored this
+// entirely, which is a major source of under-estimation: a 21-tool catalogue's
+// JSON schemas can be tens of thousands of tokens. We approximate by
+// token-counting each tool's name + description + input schema.
+func toolSchemaTokens(tools []llm.Tool) int64 {
+	var total int64
+	for _, t := range tools {
+		var buf strings.Builder
+		buf.WriteString(t.Name)
+		buf.WriteByte(' ')
+		buf.WriteString(t.Description)
+		buf.WriteByte(' ')
+		buf.Write(t.InputSchema)
+		total += approxTokenCount(buf.String())
+	}
+	return total
+}
+
+// messagesDeltaTokens estimates the extra input-token cost introduced by the
+// messages appended since the last request (assistant turns, tool results,
+// queued follow-ups). It mirrors the per-message counting used elsewhere and
+// also accounts for tool-call arguments, which live outside RawText.
+func messagesDeltaTokens(msgs []llm.Message, from int) int64 {
+	if from < 0 {
+		from = 0
+	}
+	if from > len(msgs) {
+		from = len(msgs)
+	}
+	var total int64
+	for i := from; i < len(msgs); i++ {
+		m := msgs[i]
+		total += approxTokenCount(m.RawText) + approxTokenCount(contentText(m.Content))
+		for _, tc := range m.ToolCalls {
+			total += approxTokenCount(string(tc.Input))
+		}
+	}
+	return total
+}
+
+// nudgesTokens estimates the token cost of the wire-only synthetic user
+// messages used to recover from empty/narrative stop failures. They are never
+// persisted, so they are not part of the anchored previous-step count.
+func nudgesTokens(nudges []llm.Message) int64 {
+	var total int64
+	for _, n := range nudges {
+		total += approxTokenCount(n.RawText) + approxTokenCount(contentText(n.Content))
+	}
+	return total
+}
+
+// isContextOverflowError reports whether the provider rejected the request
+// because the prompt exceeded the model's context window (e.g. llama.cpp's
+// "exceed_context_size_error"). This is a hard 400 that no amount of retrying
+// the same request will fix, so the caller should compact the context (via the
+// pre-send-guard path) and re-queue instead.
+func isContextOverflowError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "exceed_context_size") ||
+		strings.Contains(msg, "exceeds the available context size") ||
+		strings.Contains(msg, "maximum context length")
 }
 
 // messageHasContent reports whether an assistant message carries any real
