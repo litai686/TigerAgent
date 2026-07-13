@@ -26,13 +26,15 @@ func TestEstimatePostSummarizePromptTokensIgnoresSummarizeInput(t *testing.T) {
 	}
 
 	postHistoryTokens := int64(6000) // roughly the post-compression history seen in the wild
+	schemaTok := int64(0)            // no tool catalogue wired in this unit test
 
-	got := a.estimatePostSummarizePromptTokens(postHistoryTokens)
+	got := a.estimatePostSummarizePromptTokens(postHistoryTokens, schemaTok)
 
 	want := postHistoryTokens +
+		schemaTok +
 		approxTokenCount(systemPrompt) +
 		approxTokenCount(promptPrefix)
-	require.Equal(t, want, got, "estimate must equal post-history plus fixed system/prefix overhead")
+	require.Equal(t, want, got, "estimate must equal post-history plus fixed system/prefix/schema overhead")
 
 	// The estimate must stay well below the guard threshold for a 64k context
 	// window (cw * 0.70 = 65536 * 0.70 ~= 45875). The old formula could yield

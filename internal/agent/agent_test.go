@@ -683,7 +683,7 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	require.NoError(t, err)
 
 	// When supportsImages is false, image attachments should be stripped.
-	history, _ := agent.preparePrompt(msgs, false)
+	history, _ := agent.preparePrompt(ctx, msgs, false)
 	// First message is the system reminder, second is the user message.
 	require.Len(t, history, 2)
 	require.Len(t, history[1].Content, 1)
@@ -693,7 +693,7 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	require.Contains(t, text.Text, "important notes")
 
 	// When supportsImages is true, image attachments should remain.
-	history, _ = agent.preparePrompt(msgs, true)
+	history, _ = agent.preparePrompt(ctx, msgs, true)
 	require.Len(t, history, 2)
 	require.Len(t, history[1].Content, 2)
 	text, ok = fantasy.AsMessagePart[fantasy.TextPart](history[1].Content[0])
@@ -750,25 +750,29 @@ func TestPreparePrompt_OrphanedToolUse(t *testing.T) {
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 
-	history, _ := agent.preparePrompt(msgs, true)
+	history, _ := agent.preparePrompt(ctx, msgs, true)
 
-	// The history must contain a synthetic tool result for the orphaned call.
-	found := false
+	// The orphaned tool call must be dropped entirely: no tool_call part and
+	// no synthetic tool result for it. The assistant's narrative text is kept.
 	for _, msg := range history {
-		if msg.Role != fantasy.MessageRoleTool {
-			continue
-		}
 		for _, part := range msg.Content {
+			if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
+				require.NotEqual(t, "call_orphaned_1", tc.ToolCallID, "orphaned tool call should be dropped")
+			}
 			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
-				if tr.ToolCallID == "call_orphaned_1" {
-					found = true
-					_, isError := tr.Output.(fantasy.ToolResultOutputContentError)
-					require.True(t, isError, "orphaned tool result should be an error")
-				}
+				require.NotEqual(t, "call_orphaned_1", tr.ToolCallID, "orphaned call should not get a synthetic result")
 			}
 		}
 	}
-	require.True(t, found, "expected synthetic tool result for orphaned tool call")
+	foundText := false
+	for _, msg := range history {
+		for _, part := range msg.Content {
+			if tp, ok := fantasy.AsMessagePart[fantasy.TextPart](part); ok && tp.Text == "let me check" {
+				foundText = true
+			}
+		}
+	}
+	require.True(t, foundText, "assistant narrative text should be preserved")
 }
 
 func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
@@ -824,23 +828,245 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 
-	history, _ := agent.preparePrompt(msgs, true)
+	history, _ := agent.preparePrompt(ctx, msgs, true)
 
-	// Should have a synthetic result only for the orphaned call.
-	var syntheticCount int
+	// The orphaned call must be dropped; the successful call must be kept.
+	droppedFound := false
+	keptFound := false
+	for _, msg := range history {
+		for _, part := range msg.Content {
+			if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
+				switch tc.ToolCallID {
+				case "call_orphaned":
+					droppedFound = true
+				case "call_ok":
+					keptFound = true
+				}
+			}
+		}
+	}
+	require.False(t, droppedFound, "orphaned tool call should be dropped")
+	require.True(t, keptFound, "successful tool call should be kept")
+	// No synthetic result for the orphaned call.
 	for _, msg := range history {
 		if msg.Role != fantasy.MessageRoleTool {
 			continue
 		}
 		for _, part := range msg.Content {
 			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
-				if tr.ToolCallID == "call_orphaned" {
-					syntheticCount++
-				}
+				require.NotEqual(t, "call_orphaned", tr.ToolCallID, "orphaned call should not get a synthetic result")
 			}
 		}
 	}
-	require.Equal(t, 1, syntheticCount, "expected exactly one synthetic result for the orphaned call")
+}
+
+func TestPreparePrompt_OrphanedToolUse_DeletedFromStore(t *testing.T) {
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "hello"}},
+	})
+	require.NoError(t, err)
+
+	// Assistant message with ONLY an orphaned tool call (no text/reasoning):
+	// it must be deleted entirely from the store, not merely dropped from the
+	// wire, so it stops re-inflating recent_tokens every turn.
+	orphanMsg, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.ToolCall{ID: "call_orphaned", Name: "agent", Input: `{"prompt":"x"}`, Finished: true},
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "Fix #2"}},
+	})
+	require.NoError(t, err)
+
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	_, _ = agent.preparePrompt(ctx, msgs, true)
+
+	// The whole orphaned message must be gone from the store.
+	_, err = env.messages.Get(ctx, orphanMsg.ID)
+	require.Error(t, err, "orphaned tool call message should be deleted from the store")
+
+	// Partial orphan: a mixed assistant message (one ok call, one orphaned)
+	// must be updated in place, keeping the ok call and dropping the orphan.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.ToolCall{ID: "call_ok", Name: "view", Input: `{"path":"/foo"}`, Finished: true},
+			message.ToolCall{ID: "call_orphaned2", Name: "agent", Input: `{"prompt":"y"}`, Finished: true},
+		},
+	})
+	require.NoError(t, err)
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Tool,
+		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_ok", Name: "view", Content: "file contents"}},
+	})
+	require.NoError(t, err)
+
+	msgs, err = env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	_, _ = agent.preparePrompt(ctx, msgs, true)
+
+	// The mixed message must still exist but with only call_ok — the orphaned
+	// call must be gone from the store.
+	stored, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	foundOK := false
+	for _, m := range stored {
+		for _, tc := range m.ToolCalls() {
+			require.NotEqual(t, "call_orphaned2", tc.ID, "orphaned tool call should be removed from the store")
+			if tc.ID == "call_ok" {
+				foundOK = true
+			}
+		}
+	}
+	require.True(t, foundOK, "successful tool call should remain in the store")
+}
+
+func TestClampContextUnderLimit(t *testing.T) {
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	// Lead message (index 0) — must survive clamping.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("s", 40)}},
+	})
+	require.NoError(t, err)
+	// Original task goal (user) — must survive clamping.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("g", 40)}},
+	})
+	require.NoError(t, err)
+	// Several oversized recent steps that should be trimmed from the oldest.
+	for i := 0; i < 5; i++ {
+		_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+			Role:  message.Assistant,
+			Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("a", 400)}},
+		})
+		require.NoError(t, err)
+	}
+
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	var tokens int64
+	for _, m := range msgs {
+		tokens += approxTokenCount(m.Content().Text)
+	}
+
+	before := len(msgs)
+	// Tiny context window => very low clamp limit => oldest steps must drop.
+	// No fixed overhead wired here, so the clamp falls back to contextLimit/4.
+	msgs, tokens = agent.clampContextUnderLimit(ctx, msgs, tokens, sess.ID, 512, 0)
+	after := len(msgs)
+
+	require.Less(t, after, before, "clamp should have dropped some messages")
+	require.Equal(t, message.Assistant, msgs[0].Role, "lead message (index 0) must survive")
+	foundGoal := false
+	for _, m := range msgs {
+		if m.Role == message.User {
+			foundGoal = true
+		}
+	}
+	require.True(t, foundGoal, "user task goal must survive clamp")
+}
+
+// TestClampContextUnderLimitReservesFixedOverhead pins the summarize-resume
+// loop fix: when a large fixed overhead (tool schemas) eats most of the
+// context window, the clamp must target the TRUE remaining budget
+// (contextLimit - fixedOverhead), not contextLimit/2. With contextLimit/2 the
+// post-clamp history could still push the guard's committedTokens (which DOES
+// count schemas) back over the 70% threshold, re-firing summarize on the next
+// step. The new target leaves the next request safely under the guard.
+func TestClampContextUnderLimitReservesFixedOverhead(t *testing.T) {
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	// Lead summary (index 0) + user goal + 20 oversized assistant steps.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("s", 40)}},
+	})
+	require.NoError(t, err)
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("g", 40)}},
+	})
+	require.NoError(t, err)
+	for i := 0; i < 20; i++ {
+		_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+			Role:  message.Assistant,
+			Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("a", 400)}},
+		})
+		require.NoError(t, err)
+	}
+
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	var tokens int64
+	for _, m := range msgs {
+		tokens += approxTokenCount(m.Content().Text)
+	}
+
+	// Simulate a 64k window where tool schemas consume ~43k tokens.
+	const cw = 65536
+	const fixedOverhead = 43000
+	guardThreshold := contextLimit(cw) // 45875
+
+	msgs, tokens = agent.clampContextUnderLimit(ctx, msgs, tokens, sess.ID, cw, fixedOverhead)
+
+	// The surviving history must fit the true remaining budget so the next
+	// request's committedTokens (= history + fixedOverhead) stays under the
+	// guard threshold. We assert strictly: history + overhead < threshold.
+	require.Less(t, tokens+fixedOverhead, guardThreshold,
+		"clamped history + fixed overhead must stay under the 70% guard threshold")
+	// Core memory survives: lead (index 0) and the user goal must remain.
+	require.Equal(t, message.Assistant, msgs[0].Role, "lead summary must survive")
+	foundGoal := false
+	for _, m := range msgs {
+		if m.Role == message.User {
+			foundGoal = true
+		}
+	}
+	require.True(t, foundGoal, "user task goal must survive clamp")
+}
+
+// TestDeriveKeepRecentShrinksWithOverhead pins the companion fix: when fixed
+// overhead dominates the window, the verbatim recent tail must shrink so it
+// does not refill the budget and re-trigger summarize.
+func TestDeriveKeepRecentShrinksWithOverhead(t *testing.T) {
+	// No overhead: normal window-based choice (capped 12).
+	require.Equal(t, 8, deriveKeepRecent(65536, 0))
+	// 43k overhead on a 64k window leaves almost no budget => clamp to floor 2.
+	require.Equal(t, 2, deriveKeepRecent(65536, 43000))
+	// Small overhead: still shrinks below the 8 the bare window would allow.
+	require.Equal(t, 6, deriveKeepRecent(65536, 20000))
+	// Large window + modest overhead: budget is ample, no shrink below window default.
+	require.Equal(t, 12, deriveKeepRecent(200000, 5000))
 }
 
 func TestWorkaroundProviderMediaLimitations_TextOnlyModel(t *testing.T) {

@@ -48,6 +48,12 @@ const (
 	// is triggered.
 	contextLimitRatio = 0.70
 
+	// outputReserveRatio is the complement of contextLimitRatio: the share of
+	// the context window reserved for a single model response. The pre-send
+	// guard caps input at contextLimitRatio (70%); max output tokens is capped
+	// at this ratio (30%) so input + output never exceeds the window.
+	outputReserveRatio = 0.30
+
 	// Internal derivation constants (not user-configurable).
 	tierRatioRecent = 0.4  // near-half compression retention
 	tierRatioOld    = 0.15 // ancient-half compression retention
@@ -71,7 +77,7 @@ const (
 
 // deriveKeepRecent returns the number of trailing messages kept verbatim
 // during summarization, scaled by context window. Clamped to [4, 12].
-func deriveKeepRecent(cw int64) int {
+func deriveKeepRecent(cw, fixedOverhead int64) int {
 	if cw <= 0 {
 		cw = 65536
 	}
@@ -81,6 +87,25 @@ func deriveKeepRecent(cw int64) int {
 	}
 	if k > 12 {
 		k = 12
+	}
+	// When fixed overhead (tool schemas + system prompt) consumes most of the
+	// window, keep far fewer verbatim recent turns so the working context fits
+	// under the 70% guard after compression. A fixed 9-message tail alone can
+	// exceed the remaining budget on a small window with a large tool catalogue
+	// and force repeated re-summarization (the summarize-resume loop). Scale
+	// the kept tail down with the available budget; never below 2.
+	if fixedOverhead > 0 {
+		budget := int64(float64(cw)*contextLimitRatio) - fixedOverhead
+		if budget < 0 {
+			budget = 0
+		}
+		capByBudget := int(budget / 4096)
+		if capByBudget < 2 {
+			capByBudget = 2
+		}
+		if k > capByBudget {
+			k = capByBudget
+		}
 	}
 	return k
 }
@@ -922,7 +947,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		a.publishRunComplete(ctx, call, complete)
 	}()
 
-	history, files := a.preparePrompt(msgs, largeModel.ModelInfo.SupportsImages, call.Attachments...)
+	history, files := a.preparePrompt(ctx, msgs, largeModel.ModelInfo.SupportsImages, call.Attachments...)
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID)
@@ -1047,6 +1072,20 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		a.activeRequests.Del(call.SessionID)
 		if summarizeErr := a.Summarize(genCtx, call.SessionID, call.ProviderOptions); summarizeErr != nil {
 			return nil, summarizeErr
+		}
+		// Summarize reloaded its own session copy and rewrote the
+		// context/token counters to reflect the COMPRESSED context (e.g.
+		// ContextTokens dropped from ~46k to ~13k), then saved that to the DB.
+		// Run's in-memory currentSession still holds the stale, pre-compression
+		// (oversized) value. Re-sync it from the DB now so the writes below
+		// (SetContextTokens / UpdateTitleAndUsage) persist Summarize's corrected
+		// numbers instead of clobbering them back to the old oversized value.
+		// Without this, the next step re-seeded its guard anchor from the stale
+		// number, the 70% pre-send guard re-fired immediately, Summarize ran
+		// again, and the turn looped until maxSummarizeResumes killed it (the
+		// "压缩完就断聊" symptom).
+		if synced, sErr := a.sessions.Get(ctx, call.SessionID); sErr == nil {
+			currentSession = synced
 		}
 		// If the agent wasn't done (it had pending tool calls) or the request
 		// was never sent because the pre-send guard triggered summarization
@@ -1258,7 +1297,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			break
 		}
 	}
-	recentCount := deriveKeepRecent(largeModel.ModelInfo.ContextWindow)
+	recentCount := deriveKeepRecent(largeModel.ModelInfo.ContextWindow, a.fixedRequestOverhead())
 	// Trailing window must never swallow the task goal.
 	if recentCount > len(msgs)-firstUserIdx-1 {
 		recentCount = len(msgs) - firstUserIdx - 1
@@ -1394,12 +1433,16 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	currentSession.SummaryMessageID = summaryMessage.ID
 	currentSession.EstimatedUsage = usageIsZero(usage)
 
-	// Drop the now-compressed history from the store. The summary message is
-	// the newest row, so the verbatim recent tail survives after it and is
-	// re-attached by getSessionMessages (see its reorder logic).
+	// Mark the now-compressed history instead of deleting it, so the full
+	// transcript survives in admAgent.db and the UI can still render it. The
+	// summary message leads and the verbatim recent tail survives after it;
+	// getSessionMessages excludes compressed messages from the working
+	// context. Marking (not deleting) also keeps message_count and stats
+	// accurate. oldMsgs also includes any previously-created summary that this
+	// round supersedes, so it is dropped from the working context too.
 	for _, m := range oldMsgs {
-		if dErr := a.messages.Delete(ctx, m.ID); dErr != nil {
-			slog.Error("Failed to delete compressed history message", "id", m.ID, "error", dErr)
+		if mErr := a.messages.MarkCompressed(ctx, m.ID); mErr != nil {
+			slog.Error("Failed to mark compressed history message", "id", m.ID, "error", mErr)
 		}
 	}
 
@@ -1414,22 +1457,31 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			postHistoryTokens += approxTokenCount(m.Content().Text) +
 				approxTokenCount(m.ReasoningContent().String())
 		}
+		// Proactive clamp: guarantee the compressed context fits under the
+		// pre-send guard threshold after reserving the fixed per-request
+		// overhead (tool schemas + system prompt). Only the oldest
+		// dispensable recent steps are dropped, so the summary, task goal, and
+		// final turn survive.
+		postMsgs, postHistoryTokens = a.clampContextUnderLimit(ctx, postMsgs, postHistoryTokens, sessionID, largeModel.ModelInfo.ContextWindow, a.fixedRequestOverhead())
 		// Post-compression request estimate: the conversation history that
-		// survives compression plus the fixed system prompt + prompt prefix
-		// every main-loop request carries. This must NOT be derived from the
-		// summarize call's own input tokens: the layered summarize re-ingests
-		// the whole context (system prompt + tool schemas + recent tail) across
-		// every tier, so its input can be far larger than the next main-loop
-		// request. Using it here kept currentSession.PromptTokens above the
-		// auto-summarize guard threshold after every compression, so the guard
-		// re-fired on the next step, summarize ran again, used grew further,
-		// and the turn looped until maxSummarizeResumes killed it (see
-		// agent_loop_llm.go guard + Run).
-		currentSession.PromptTokens = a.estimatePostSummarizePromptTokens(postHistoryTokens)
+		// survives compression plus the fixed system prompt + prompt prefix +
+		// full tool-catalogue schemas every main-loop request carries. This
+		// must NOT be derived from the summarize call's own input tokens: the
+		// layered summarize re-ingests the whole context (system prompt + tool
+		// schemas + recent tail) across every tier, so its input can be far
+		// larger than the next main-loop request. Using it here kept
+		// currentSession.PromptTokens above the auto-summarize guard threshold
+		// after every compression, so the guard re-fired on the next step,
+		// summarize ran again, used grew further, and the turn looped until
+		// maxSummarizeResumes killed it (see agent_loop_llm.go guard + Run).
+		// The tool schemas are now included so the anchor matches the guard's
+		// committedTokens and the next step is measured honestly.
+		schemaTok := toolSchemaTokens(buildLLMTools(a.tools.Copy()))
+		currentSession.PromptTokens = a.estimatePostSummarizePromptTokens(postHistoryTokens, schemaTok)
 		currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
 		// The compressed history is now the live context; reflect it in the
 		// current-context signal the TUI displays.
-		currentSession.ContextTokens = a.estimatePostSummarizePromptTokens(postHistoryTokens)
+		currentSession.ContextTokens = a.estimatePostSummarizePromptTokens(postHistoryTokens, schemaTok)
 		slog.Info("Agent: layered summarize complete",
 			"session", sessionID,
 			"recent_kept", len(recentMsgs),
@@ -1437,13 +1489,22 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			"ancient_tier", len(ancientMsgs),
 			"mid_tier", len(midMsgs),
 			"recent_tokens", recentTokens,
-			"post_history_tokens", postHistoryTokens)
+			"post_history_tokens", postHistoryTokens,
+			"schema_tokens", schemaTok,
+			"fixed_overhead", a.fixedRequestOverhead(),
+			"context_tokens", currentSession.ContextTokens)
 	} else {
 		// Conservative fallback if we cannot recompute: keep the old behaviour
 		// rather than guessing.
 		slog.Error("Failed to recompute post-summary token counters", "error", postErr)
 		currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
 		currentSession.PromptTokens = 0
+		// The history was still compressed above, but we have no post-summary
+		// token count to anchor the next step's guard. Leave ContextTokens at 0
+		// (not the stale pre-compression value) so the next run's anchor seed is
+		// empty and the guard does a full fresh recompute instead of re-firing
+		// off the oversized number and looping until maxSummarizeResumes.
+		currentSession.ContextTokens = 0
 	}
 	_, err = a.sessions.Save(genCtx, currentSession)
 	if err != nil {
@@ -1464,6 +1525,71 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	a.messageQueue.Set(sessionID, queuedMessages[1:])
 	_, qErr := a.Run(ctx, firstQueuedMessage)
 	return qErr
+}
+
+// clampContextUnderLimit guarantees the post-summarize history can never exceed
+// the pre-send guard threshold (contextLimit). The layered summarize keeps a
+// verbatim "recent" tail that, on its own, can still be oversized when the
+// model floods it with orphaned/interrupted calls. If it is, the OLDEST
+// droppable messages are removed until it fits. The summary (index 0), every
+// user message (the original task goal and any follow-up), and the final turn
+// are never dropped, so core memory survives. The pre-send 70% guard remains
+// the hard guarantee; this clamp is the cheap proactive backstop.
+//
+// The target is the guard threshold MINUS the fixed per-request overhead
+// (tool schemas + system prompt + prefix, passed as fixedOverhead). The older
+// version targeted contextLimit/2 regardless of that overhead, which is wildly
+// too generous when a large tool catalogue already consumes most of the window:
+// the post-clamp history could still push committedTokens (which DOES count
+// schemas) back over the guard, re-firing summarize on the very next step.
+// Subtracting the real overhead makes the clamp land the next request safely
+// under the limit. A small margin absorbing approxTokenCount under-count is
+// reserved. When there is no fixed overhead the original half-threshold is used
+// as a sane floor.
+func (a *sessionAgent) clampContextUnderLimit(ctx context.Context, msgs []message.Message, tokens int64, sessionID string, cw, fixedOverhead int64) ([]message.Message, int64) {
+	if cw <= 0 {
+		return msgs, tokens
+	}
+	limit := contextLimit(cw) - fixedOverhead
+	margin := fixedOverhead / 20
+	if margin < 1024 {
+		margin = 1024
+	}
+	limit -= margin
+	if limit <= 0 {
+		// No usable budget after fixed overhead: fall back to a conservative
+		// fraction of the window so at least the summary + goal + final turn
+		// survive rather than everything being dropped.
+		limit = contextLimit(cw) / 4
+	}
+	if tokens < limit {
+		return msgs, tokens
+	}
+	for tokens >= limit {
+		// Oldest droppable message: not index 0 (summary), not a user
+		// message, not the final turn.
+		dropIdx := -1
+		for i := 1; i < len(msgs)-1; i++ {
+			if msgs[i].Role == message.User {
+				continue
+			}
+			dropIdx = i
+			break
+		}
+		if dropIdx == -1 {
+			slog.Warn("Agent: context above clamp threshold with no droppable messages; relying on pre-send guard",
+				"session", sessionID, "tokens", tokens, "limit", limit)
+			break
+		}
+		dropped := msgs[dropIdx]
+		if mErr := a.messages.MarkCompressed(ctx, dropped.ID); mErr != nil {
+			slog.Error("Agent: failed to mark clamped message", "id", dropped.ID, "error", mErr)
+			break
+		}
+		msgs = append(msgs[:dropIdx], msgs[dropIdx+1:]...)
+		tokens -= approxTokenCount(dropped.Content().Text) + approxTokenCount(dropped.ReasoningContent().String())
+	}
+	return msgs, tokens
 }
 
 // summarizeInto compresses a subset of history into summaryMessage via a single
@@ -1489,7 +1615,7 @@ func (a *sessionAgent) summarizeInto(
 	}
 	systemPromptPrefix := a.systemPromptPrefix.Get()
 
-	aiMsgs, _ := a.preparePrompt(subset, largeModel.ModelInfo.SupportsImages)
+	aiMsgs, _ := a.preparePrompt(ctx, subset, largeModel.ModelInfo.SupportsImages)
 	llmMsgs := fantasyMessagesToLLM(aiMsgs)
 	stepMessages := make([]llm.Message, 0, len(llmMsgs)+2)
 	// Fold the prompt prefix into the summary prompt so the request carries
@@ -1725,7 +1851,7 @@ func truncateToTokens(s string, maxTokens int64) string {
 	return s
 }
 
-func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
+func (a *sessionAgent) preparePrompt(ctx context.Context, msgs []message.Message, supportsImages bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
 	var history []fantasy.Message
 	if !a.isSubAgent {
 		history = append(history, fantasy.NewUserMessage(
@@ -1764,11 +1890,23 @@ If not, please feel free to ignore. Again do not mention this message to the use
 		if m.Role == message.Assistant && len(m.ToolCalls()) == 0 && m.Content().Text == "" && m.ReasoningContent().String() == "" {
 			continue
 		}
-		if m.Role == message.Tool {
-			if msg, ok := filterOrphanedToolResults(m, knownToolCallIDs); ok {
-				history = append(history, msg)
+		// Orphaned tool calls/results are dropped from the wire AND deleted
+		// from the persisted store (SQLite) so they stop accumulating across
+		// turns. An orphan is a call/result left dangling when the context
+		// guard interrupted generation mid-stream: it never executed and
+		// carries no real state, but if left in the store it is re-read every
+		// turn, inflates recent_tokens, and keeps the summarize-resume loop
+		// alive. Failed-but-executed calls (real error result present) are
+		// preserved.
+		switch m.Role {
+		case message.Tool:
+			if filterOrphanedToolResults(ctx, a.messages, &m, knownToolCallIDs) {
+				continue
 			}
-			continue
+		case message.Assistant:
+			if dropOrphanedToolCalls(ctx, a.messages, &m, knownToolResultIDs) {
+				continue
+			}
 		}
 		aiMsgs := m.ToAIMessage()
 		if !supportsImages {
@@ -1779,12 +1917,6 @@ If not, please feel free to ignore. Again do not mention this message to the use
 			}
 		}
 		history = append(history, aiMsgs...)
-
-		if m.Role == message.Assistant {
-			if msg, ok := syntheticToolResultsForOrphanedCalls(m, knownToolResultIDs); ok {
-				history = append(history, msg)
-			}
-		}
 	}
 
 	var files []fantasy.FilePart
@@ -1816,72 +1948,96 @@ func filterFileParts(parts []fantasy.MessagePart) []fantasy.MessagePart {
 	return filtered
 }
 
-// filterOrphanedToolResults converts a tool message to a fantasy.Message,
-// dropping any tool result parts whose tool_call_id has no matching tool call
-// in the known set. An orphaned result causes API validation to fail on every
-// subsequent turn, permanently locking the session. Returns the filtered
-// message and true if at least one valid part remains.
-func filterOrphanedToolResults(m message.Message, knownToolCallIDs map[string]struct{}) (fantasy.Message, bool) {
-	aiMsgs := m.ToAIMessage()
-	if len(aiMsgs) == 0 {
-		return fantasy.Message{}, false
+// filterOrphanedToolResults removes tool result parts from m whose
+// tool_call_id has no matching tool call in the known set, in place, and
+// returns true if m is now empty and should be deleted from the store. An
+// orphaned result (its call was dropped or never persisted) causes API
+// validation to fail on every subsequent turn, permanently locking the
+// session. We delete it from both the wire and the persisted store so orphans
+// stop accumulating across turns and re-inflating recent_tokens.
+func filterOrphanedToolResults(ctx context.Context, store message.Service, m *message.Message, knownToolCallIDs map[string]struct{}) bool {
+	results := m.ToolResults()
+	if len(results) == 0 {
+		return false
 	}
-	var validParts []fantasy.MessagePart
-	for _, part := range aiMsgs[0].Content {
-		tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part)
-		if !ok {
-			validParts = append(validParts, part)
-			continue
-		}
+	kept := make([]message.ToolResult, 0, len(results))
+	for _, tr := range results {
 		if _, known := knownToolCallIDs[tr.ToolCallID]; known {
-			validParts = append(validParts, part)
-		} else {
-			slog.Warn(
-				"Dropping orphaned tool result with no matching tool call",
-				"tool_call_id", tr.ToolCallID,
-			)
-		}
-	}
-	if len(validParts) == 0 {
-		return fantasy.Message{}, false
-	}
-	msg := aiMsgs[0]
-	msg.Content = validParts
-	return msg, true
-}
-
-// syntheticToolResultsForOrphanedCalls returns a tool message containing
-// synthetic tool results for any tool calls in the assistant message that
-// have no matching result in knownToolResultIDs. LLM APIs require every
-// tool_use to be immediately followed by a tool_result; an interrupted
-// session can leave orphaned tool_use blocks that permanently lock the
-// conversation. Returns the message and true if any synthetic results were
-// produced.
-func syntheticToolResultsForOrphanedCalls(m message.Message, knownToolResultIDs map[string]struct{}) (fantasy.Message, bool) {
-	var syntheticParts []fantasy.MessagePart
-	for _, tc := range m.ToolCalls() {
-		if _, hasResult := knownToolResultIDs[tc.ID]; hasResult {
+			kept = append(kept, tr)
 			continue
 		}
 		slog.Warn(
-			"Injecting synthetic tool result for orphaned tool call",
-			"tool_call_id", tc.ID,
-			"tool_name", tc.Name,
+			"Dropping orphaned tool result with no matching tool call",
+			"tool_call_id", tr.ToolCallID,
 		)
-		syntheticParts = append(syntheticParts, fantasy.ToolResultPart{
-			ToolCallID: tc.ID,
-			Output: fantasy.ToolResultOutputContentError{
-				Error: errors.New("tool call was interrupted and did not produce a result, you may retry this call if the result is still needed"),
-			},
-		})
 	}
-	if len(syntheticParts) == 0 {
-		return fantasy.Message{}, false
+	if len(kept) == len(results) {
+		return false
 	}
-	return fantasy.Message{
-		Role:    fantasy.MessageRoleTool,
-		Content: syntheticParts,
-	}, true
+	if len(kept) == 0 {
+		// Every result was orphaned. Delete the message only if it carries
+		// nothing else; otherwise keep it with its other parts.
+		if m.Content().Text == "" && m.ReasoningContent().String() == "" && len(m.ToolCalls()) == 0 {
+			if err := store.Delete(ctx, m.ID); err != nil {
+				slog.Error("Agent: failed to delete orphaned tool result message", "error", err, "message_id", m.ID)
+			}
+			return true
+		}
+		m.SetToolResults(nil)
+	} else {
+		m.SetToolResults(kept)
+	}
+	if err := store.Update(ctx, *m); err != nil {
+		slog.Error("Agent: failed to update orphaned tool result message", "error", err, "message_id", m.ID)
+	}
+	_ = store.Flush(ctx, m.ID)
+	return false
+}
+
+// dropOrphanedToolCalls removes tool calls from m that have no matching tool
+// result, in place, and returns true if m is now empty (no text, no reasoning,
+// no remaining tool calls) and should be deleted from the store. This replaces
+// syntheticToolResultsForOrphanedCalls: rather than inventing a result for a
+// dangling tool_use (which keeps an invalid-by-intent call alive and nudges
+// the model to retry it), we delete the call entirely — from both the wire and
+// the persisted store. Orphaned calls are interrupted mid-generation and never
+// executed, so discarding them loses no real state. Failed-but-executed calls
+// (a real error result is present) are kept; only the genuine orphans go.
+func dropOrphanedToolCalls(ctx context.Context, store message.Service, m *message.Message, knownToolResultIDs map[string]struct{}) bool {
+	calls := m.ToolCalls()
+	if len(calls) == 0 {
+		return false
+	}
+	kept := make([]message.ToolCall, 0, len(calls))
+	for _, tc := range calls {
+		if _, hasResult := knownToolResultIDs[tc.ID]; hasResult {
+			kept = append(kept, tc)
+			continue
+		}
+		slog.Warn("Agent: dropping orphaned tool call with no result; it was interrupted and never executed",
+			"tool_call_id", tc.ID, "tool_name", tc.Name)
+	}
+	if len(kept) == len(calls) {
+		return false
+	}
+	if len(kept) == 0 {
+		// Every tool call was orphaned. Delete the message only if it carries
+		// nothing else; otherwise keep it with its narrative text/reasoning.
+		if m.Content().Text == "" && m.ReasoningContent().String() == "" {
+			if err := store.Delete(ctx, m.ID); err != nil {
+				slog.Error("Agent: failed to delete orphaned tool call message", "error", err, "message_id", m.ID)
+			}
+			return true
+		}
+		m.SetToolCalls(nil)
+	} else {
+		m.SetToolCalls(kept)
+	}
+	if err := store.Update(ctx, *m); err != nil {
+		slog.Error("Agent: failed to update orphaned tool call message", "error", err, "message_id", m.ID)
+	}
+	_ = store.Flush(ctx, m.ID)
+	return false
 }
 
 func (a *sessionAgent) getSessionMessages(ctx context.Context, session session.Session) ([]message.Message, error) {
@@ -1889,6 +2045,20 @@ func (a *sessionAgent) getSessionMessages(ctx context.Context, session session.S
 	if err != nil {
 		return nil, fmt.Errorf("failed to list messages: %w", err)
 	}
+
+	// Working context: drop messages that summarization has compressed. They
+	// survive verbatim in admAgent.db (so the full transcript is still
+	// reviewable in the UI) but must not re-enter the LLM prompt or the token
+	// accounting. The current summary message and the verbatim recent tail are
+	// never marked compressed, so they remain.
+	uncompressed := make([]message.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.IsCompressed {
+			continue
+		}
+		uncompressed = append(uncompressed, m)
+	}
+	msgs = uncompressed
 
 	if session.SummaryMessageID != "" {
 		summaryMsgIndex := -1
@@ -1979,7 +2149,17 @@ func (a *sessionAgent) GenerateTitle(ctx context.Context, sessionID string, user
 		}
 		tok := int64(40)
 		if attempt.model.ModelInfo.CanReason {
-			tok = attempt.model.ModelInfo.DefaultMaxTokens
+			// Reasoning models need headroom for their thinking trace before
+			// the title. Derive a modest cap from the context window instead
+			// of the removed default_max_tokens field.
+			if cw := attempt.model.ModelInfo.ContextWindow; cw > 0 {
+				tok = int64(float64(cw) * outputReserveRatio)
+				if tok > 2048 {
+					tok = 2048
+				}
+			} else {
+				tok = 1024
+			}
 		}
 		system := string(titlePrompt) + "\n \n\n</think>"
 		if systemPromptPrefix != "" {
@@ -2124,8 +2304,9 @@ func summaryCompletionTokens(usage fantasy.Usage, summaryMessage message.Message
 
 // estimatePostSummarizePromptTokens returns the estimated input-token size of
 // the NEXT main-loop request after history compression: the surviving
-// conversation history (postHistoryTokens) plus the fixed system prompt and
-// prompt prefix every main-loop request carries on top of it.
+// conversation history (postHistoryTokens) plus the FIXED overhead every
+// main-loop request carries on top of it — the system prompt, the prompt
+// prefix, and the full tool-catalogue JSON schemas.
 //
 // This deliberately ignores the summarize call's own input tokens. The layered
 // summarize re-ingests the whole context (system prompt + tool schemas + recent
@@ -2136,8 +2317,27 @@ func summaryCompletionTokens(usage fantasy.Usage, summaryMessage message.Message
 // step, summarize ran again, used grew further, and the turn looped until
 // maxSummarizeResumes killed it. Post-compression the request is genuinely
 // small, so the estimate must be small too.
-func (a *sessionAgent) estimatePostSummarizePromptTokens(postHistoryTokens int64) int64 {
+//
+// The tool schemas MUST be included here: the pre-send guard's committedTokens
+// counts them (toolSchemaTokens in agent_loop_llm.go), and the guard anchors
+// its estimate to currentSession.ContextTokens (set from this value). Omitting
+// the schema made the post-compression anchor far too low, so the guard thought
+// there was huge headroom, the model refilled the verbatim recent tail, and the
+// 70% guard re-fired — the summarize-resume loop. Including the schema keeps
+// the anchor honest so the next step's committedTokens is measured correctly.
+func (a *sessionAgent) estimatePostSummarizePromptTokens(postHistoryTokens, toolSchemaTok int64) int64 {
 	return postHistoryTokens +
+		toolSchemaTok +
+		approxTokenCount(a.systemPrompt.Get()) +
+		approxTokenCount(a.systemPromptPrefix.Get())
+}
+
+// fixedRequestOverhead estimates the token cost every main-loop wire request
+// carries regardless of conversation content: the tool-catalogue JSON schemas
+// plus the fixed system prompt and prompt prefix. This is the floor the
+// context budget must reserve before any conversation history can fit.
+func (a *sessionAgent) fixedRequestOverhead() int64 {
+	return toolSchemaTokens(buildLLMTools(a.tools.Copy())) +
 		approxTokenCount(a.systemPrompt.Get()) +
 		approxTokenCount(a.systemPromptPrefix.Get())
 }

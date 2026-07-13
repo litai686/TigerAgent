@@ -24,7 +24,7 @@ INSERT INTO messages (
 ) VALUES (
     ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
 )
-RETURNING id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message
+RETURNING id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
 `
 
 type CreateMessageParams struct {
@@ -38,7 +38,8 @@ type CreateMessageParams struct {
 }
 
 func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) (Message, error) {
-	row := q.queryRow(ctx, q.createMessageStmt, createMessage,
+	row := q.queryRow(
+		ctx, q.createMessageStmt, createMessage,
 		arg.ID,
 		arg.SessionID,
 		arg.Role,
@@ -59,6 +60,7 @@ func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) (M
 		&i.FinishedAt,
 		&i.Provider,
 		&i.IsSummaryMessage,
+		&i.IsCompressed,
 	)
 	return i, err
 }
@@ -84,7 +86,7 @@ func (q *Queries) DeleteSessionMessages(ctx context.Context, sessionID string) e
 }
 
 const getMessage = `-- name: GetMessage :one
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
 FROM messages
 WHERE id = ? LIMIT 1
 `
@@ -103,12 +105,13 @@ func (q *Queries) GetMessage(ctx context.Context, id string) (Message, error) {
 		&i.FinishedAt,
 		&i.Provider,
 		&i.IsSummaryMessage,
+		&i.IsCompressed,
 	)
 	return i, err
 }
 
 const listAllUserMessages = `-- name: ListAllUserMessages :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
 FROM messages
 WHERE role = 'user'
 ORDER BY created_at DESC
@@ -134,6 +137,7 @@ func (q *Queries) ListAllUserMessages(ctx context.Context) ([]Message, error) {
 			&i.FinishedAt,
 			&i.Provider,
 			&i.IsSummaryMessage,
+			&i.IsCompressed,
 		); err != nil {
 			return nil, err
 		}
@@ -149,7 +153,7 @@ func (q *Queries) ListAllUserMessages(ctx context.Context) ([]Message, error) {
 }
 
 const listMessagesBySession = `-- name: ListMessagesBySession :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
 FROM messages
 WHERE session_id = ?
 ORDER BY created_at ASC
@@ -175,6 +179,7 @@ func (q *Queries) ListMessagesBySession(ctx context.Context, sessionID string) (
 			&i.FinishedAt,
 			&i.Provider,
 			&i.IsSummaryMessage,
+			&i.IsCompressed,
 		); err != nil {
 			return nil, err
 		}
@@ -190,7 +195,7 @@ func (q *Queries) ListMessagesBySession(ctx context.Context, sessionID string) (
 }
 
 const listUserMessagesBySession = `-- name: ListUserMessagesBySession :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
 FROM messages
 WHERE session_id = ? AND role = 'user'
 ORDER BY created_at DESC
@@ -216,6 +221,7 @@ func (q *Queries) ListUserMessagesBySession(ctx context.Context, sessionID strin
 			&i.FinishedAt,
 			&i.Provider,
 			&i.IsSummaryMessage,
+			&i.IsCompressed,
 		); err != nil {
 			return nil, err
 		}
@@ -228,6 +234,22 @@ func (q *Queries) ListUserMessagesBySession(ctx context.Context, sessionID strin
 		return nil, err
 	}
 	return items, nil
+}
+
+const markMessageCompressed = `-- name: MarkMessageCompressed :exec
+UPDATE messages
+SET is_compressed = ?, updated_at = strftime('%s', 'now')
+WHERE id = ?
+`
+
+type MarkMessageCompressedParams struct {
+	IsCompressed int64  `json:"is_compressed"`
+	ID           string `json:"id"`
+}
+
+func (q *Queries) MarkMessageCompressed(ctx context.Context, arg MarkMessageCompressedParams) error {
+	_, err := q.exec(ctx, q.markMessageCompressedStmt, markMessageCompressed, arg.IsCompressed, arg.ID)
+	return err
 }
 
 const updateMessage = `-- name: UpdateMessage :exec

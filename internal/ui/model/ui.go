@@ -1133,7 +1133,23 @@ func (m *UI) setSessionMessages(msgs []message.Message) tea.Cmd {
 
 	// Add messages to chat with linked tool results
 	items := make([]chat.MessageItem, 0, len(msgs)*2)
+	// Fold contiguous runs of compressed messages behind a single
+	// expandable item so long sessions stay readable while the full
+	// transcript remains available on demand.
+	var compressedRun []*message.Message
+	flushCompressedRun := func() {
+		if len(compressedRun) == 0 {
+			return
+		}
+		items = append(items, chat.NewCompressedHistoryItem(m.com.Styles, compressedRun, toolResultMap))
+		compressedRun = nil
+	}
 	for _, msg := range msgPtrs {
+		if msg.IsCompressed {
+			compressedRun = append(compressedRun, msg)
+			continue
+		}
+		flushCompressedRun()
 		switch msg.Role {
 		case message.User:
 			m.lastUserMessageTime = msg.CreatedAt
@@ -1148,6 +1164,7 @@ func (m *UI) setSessionMessages(msgs []message.Message) tea.Cmd {
 			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap)...)
 		}
 	}
+	flushCompressedRun()
 
 	// Load nested tool calls for agent/agentic_fetch tools.
 	m.loadNestedToolCalls(items)
@@ -2040,13 +2057,13 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					cmds = append(cmds, cmd)
 				}
 
-		case key.Matches(msg, m.keyMap.Editor.PasteImage):
-			if !m.currentModelSupportsImages() {
-				break
-			}
-			cmds = append(cmds, m.pasteImageFromClipboard)
+			case key.Matches(msg, m.keyMap.Editor.PasteImage):
+				if !m.currentModelSupportsImages() {
+					break
+				}
+				cmds = append(cmds, m.pasteImageFromClipboard)
 
-		case key.Matches(msg, m.keyMap.Editor.SendMessage):
+			case key.Matches(msg, m.keyMap.Editor.SendMessage):
 				prevHeight := m.textarea.Height()
 				value := m.textarea.Value()
 				if before, ok := strings.CutSuffix(value, "\\"); ok {

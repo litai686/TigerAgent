@@ -188,7 +188,6 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 	}
 
 	model := c.currentAgent.Model()
-	maxTokens := model.ModelInfo.DefaultMaxTokens
 
 	if !model.ModelInfo.SupportsImages && attachments != nil {
 		// filter out image attachments
@@ -206,18 +205,17 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 		return nil, errModelProviderNotConfigured
 	}
 
-	// Local / openai-compat models often have no max_tokens configured. The
-	// serving stack then applies its own tiny default (frequently 2048), which
-	// truncates the model mid-reasoning and surfaces as a silent "stop"
-	// (finish_reason=length). Give them a sane per-response cap so analyses can
-	// complete. Cloud providers keep their existing omit-when-unset behaviour.
-	if maxTokens == 0 && (providerCfg.Protocol == "" || providerCfg.Protocol == config.ProtocolOpenAICompat) {
+	// Max output tokens is always derived from the context window so the
+	// 70%/30% split holds: the pre-send guard caps input at 70% and this caps
+	// output at 30%, so the two never exceed the window. The historical
+	// default_max_tokens config field is intentionally ignored — the local
+	// serving stack otherwise applies its own tiny default (frequently 2048)
+	// which truncates generation mid-reasoning. Cloud providers keep their
+	// existing omit-when-unset behaviour (maxTokens stays 0 -> not sent).
+	var maxTokens int64
+	if providerCfg.Protocol == "" || providerCfg.Protocol == config.ProtocolOpenAICompat {
 		if cw := model.ModelInfo.ContextWindow; cw > 0 {
-			if cw/4 < 32768 {
-				maxTokens = cw / 4
-			} else {
-				maxTokens = 32768
-			}
+			maxTokens = int64(float64(cw) * outputReserveRatio)
 		} else {
 			maxTokens = 8192
 		}

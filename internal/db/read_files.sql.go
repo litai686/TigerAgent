@@ -77,3 +77,13 @@ func (q *Queries) RecordFileRead(ctx context.Context, arg RecordFileReadParams) 
 	_, err := q.exec(ctx, q.recordFileReadStmt, recordFileRead, arg.SessionID, arg.Path)
 	return err
 }
+
+const deleteSessionReadFiles = `-- name: DeleteSessionReadFiles :exec
+DELETE FROM read_files
+WHERE session_id = ?
+`
+
+func (q *Queries) DeleteSessionReadFiles(ctx context.Context, sessionID string) error {
+	_, err := q.exec(ctx, q.deleteSessionReadFilesStmt, deleteSessionReadFiles, sessionID)
+	return err
+}

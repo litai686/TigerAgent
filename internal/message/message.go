@@ -52,6 +52,7 @@ type Service interface {
 	ListUserMessages(ctx context.Context, sessionID string) ([]Message, error)
 	ListAllUserMessages(ctx context.Context) ([]Message, error)
 	Delete(ctx context.Context, id string) error
+	MarkCompressed(ctx context.Context, id string) error
 	DeleteSessionMessages(ctx context.Context, sessionID string) error
 
 	// Flush synchronously drains any pending debounced state for the
@@ -157,6 +158,21 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	// concurrent modifications to the Parts slice.
 	s.Publish(pubsub.DeletedEvent, message.Clone())
 	return nil
+}
+
+// MarkCompressed flags a message as compressed so it is excluded from the
+// agent's working context (kept out of the LLM prompt) while remaining in
+// admAgent.db as part of the full transcript. Summarization uses it instead
+// of deleting history, so the user can still review the complete conversation
+// after a session has been compressed.
+//
+// This is a metadata-only write; the message content is unchanged and the
+// display already renders it, so no pubsub event is published.
+func (s *service) MarkCompressed(ctx context.Context, id string) error {
+	return s.q.MarkMessageCompressed(ctx, db.MarkMessageCompressedParams{
+		IsCompressed: 1,
+		ID:           id,
+	})
 }
 
 func (s *service) Create(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error) {
@@ -513,6 +529,7 @@ func (s *service) fromDBItem(item db.Message) (Message, error) {
 		CreatedAt:        item.CreatedAt,
 		UpdatedAt:        item.UpdatedAt,
 		IsSummaryMessage: item.IsSummaryMessage != 0,
+		IsCompressed:     item.IsCompressed != 0,
 	}, nil
 }
 

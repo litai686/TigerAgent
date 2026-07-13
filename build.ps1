@@ -34,7 +34,7 @@ try {
     $HASH = "000000"
 }
 
-$NEW_VERSION = "v0.0.4-$HASH"
+$NEW_VERSION = "v0.0.6-$HASH"
 Write-Host "Building version $NEW_VERSION"
 
 # Back up, inject the version, build, then restore the original file.

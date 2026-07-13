@@ -44,13 +44,13 @@ type ContentPart interface {
 }
 
 type ReasoningContent struct {
-	Thinking         string                             `json:"thinking"`
-	Signature        string                             `json:"signature"`
-	ThoughtSignature string                             `json:"thought_signature"` // Used for google
-	ToolID           string                             `json:"tool_id"`           // Used for openrouter google models
+	Thinking         string                      `json:"thinking"`
+	Signature        string                      `json:"signature"`
+	ThoughtSignature string                      `json:"thought_signature"` // Used for google
+	ToolID           string                      `json:"tool_id"`           // Used for openrouter google models
 	ResponsesData    *ResponsesReasoningMetadata `json:"responses_data"`
-	StartedAt        int64                              `json:"started_at,omitempty"`
-	FinishedAt       int64                              `json:"finished_at,omitempty"`
+	StartedAt        int64                       `json:"started_at,omitempty"`
+	FinishedAt       int64                       `json:"finished_at,omitempty"`
 }
 
 func (tc ReasoningContent) String() string {
@@ -179,6 +179,7 @@ type Message struct {
 	CreatedAt        int64
 	UpdatedAt        int64
 	IsSummaryMessage bool
+	IsCompressed     bool
 }
 
 func (m *Message) Content() TextContent {

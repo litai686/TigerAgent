@@ -1,10 +1,10 @@
 -- name: GetMessage :one
-SELECT *
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
 FROM messages
 WHERE id = ? LIMIT 1;
 
 -- name: ListMessagesBySession :many
-SELECT *
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
 FROM messages
 WHERE session_id = ?
 ORDER BY created_at ASC;
@@ -23,7 +23,8 @@ INSERT INTO messages (
 ) VALUES (
     ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
 )
-RETURNING *;
+RETURNING id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
+;
 
 -- name: UpdateMessage :exec
 UPDATE messages
@@ -43,13 +44,18 @@ DELETE FROM messages
 WHERE session_id = ?;
 
 -- name: ListUserMessagesBySession :many
-SELECT *
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
 FROM messages
 WHERE session_id = ? AND role = 'user'
 ORDER BY created_at DESC;
 
 -- name: ListAllUserMessages :many
-SELECT *
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
 FROM messages
 WHERE role = 'user'
 ORDER BY created_at DESC;
+
+-- name: MarkMessageCompressed :exec
+UPDATE messages
+SET is_compressed = ?, updated_at = strftime('%s', 'now')
+WHERE id = ?;
