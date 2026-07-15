@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -102,9 +103,20 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	llmTools := buildLLMTools(agentTools)
 
 	var steps []fantasy.StepResult
+	// stepContents mirrors steps but carries each step's real tool
+	// interactions (call + result) so the loop detector
+	// (hasRepeatedToolCalls) can actually inspect them. The StepResult
+	// itself is left content-free on purpose so we don't change the
+	// shape of the returned AgentResult.
+	var stepContents []fantasy.ResponseContent
 	var totalText strings.Builder
 	sessionLock := sync.Mutex{}
 	sanitizedToolCalls := make(map[string]bool)
+	// consecutiveToolFailures tracks, per tool name, how many times it has
+	// errored in a row. A single tool failing repeatedly (e.g. web_search
+	// timing out) is almost never fixable by retrying, so this drives a
+	// nudge-then-hard-stop circuit breaker below.
+	consecutiveToolFailures := make(map[string]int)
 	// nudges are synthetic user messages appended to the wire request only
 	// (never persisted to the session) to recover from empty-stop failures.
 	var nudges []llm.Message
@@ -548,6 +560,14 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				slog.Warn("Agent loop: model repeatedly returned empty stop, ending turn with no output",
 					"attempts", emptyStopRetries, "model", modelID, "step", stepIdx+1)
 				endTurn = true
+			} else if !isLikelyCodingTask(call.Prompt) {
+				// Non-coding prompts (e.g. "what's the weather?", "explain this
+				// concept") are expected to be answered in prose. Don't force a
+				// tool call; weak models otherwise invent irrelevant calls like
+				// bash curl that just get rejected.
+				slog.Info("Agent loop: ending turn with narrative answer for non-coding prompt",
+					"model", modelID, "step", stepIdx+1)
+				endTurn = true
 			} else if !a.disableNarrativeStopRetry &&
 				stepText.Len() > 0 && len(stepToolCallOrder) == 0 &&
 				!actedThisRun && narrativeStopRetries < narrativeMax {
@@ -557,7 +577,7 @@ func (a *sessionAgent) runMainLoopWithLLM(
 					"attempt", narrativeStopRetries, "model", modelID, "step", stepIdx+1)
 				nudges = []llm.Message{{
 					Role:    llm.RoleUser,
-					RawText: "You stopped and replied with text but called no tools. As a coding agent you must actually execute tools (read files, search, run shell, edit code) to complete the task — do not just describe what to do. Continue now by calling the appropriate tool.",
+					RawText: "You stopped and replied with text but called no tools. As a coding agent you must actually execute tools (read files, search, run shell, edit code) to complete the task — do not just describe what to do. To fetch a URL or web content, use the fetch tool; never run curl via bash. Continue now by calling the appropriate tool.",
 				}}
 				continue
 			} else if !a.disableNarrativeStopRetry &&
@@ -586,6 +606,9 @@ func (a *sessionAgent) runMainLoopWithLLM(
 		// ---- Execute tool calls ----
 		stopTurn := false
 		var stepToolOutTokens int64
+		// stepRC accumulates this step's tool calls paired with their results
+		// so the loop detector / failure breaker (below) can inspect them.
+		stepRC := fantasy.ResponseContent{}
 		for _, id := range stepToolCallOrder {
 			tc := pendingToolCalls[id]
 			var tool fantasy.AgentTool
@@ -615,6 +638,15 @@ func (a *sessionAgent) runMainLoopWithLLM(
 					"input_bytes", len(tc.Input),
 					"tool_result_tokens", outTokens,
 					"error", true, "note", "tool not found")
+				consecutiveToolFailures[tc.Name]++
+				stepRC = append(
+					stepRC,
+					fantasy.ToolCallContent{ToolCallID: tc.ID, ToolName: tc.Name, Input: string(tc.Input)},
+					fantasy.ToolResultContent{
+						ToolCallID: tc.ID, ToolName: tc.Name,
+						Result: fantasy.ToolResultOutputContentError{Error: errors.New(content)},
+					},
+				)
 				// Tool results become the NEXT request's input, but the last
 				// request's usage was measured before they were appended, so the
 				// session token estimate undercounts. Fold their size in now so
@@ -665,6 +697,24 @@ func (a *sessionAgent) runMainLoopWithLLM(
 			// is the "调用了什么工具 / 工具输出了多少上下文" signal.
 			outTokens := approxTokenCount(resp.Content)
 			stepToolOutTokens += outTokens
+			// Feed the loop detector + failure breaker: record this
+			// call/result and track per-tool consecutive failures.
+			if resp.IsError {
+				consecutiveToolFailures[tc.Name]++
+			} else {
+				consecutiveToolFailures[tc.Name] = 0
+			}
+			var out fantasy.ToolResultOutputContent
+			if resp.IsError {
+				out = fantasy.ToolResultOutputContentError{Error: errors.New(resp.Content)}
+			} else {
+				out = fantasy.ToolResultOutputContentText{Text: resp.Content}
+			}
+			stepRC = append(
+				stepRC,
+				fantasy.ToolCallContent{ToolCallID: tc.ID, ToolName: tc.Name, Input: string(tc.Input)},
+				fantasy.ToolResultContent{ToolCallID: tc.ID, ToolName: tc.Name, Result: out},
+			)
 			logArgs := []any{
 				"step", stepIdx + 1, "tool", tc.Name,
 				"input_bytes", len(tc.Input),
@@ -701,14 +751,38 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				"step", stepIdx+1,
 				"tools_run", len(stepToolCallOrder),
 				"tool_result_tokens_total", stepToolOutTokens)
+			stepContents = append(stepContents, stepRC)
 		}
 
 		if stopTurn {
 			break
 		}
 
-		// StopWhen #2: bail out of obviously stuck tool-call loops.
-		if hasRepeatedToolCalls(steps, loopDetectionWindowSize, loopDetectionMaxRepeats) {
+		// Circuit breaker: a single tool failing repeatedly is almost
+		// always a hard error (e.g. web_search timing out), not something
+		// the model can fix by retrying. Nudge it to switch tools / answer
+		// with what it has; if it still won't stop, end the turn.
+		if maxFailing, failingTool, ok := maxFailure(consecutiveToolFailures); ok && maxFailing >= maxConsecutiveToolFailures {
+			if maxFailing >= maxConsecutiveToolFailuresHard {
+				slog.Warn("Agent loop: tool failed too many times in a row, ending turn",
+					"tool", failingTool, "max_failures", maxFailing,
+					"step", stepIdx+1, "model", modelID)
+				break
+			}
+			nudges = []llm.Message{{
+				Role:    llm.RoleUser,
+				RawText: fmt.Sprintf("The tool '%s' has failed %d times in a row (likely a network or timeout error). Do not call it again. Use a different tool (e.g. fetch or web_fetch) or answer using the information you already have.", failingTool, consecutiveToolFailures[failingTool]),
+			}}
+			slog.Warn("Agent loop: tool failing repeatedly, nudging model to switch",
+				"tool", failingTool, "failures", consecutiveToolFailures[failingTool],
+				"step", stepIdx+1, "model", modelID)
+		}
+
+		// StopWhen #2: bail out of obviously stuck tool-call loops
+		// (identical tool+input+output repeated across steps).
+		if hasRepeatedToolCalls(stepContents, loopDetectionWindowSize, loopDetectionMaxRepeats) {
+			slog.Warn("Agent loop: detected repeated tool-call loop, ending turn",
+				"step", stepIdx+1, "model", modelID)
 			break
 		}
 		// StopWhen #1 (context-window auto-summarize) takes effect after the
@@ -755,6 +829,32 @@ func (a *sessionAgent) buildCurrentUserMessage(call SessionAgentCall, files []fa
 	}
 	msg.Content = parts
 	return msg
+}
+
+// isLikelyCodingTask reports whether a user prompt is asking for a code or
+// file-system action that should be performed with tools. It is intentionally
+// conservative: general questions ("what's the weather?", "explain this
+// concept") return false, while requests to edit/fix/create project files
+// return true.
+func isLikelyCodingTask(prompt string) bool {
+	p := strings.ToLower(prompt)
+	actionWords := []string{
+		"edit", "fix", "update", "modify", "change", "refactor",
+		"implement", "add", "remove", "delete", "migrate", "deploy",
+		"configure", "install", "setup", "build", "test", "debug",
+		"create", "write", "run",
+	}
+	for _, w := range actionWords {
+		if strings.Contains(p, w) {
+			return true
+		}
+	}
+	// File paths or backslash-separated Windows paths strongly imply a
+	// coding/file task.
+	if strings.Contains(p, "/") || strings.Contains(p, "\\") {
+		return true
+	}
+	return false
 }
 
 // recallContextForStep returns a formatted system-message body containing the

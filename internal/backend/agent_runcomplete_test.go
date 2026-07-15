@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/agent"
 	"github.com/admAgent/admAgent/internal/app"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/message"
 	"github.com/admAgent/admAgent/internal/proto"
 	"github.com/google/uuid"
@@ -45,6 +45,8 @@ func (c *errorCoordinator) QueuedPrompts(string) int                          { 
 func (c *errorCoordinator) QueuedPromptsList(string) []string                 { return nil }
 func (c *errorCoordinator) ClearQueue(string)                                 {}
 func (c *errorCoordinator) Summarize(context.Context, string) error           { return nil }
+func (c *errorCoordinator) Undo(context.Context, string) error                { return nil }
+func (c *errorCoordinator) PurgeUndoData(string)                              {}
 func (c *errorCoordinator) Model() agent.Model                                { return agent.Model{} }
 func (c *errorCoordinator) UpdateModels(context.Context) error                { return nil }
 func (c *errorCoordinator) GenerateTitle(context.Context, string, string)     {}

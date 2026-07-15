@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/agent"
 	"github.com/admAgent/admAgent/internal/app"
 	"github.com/admAgent/admAgent/internal/backend"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/message"
 	"github.com/admAgent/admAgent/internal/proto"
 	"github.com/admAgent/admAgent/internal/pubsub"
@@ -218,6 +218,8 @@ func (c *scriptedCoordinator) QueuedPrompts(string) int                      { r
 func (c *scriptedCoordinator) QueuedPromptsList(string) []string             { return nil }
 func (c *scriptedCoordinator) ClearQueue(string)                             {}
 func (c *scriptedCoordinator) Summarize(context.Context, string) error       { return nil }
+func (c *scriptedCoordinator) Undo(context.Context, string) error            { return nil }
+func (c *scriptedCoordinator) PurgeUndoData(string)                          {}
 func (c *scriptedCoordinator) Model() agent.Model                            { return agent.Model{} }
 func (c *scriptedCoordinator) UpdateModels(context.Context) error            { return nil }
 func (c *scriptedCoordinator) GenerateTitle(context.Context, string, string) {}

@@ -666,6 +666,41 @@ func (m *Chat) ClearMessages() {
 	m.ClearMouse()
 }
 
+// RemoveMessageWithInfo removes a message and its trailing assistant-info
+// footer (the model/provider/duration divider) from the chat list.
+//
+// An assistant end-of-turn message renders its footer as a *separate* list
+// item keyed by chat.AssistantInfoID(msgID), not by the message ID itself.
+// Removing the message alone therefore orphans the footer — e.g. undoing a
+// turn deletes the assistant message but leaves a dangling divider on screen.
+//
+// Tool message items are also separate list items keyed by toolCall.ID, but
+// they store the parent message ID in MessageID(). Removing the message alone
+// leaves orphan tool-call records (e.g. "Bash curl ...") visible until the next
+// full reload. This keeps the message, footer, and all of its tool items in
+// lockstep. It is a no-op for any absent ID, so it is safe for user messages.
+func (m *Chat) RemoveMessageWithInfo(id string) {
+	m.RemoveMessage(id)
+	m.RemoveMessage(chat.AssistantInfoID(id))
+
+	// Tool calls are rendered as their own list items; sweep up any whose
+	// parent message matches the deleted message. Collect IDs first so the
+	// index map stays consistent while we remove.
+	var toolIDs []string
+	for i := 0; i < m.list.Len(); i++ {
+		item, ok := m.list.ItemAt(i).(chat.ToolMessageItem)
+		if !ok {
+			continue
+		}
+		if item.MessageID() == id {
+			toolIDs = append(toolIDs, item.ID())
+		}
+	}
+	for _, toolID := range toolIDs {
+		m.RemoveMessage(toolID)
+	}
+}
+
 // RemoveMessage removes a message from the chat list by its ID.
 func (m *Chat) RemoveMessage(id string) {
 	idx, ok := m.idInxMap[id]

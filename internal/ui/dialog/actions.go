@@ -61,8 +61,25 @@ type (
 	ActionSelectLanguage struct {
 		Lang string
 	}
-	ActionSummarize                   struct {
+	ActionSummarize struct {
 		SessionID string
+	}
+	// ActionUndo rolls back the previous agent turn for the session.
+	ActionUndo struct {
+		SessionID string
+	}
+	// ActionOpenUndo opens the undo confirmation dialog for the session.
+	ActionOpenUndo struct {
+		SessionID string
+	}
+	// ActionUndoReload carries the reloaded messages after an undo attempt
+	// so the chat view can refresh itself. Err is non-nil when the undo
+	// operation reported an error but we still reload the view to reflect
+	// the current database state — a blocked or partial undo must never
+	// leave a stale tool-call record (e.g. a Fetch) on screen.
+	ActionUndoReload struct {
+		Messages []message.Message
+		Err      error
 	}
 	// ActionSelectReasoningEffort is a message indicating a reasoning effort
 	// has been selected.
@@ -144,10 +161,10 @@ func (a ActionFilePickerSelected) Cmd() tea.Cmd {
 
 		content, err := os.ReadFile(path)
 		if err != nil {
-		return util.InfoMsg{
-			Type: util.InfoTypeError,
-			Msg:  fmt.Sprintf(i18n.S("unable to read the image: %v"), err),
-		}
+			return util.InfoMsg{
+				Type: util.InfoTypeError,
+				Msg:  fmt.Sprintf(i18n.S("unable to read the image: %v"), err),
+			}
 		}
 
 		mimeBufferSize := min(512, len(content))

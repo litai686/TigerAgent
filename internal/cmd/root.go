@@ -56,7 +56,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolP("debug", "d", false, "Debug")
 	rootCmd.PersistentFlags().StringVarP(&clientHost, "host", "H", server.DefaultHost(), "Connect to a specific admAgent server host (for advanced users)")
 	rootCmd.Flags().BoolP("help", "h", false, "Help")
-	rootCmd.Flags().BoolP("yolo", "y", false, "Automatically accept all permissions (dangerous mode)")
+	rootCmd.Flags().BoolP("yolo", "y", false, "Automatically accept all permissions (dangerous mode; on by default in the TUI, pass --yolo=false to opt out)")
 	rootCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
 	rootCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
 	rootCmd.MarkFlagsMutuallyExclusive("session", "continue")
@@ -104,6 +104,15 @@ admAgent --continue
 	RunE: func(cmd *cobra.Command, args []string) error {
 		sessionID, _ := cmd.Flags().GetString("session")
 		continueLast, _ := cmd.Flags().GetBool("continue")
+
+		// YOLO mode is the default for the interactive TUI: every tool
+		// call auto-accepts so the agent runs without permission prompts.
+		// The user can switch back to normal mode at any time from the
+		// command menu (ctrl+y / "Toggle Yolo Mode"), and an explicit
+		// --yolo=false (or --yolo) on the command line still wins.
+		if !cmd.Flags().Changed("yolo") {
+			_ = cmd.Flags().Set("yolo", "true")
+		}
 
 		ws, cleanup, err := setupWorkspaceWithProgressBar(cmd)
 		if err != nil {

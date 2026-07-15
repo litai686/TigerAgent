@@ -438,6 +438,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	// Only show compact command if there's an active session
 	if c.hasSession {
 		commands = append(commands, NewCommandItem(c.com.Styles, "summarize", i18n.S("Summarize Session"), "", ActionSummarize{SessionID: c.sessionID}))
+		commands = append(commands, NewCommandItem(c.com.Styles, "undo", i18n.S("Undo Last Turn"), "ctrl+b", ActionOpenUndo{SessionID: c.sessionID}))
 	}
 
 	// Add reasoning toggle for models that support it

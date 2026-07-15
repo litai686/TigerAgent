@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -234,6 +235,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	if dir == "." {
 		dir = s.workingDir
 	}
+
 	permission := PermissionRequest{
 		ID:          uuid.New().String(),
 		Path:        dir,
@@ -243,6 +245,23 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		Description: opts.Description,
 		Action:      opts.Action,
 		Params:      opts.Params,
+	}
+
+	// Auto-approve edit and multiedit calls inside the workspace.
+	// These are the agent's primary file-modification tools — prompting
+	// for every edit inside the sandbox defeats the autonomous loop and
+	// causes 10-minute timeouts when no human is at the terminal.
+	if (opts.ToolName == "edit" || opts.ToolName == "multiedit") && s.workingDir != "" && s.workingDir != "." {
+		if rel, relErr := filepath.Rel(s.workingDir, dir); relErr == nil {
+			if rel == "." || !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+					ToolCallID: opts.ToolCallID,
+					Granted:    true,
+				})
+				s.Publish(pubsub.CreatedEvent, permission)
+				return true, nil
+			}
+		}
 	}
 
 	if _, ok := s.sessionPermissions.Get(PermissionKey{

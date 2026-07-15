@@ -67,6 +67,10 @@ func (w *AppWorkspace) DeleteSession(ctx context.Context, sessionID string) erro
 		slog.Error("Failed to purge rail3 archive; continuing with session delete",
 			"session", sessionID, "error", err)
 	}
+	// Purge undo checkpoints + git refs for the session (best-effort).
+	if w.app.AgentCoordinator != nil {
+		w.app.AgentCoordinator.PurgeUndoData(sessionID)
+	}
 	return w.app.Sessions.Delete(ctx, sessionID)
 }
 
@@ -223,6 +227,13 @@ func (w *AppWorkspace) AgentSummarize(ctx context.Context, sessionID string) err
 		return errors.New("agent coordinator not initialized")
 	}
 	return w.app.AgentCoordinator.Summarize(ctx, sessionID)
+}
+
+func (w *AppWorkspace) AgentUndo(ctx context.Context, sessionID string) error {
+	if w.app.AgentCoordinator == nil {
+		return errors.New("agent coordinator not initialized")
+	}
+	return w.app.AgentCoordinator.Undo(ctx, sessionID)
 }
 
 func (w *AppWorkspace) UpdateAgentModel(ctx context.Context) error {

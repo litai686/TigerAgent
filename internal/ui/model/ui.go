@@ -766,7 +766,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case pubsub.UpdatedEvent:
 			cmds = append(cmds, m.updateSessionMessage(msg.Payload))
 		case pubsub.DeletedEvent:
-			m.chat.RemoveMessage(msg.Payload.ID)
+			// Remove the message *and* its trailing assistant-info footer.
+			// The footer is a separate list item keyed by
+			// AssistantInfoID(msgID); dropping only the message would leave a
+			// dangling divider behind — the leftover line seen after an undo.
+			m.chat.RemoveMessageWithInfo(msg.Payload.ID)
 		}
 		// start the spinner if there is a new message
 		if hasInProgressTodo(m.session.Todos) && m.isAgentBusy() && !m.todoIsSpinning {
@@ -1621,6 +1625,46 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			return nil
 		})
 		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionOpenUndo:
+		if !m.hasSession() {
+			break
+		}
+		if cmd := m.openUndoDialog(msg.SessionID); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case dialog.ActionUndo:
+		if m.isAgentBusy() {
+			cmds = append(cmds, util.ReportWarn(i18n.S("Agent is busy, please wait before undoing the last turn...")))
+			break
+		}
+		// Close the confirmation dialog immediately so it disappears as soon
+		// as the user confirms; the undo itself runs asynchronously and the
+		// view is reloaded when ActionUndoReload arrives.
+		m.dialog.CloseDialog(dialog.UndoID)
+		cmds = append(cmds, func() tea.Msg {
+			undoErr := m.com.Workspace.AgentUndo(context.Background(), msg.SessionID)
+			// Always reload the conversation from the database so the view
+			// reflects the post-undo state. If the undo reported an error we
+			// still refresh — otherwise a failed/partial undo would leave a
+			// stale tool-call record (e.g. a Fetch) visible on screen.
+			msgs, lerr := m.com.Workspace.ListMessages(context.Background(), msg.SessionID)
+			if lerr != nil {
+				if undoErr != nil {
+					return util.ReportError(undoErr)()
+				}
+				return util.ReportError(lerr)()
+			}
+			return dialog.ActionUndoReload{Messages: msgs, Err: undoErr}
+		})
+	case dialog.ActionUndoReload:
+		if msg.Err != nil {
+			cmds = append(cmds, util.CmdHandler(util.ReportError(msg.Err)()))
+		} else {
+			cmds = append(cmds, util.CmdHandler(util.NewInfoMsg(i18n.S("Undid the last turn"))))
+		}
+		if cmd := m.setSessionMessages(msg.Messages); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case dialog.ActionToggleHelp:
 		m.status.ToggleHelp()
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -1976,6 +2020,13 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			}
 			cmds = append(cmds, tea.Suspend)
 			return true
+		case key.Matches(msg, m.keyMap.Chat.Undo):
+			if m.state == uiChat && m.hasSession() {
+				if cmd := m.openUndoDialog(m.session.ID); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				return true
+			}
 		case key.Matches(msg, m.keyMap.ToggleYolo):
 			yolo := !m.com.Workspace.PermissionSkipRequests()
 			m.com.Workspace.PermissionSetSkipRequests(yolo)
@@ -3704,6 +3755,19 @@ func (m *UI) openQuitDialog() tea.Cmd {
 
 	quitDialog := dialog.NewQuit(m.com)
 	m.dialog.OpenDialog(quitDialog)
+	return nil
+}
+
+// openUndoDialog opens the undo confirmation dialog for the given session.
+func (m *UI) openUndoDialog(sessionID string) tea.Cmd {
+	if m.dialog.ContainsDialog(dialog.UndoID) {
+		// Bring to front if already open.
+		m.dialog.BringToFront(dialog.UndoID)
+		return nil
+	}
+
+	undoDialog := dialog.NewUndo(m.com, sessionID)
+	m.dialog.OpenDialog(undoDialog)
 	return nil
 }
 

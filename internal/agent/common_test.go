@@ -32,6 +32,7 @@ type fakeEnv struct {
 	workingDir  string
 	sessions    session.Service
 	messages    message.Service
+	queries     *db.Queries
 	permissions permission.Service
 	history     history.Service
 	filetracker *filetracker.Service
@@ -81,6 +82,7 @@ func testEnv(t *testing.T) fakeEnv {
 		workingDir,
 		sessions,
 		messages,
+		q,
 		permissions,
 		history,
 		&filetrackerService,

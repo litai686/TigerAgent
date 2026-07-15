@@ -7,8 +7,8 @@ import (
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
-// makeStep creates a StepResult with the given tool calls and results in its Content.
-func makeStep(calls []fantasy.ToolCallContent, results []fantasy.ToolResultContent) fantasy.StepResult {
+// makeStep creates a ResponseContent with the given tool calls and results.
+func makeStep(calls []fantasy.ToolCallContent, results []fantasy.ToolResultContent) fantasy.ResponseContent {
 	var content fantasy.ResponseContent
 	for _, c := range calls {
 		content = append(content, c)
@@ -16,15 +16,11 @@ func makeStep(calls []fantasy.ToolCallContent, results []fantasy.ToolResultConte
 	for _, r := range results {
 		content = append(content, r)
 	}
-	return fantasy.StepResult{
-		Response: fantasy.Response{
-			Content: content,
-		},
-	}
+	return content
 }
 
 // makeToolStep creates a step with a single tool call and matching text result.
-func makeToolStep(name, input, output string) fantasy.StepResult {
+func makeToolStep(name, input, output string) fantasy.ResponseContent {
 	callID := fmt.Sprintf("call_%s_%s", name, input)
 	return makeStep(
 		[]fantasy.ToolCallContent{
@@ -36,14 +32,23 @@ func makeToolStep(name, input, output string) fantasy.StepResult {
 	)
 }
 
-// makeEmptyStep creates a step with no tool calls (e.g. a text-only response).
-func makeEmptyStep() fantasy.StepResult {
-	return fantasy.StepResult{
-		Response: fantasy.Response{
-			Content: fantasy.ResponseContent{
-				fantasy.TextContent{Text: "thinking..."},
-			},
+// makeErrorStep creates a step with a single tool call that errored.
+func makeErrorStep(name, input, errMsg string) fantasy.ResponseContent {
+	callID := fmt.Sprintf("call_%s_%s", name, input)
+	return makeStep(
+		[]fantasy.ToolCallContent{
+			{ToolCallID: callID, ToolName: name, Input: input},
 		},
+		[]fantasy.ToolResultContent{
+			{ToolCallID: callID, ToolName: name, Result: fantasy.ToolResultOutputContentError{Error: fmt.Errorf("%s", errMsg)}},
+		},
+	)
+}
+
+// makeEmptyStep creates a step with no tool calls (e.g. a text-only response).
+func makeEmptyStep() fantasy.ResponseContent {
+	return fantasy.ResponseContent{
+		fantasy.TextContent{Text: "thinking..."},
 	}
 }
 
@@ -56,22 +61,22 @@ func TestHasRepeatedToolCalls(t *testing.T) {
 	})
 
 	t.Run("fewer steps than window", func(t *testing.T) {
-		steps := make([]fantasy.StepResult, 5)
-		for i := range steps {
-			steps[i] = makeToolStep("read", `{"file":"a.go"}`, "content")
+		contents := make([]fantasy.ResponseContent, 5)
+		for i := range contents {
+			contents[i] = makeToolStep("read", `{"file":"a.go"}`, "content")
 		}
-		result := hasRepeatedToolCalls(steps, 10, 5)
+		result := hasRepeatedToolCalls(contents, 10, 5)
 		if result {
 			t.Error("expected false when fewer steps than window size")
 		}
 	})
 
 	t.Run("all different signatures", func(t *testing.T) {
-		steps := make([]fantasy.StepResult, 10)
-		for i := range steps {
-			steps[i] = makeToolStep("tool", fmt.Sprintf(`{"i":%d}`, i), fmt.Sprintf("result-%d", i))
+		contents := make([]fantasy.ResponseContent, 10)
+		for i := range contents {
+			contents[i] = makeToolStep("tool", fmt.Sprintf(`{"i":%d}`, i), fmt.Sprintf("result-%d", i))
 		}
-		result := hasRepeatedToolCalls(steps, 10, 5)
+		result := hasRepeatedToolCalls(contents, 10, 5)
 		if result {
 			t.Error("expected false when all signatures are different")
 		}
@@ -79,14 +84,14 @@ func TestHasRepeatedToolCalls(t *testing.T) {
 
 	t.Run("exact repeat at threshold not detected", func(t *testing.T) {
 		// maxRepeats=5 means > 5 is needed, so exactly 5 should return false
-		steps := make([]fantasy.StepResult, 10)
+		contents := make([]fantasy.ResponseContent, 10)
 		for i := range 5 {
-			steps[i] = makeToolStep("read", `{"file":"a.go"}`, "content")
+			contents[i] = makeToolStep("read", `{"file":"a.go"}`, "content")
 		}
 		for i := 5; i < 10; i++ {
-			steps[i] = makeToolStep("tool", fmt.Sprintf(`{"i":%d}`, i), fmt.Sprintf("result-%d", i))
+			contents[i] = makeToolStep("tool", fmt.Sprintf(`{"i":%d}`, i), fmt.Sprintf("result-%d", i))
 		}
-		result := hasRepeatedToolCalls(steps, 10, 5)
+		result := hasRepeatedToolCalls(contents, 10, 5)
 		if result {
 			t.Error("expected false when count equals maxRepeats (threshold is >)")
 		}
@@ -94,14 +99,14 @@ func TestHasRepeatedToolCalls(t *testing.T) {
 
 	t.Run("loop detected", func(t *testing.T) {
 		// 6 identical steps in a window of 10 with maxRepeats=5 → detected
-		steps := make([]fantasy.StepResult, 10)
+		contents := make([]fantasy.ResponseContent, 10)
 		for i := range 6 {
-			steps[i] = makeToolStep("read", `{"file":"a.go"}`, "content")
+			contents[i] = makeToolStep("read", `{"file":"a.go"}`, "content")
 		}
 		for i := 6; i < 10; i++ {
-			steps[i] = makeToolStep("tool", fmt.Sprintf(`{"i":%d}`, i), fmt.Sprintf("result-%d", i))
+			contents[i] = makeToolStep("tool", fmt.Sprintf(`{"i":%d}`, i), fmt.Sprintf("result-%d", i))
 		}
-		result := hasRepeatedToolCalls(steps, 10, 5)
+		result := hasRepeatedToolCalls(contents, 10, 5)
 		if !result {
 			t.Error("expected true when same signature appears more than maxRepeats times")
 		}
@@ -109,17 +114,17 @@ func TestHasRepeatedToolCalls(t *testing.T) {
 
 	t.Run("steps without tool calls are skipped", func(t *testing.T) {
 		// Mix of tool steps and empty steps — empty ones should not affect counts
-		steps := make([]fantasy.StepResult, 10)
+		contents := make([]fantasy.ResponseContent, 10)
 		for i := range 4 {
-			steps[i] = makeToolStep("read", `{"file":"a.go"}`, "content")
+			contents[i] = makeToolStep("read", `{"file":"a.go"}`, "content")
 		}
 		for i := 4; i < 8; i++ {
-			steps[i] = makeEmptyStep()
+			contents[i] = makeEmptyStep()
 		}
 		for i := 8; i < 10; i++ {
-			steps[i] = makeToolStep("write", `{"file":"b.go"}`, "ok")
+			contents[i] = makeToolStep("write", `{"file":"b.go"}`, "ok")
 		}
-		result := hasRepeatedToolCalls(steps, 10, 5)
+		result := hasRepeatedToolCalls(contents, 10, 5)
 		if result {
 			t.Error("expected false: only 4 repeated tool calls, empty steps should be skipped")
 		}
@@ -127,17 +132,52 @@ func TestHasRepeatedToolCalls(t *testing.T) {
 
 	t.Run("multiple different patterns alternating", func(t *testing.T) {
 		// Two patterns alternating: each appears 5 times — not above threshold
-		steps := make([]fantasy.StepResult, 10)
-		for i := range steps {
+		contents := make([]fantasy.ResponseContent, 10)
+		for i := range contents {
 			if i%2 == 0 {
-				steps[i] = makeToolStep("read", `{"file":"a.go"}`, "content-a")
+				contents[i] = makeToolStep("read", `{"file":"a.go"}`, "content-a")
 			} else {
-				steps[i] = makeToolStep("write", `{"file":"b.go"}`, "content-b")
+				contents[i] = makeToolStep("write", `{"file":"b.go"}`, "content-b")
 			}
 		}
-		result := hasRepeatedToolCalls(steps, 10, 5)
+		result := hasRepeatedToolCalls(contents, 10, 5)
 		if result {
 			t.Error("expected false: two patterns each appearing 5 times (not > 5)")
+		}
+	})
+
+	t.Run("identical input and error results count as a loop", func(t *testing.T) {
+		// The todos-style spin: the model calls the same tool with the
+		// SAME (often empty) input and gets the same error back, so the
+		// signatures are identical. This MUST be detected.
+		contents := make([]fantasy.ResponseContent, 10)
+		for i := range 6 {
+			contents[i] = makeErrorStep("todos", `{"list":""}`, "context deadline exceeded")
+		}
+		for i := 6; i < 10; i++ {
+			contents[i] = makeToolStep("tool", fmt.Sprintf(`{"i":%d}`, i), fmt.Sprintf("result-%d", i))
+		}
+		result := hasRepeatedToolCalls(contents, 10, 5)
+		if !result {
+			t.Error("expected true when identical input+error results repeat")
+		}
+	})
+
+	t.Run("different inputs with same error are NOT a loop", func(t *testing.T) {
+		// web_search timing out returns the same error string but the model
+		// varies the query each time. These are different signatures, so the
+		// signature detector must NOT flag them — that case is caught instead
+		// by the consecutive-failure breaker (maxFailure), not here.
+		contents := make([]fantasy.ResponseContent, 10)
+		for i := range 6 {
+			contents[i] = makeErrorStep("web_search", fmt.Sprintf(`{"q":"query-%d"}`, i), "context deadline exceeded")
+		}
+		for i := 6; i < 10; i++ {
+			contents[i] = makeToolStep("tool", fmt.Sprintf(`{"i":%d}`, i), fmt.Sprintf("result-%d", i))
+		}
+		result := hasRepeatedToolCalls(contents, 10, 5)
+		if result {
+			t.Error("expected false: different inputs are different signatures (left to the failure breaker)")
 		}
 	})
 }
@@ -200,6 +240,36 @@ func TestGetToolInteractionSignature(t *testing.T) {
 		sig2 := getToolInteractionSignature(content2)
 		if sig1 == sig2 {
 			t.Error("expected different signatures for different inputs")
+		}
+	})
+}
+
+func TestMaxFailure(t *testing.T) {
+	t.Run("empty map", func(t *testing.T) {
+		count, tool, ok := maxFailure(map[string]int{})
+		if ok {
+			t.Errorf("expected ok=false for empty map, got count=%d tool=%q", count, tool)
+		}
+	})
+
+	t.Run("single tool", func(t *testing.T) {
+		count, tool, ok := maxFailure(map[string]int{"web_search": 3})
+		if !ok || count != 3 || tool != "web_search" {
+			t.Errorf("expected (3, web_search, true), got (%d, %q, %v)", count, tool, ok)
+		}
+	})
+
+	t.Run("returns the highest", func(t *testing.T) {
+		count, tool, ok := maxFailure(map[string]int{"a": 1, "web_search": 5, "b": 2})
+		if !ok || count != 5 || tool != "web_search" {
+			t.Errorf("expected (5, web_search, true), got (%d, %q, %v)", count, tool, ok)
+		}
+	})
+
+	t.Run("zero counts are included but not higher", func(t *testing.T) {
+		count, tool, ok := maxFailure(map[string]int{"a": 0, "b": 0})
+		if !ok || count != 0 {
+			t.Errorf("expected (0, a-or-b, true), got (%d, %q, %v)", count, tool, ok)
 		}
 	})
 }

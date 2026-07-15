@@ -46,6 +46,12 @@ func GetSessionFromContext(ctx context.Context) string {
 	return getContextValue(ctx, SessionIDContextKey, "")
 }
 
+// WithSessionID returns a copy of ctx carrying the given session ID. It is
+// the public setter paired with GetSessionFromContext.
+func WithSessionID(ctx context.Context, sessionID string) context.Context {
+	return context.WithValue(ctx, SessionIDContextKey, sessionID)
+}
+
 // GetMessageFromContext retrieves the message ID from the context.
 func GetMessageFromContext(ctx context.Context) string {
 	return getContextValue(ctx, MessageIDContextKey, "")

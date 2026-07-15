@@ -8,10 +8,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/agent"
 	"github.com/admAgent/admAgent/internal/app"
 	"github.com/admAgent/admAgent/internal/backend"
+	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/message"
 	"github.com/admAgent/admAgent/internal/proto"
 	"github.com/admAgent/admAgent/internal/session"
@@ -50,6 +50,8 @@ func (s *stubCoordinator) ClearQueue(string)                 {}
 func (s *stubCoordinator) Summarize(context.Context, string) error {
 	return nil
 }
+func (s *stubCoordinator) Undo(context.Context, string) error            { return nil }
+func (s *stubCoordinator) PurgeUndoData(string)                          {}
 func (s *stubCoordinator) Model() agent.Model                            { return agent.Model{} }
 func (s *stubCoordinator) UpdateModels(context.Context) error            { return nil }
 func (s *stubCoordinator) GenerateTitle(context.Context, string, string) {}

@@ -618,6 +618,7 @@ const (
 //  2. view-artifact stripped match (existing behavior)
 //  3. whitespace-insensitive line-block match
 //  4. fuzzy (Levenshtein) single-candidate line-window match
+//  5. N-gram (trigram) overlap line-block match
 //
 // It returns the verbatim content block to replace (matchOld) and the
 // corresponding replacement (matchNew; may be view-artifact stripped). status
@@ -664,6 +665,13 @@ func matchOldString(content, oldString, newString string, replaceAll bool) (stri
 		}
 		if m, ok := locateFuzzy(content, o); ok {
 			slog.Debug("Edit matched via fuzzy fallback")
+			if useStrippedNew {
+				return m, stripViewArtifacts(newString), matchOK
+			}
+			return m, newString, matchOK
+		}
+		if m, ok := locateNgramFallback(content, o); ok {
+			slog.Debug("Edit matched via ngram fallback")
 			if useStrippedNew {
 				return m, stripViewArtifacts(newString), matchOK
 			}
@@ -744,8 +752,8 @@ func locateFuzzy(content, oldString string) (string, bool) {
 		return "", false
 	}
 
-	thresh := imax(2, oldRunes/10)
-	const absCap = 200
+	thresh := imax(5, oldRunes/6)
+	const absCap = 400
 	if thresh > absCap {
 		thresh = absCap
 	}
@@ -767,6 +775,83 @@ func locateFuzzy(content, oldString string) (string, bool) {
 	origLines := strings.Split(content, "\n")
 	block := strings.Join(origLines[bestStart:bestStart+len(oldLines)], "\n")
 	return block, true
+}
+
+// --- N-gram (trigram) overlap fallback ---
+//
+// locateNgramFallback is the last-resort strategy for when whitespace-tolerant
+// and Levenshtein fuzzy matching both miss. It builds a set of unique 3-grams
+// (trigrams) from oldString and slides a same-length window over the content
+// by line blocks. A window must share at least 75 % of the target's trigrams
+// and the best candidate must be significantly better than the next best (at
+// least 15 % gap) to guarantee uniqueness. This handles larger drift —
+// indentation changes, reformatting, a few mangled characters — that the
+// edit-distance budget cannot absorb.
+func locateNgramFallback(content, oldString string) (string, bool) {
+	oldRunes := utf8.RuneCountInString(oldString)
+	if oldRunes < 6 || oldRunes > 4000 {
+		return "", false
+	}
+	ngrams := buildUniqueTrigrams(oldString)
+	if len(ngrams) < 5 {
+		return "", false
+	}
+	oldLines := strings.Split(oldString, "\n")
+	contentLines := strings.Split(content, "\n")
+	if len(oldLines) == 0 || len(oldLines) > len(contentLines) {
+		return "", false
+	}
+	ngTotal := len(ngrams)
+	bestOverlap := 0
+	bestStart := -1
+	secondBest := 0
+	for i := 0; i+len(oldLines) <= len(contentLines); i++ {
+		block := strings.Join(contentLines[i:i+len(oldLines)], "\n")
+		overlap := countSharedTrigrams(block, ngrams)
+		if overlap > bestOverlap {
+			secondBest = bestOverlap
+			bestOverlap = overlap
+			bestStart = i
+		} else if overlap > secondBest {
+			secondBest = overlap
+		}
+	}
+	if bestStart < 0 || float64(bestOverlap) < float64(ngTotal)*0.75 {
+		return "", false
+	}
+	if secondBest > 0 && float64(secondBest) >= float64(ngTotal)*0.60 {
+		return "", false
+	}
+	return strings.Join(contentLines[bestStart:bestStart+len(oldLines)], "\n"), true
+}
+
+func buildUniqueTrigrams(s string) map[string]struct{} {
+	runes := []rune(s)
+	if len(runes) < 3 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(runes)-2)
+	for i := 0; i+3 <= len(runes); i++ {
+		set[string(runes[i:i+3])] = struct{}{}
+	}
+	return set
+}
+
+func countSharedTrigrams(s string, target map[string]struct{}) int {
+	runes := []rune(s)
+	count := 0
+	seen := make(map[string]bool, len(runes))
+	for i := 0; i+3 <= len(runes); i++ {
+		key := string(runes[i : i+3])
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if _, ok := target[key]; ok {
+			count++
+		}
+	}
+	return count
 }
 
 // normalizeWhitespace returns s with Unix line endings and per-line leading

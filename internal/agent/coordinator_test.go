@@ -2,11 +2,15 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
 	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/db"
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
+	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/undo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -451,3 +455,173 @@ func TestUpdateParentSessionCost(t *testing.T) {
 // openaicompat reasoning_effort) were removed when getProviderOptions was
 // simplified to a flat OpenAI-only return (see coordinator.go). Provider
 // keys like anthropic.Name no longer exist in this codebase.
+
+// TestUndoConversationOnly covers the case where the user asks a question
+// (a chat turn) without the agent changing any files. No git snapshot is
+// captured for such a turn, yet ctrl+b must still roll back the conversation
+// by deleting the last turn's messages — without needing a git restore.
+func TestUndoConversationOnly(t *testing.T) {
+	t.Parallel()
+	const providerID = "test-provider"
+	providerCfg := config.ProviderConfig{ID: providerID}
+
+	env := testEnv(t)
+	// A non-git working dir means the snapshotter has no checkpoint, so
+	// Undo must fall back to deleting the conversation only.
+	coord := newTestCoordinator(t, env, providerID, providerCfg)
+	coord.history = env.history
+	coord.snapshotter = undo.NewSnapshotter(t.TempDir(), t.TempDir(), env.messages)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "chat")
+	require.NoError(t, err)
+
+	// Turn 1: a user question and an assistant answer.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "what is 2+2?"}},
+	})
+	require.NoError(t, err)
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: "4"}},
+	})
+	require.NoError(t, err)
+
+	// Turn 2: another question and answer — this is the turn we undo.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "what is 3+3?"}},
+	})
+	require.NoError(t, err)
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: "6"}},
+	})
+	require.NoError(t, err)
+
+	// Undo the last (conversation-only) turn.
+	require.NoError(t, coord.Undo(ctx, sess.ID))
+
+	// Only turn 1 should remain.
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2, "undo should delete the last turn's messages only")
+	require.Equal(t, message.User, msgs[0].Role)
+	require.Equal(t, message.Assistant, msgs[1].Role)
+
+	users, err := env.messages.ListUserMessages(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, users, 1, "only the first turn's user message should survive")
+
+	// A session with no messages at all has nothing to undo.
+	emptySess, err := env.sessions.Create(ctx, "empty")
+	require.NoError(t, err)
+	require.ErrorIs(t, coord.Undo(ctx, emptySess.ID), ErrNothingToUndo)
+}
+
+// TestUndoPurgesNestedSessionAndReadFiles verifies that undoing a
+// conversation-only turn (e.g. one that ran a nested sub-agent such as
+// agentic_fetch) also removes the orphaned rows it leaves behind: the nested
+// tool sub-agent session (which lives under its own session ID and is not
+// part of the main message list) and the "recently read files" tracker for
+// the main session.
+func TestUndoPurgesNestedSessionAndReadFiles(t *testing.T) {
+	t.Parallel()
+	const providerID = "test-provider"
+	providerCfg := config.ProviderConfig{ID: providerID}
+
+	env := testEnv(t)
+	coord := newTestCoordinator(t, env, providerID, providerCfg)
+	coord.history = env.history
+	coord.snapshotter = undo.NewSnapshotter(t.TempDir(), t.TempDir(), env.messages)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "chat")
+	require.NoError(t, err)
+
+	// Turn 1: a plain question and answer that must survive the undo.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "what is 2+2?"}},
+	})
+	require.NoError(t, err)
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: "4"}},
+	})
+	require.NoError(t, err)
+
+	// Turn 2: the user prompt (the undo anchor) plus an assistant message
+	// that carries a tool call. agentic_fetch and other tool sub-agents
+	// spawn a nested session keyed by "<messageID>$$<toolCallID>".
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "fetch the weather"}},
+	})
+	require.NoError(t, err)
+	const toolCallID = "call-fetch-1"
+	assistantMsg, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "fetching..."},
+			message.ToolCall{ID: toolCallID, Name: "agentic_fetch", Finished: true},
+		},
+	})
+	require.NoError(t, err)
+
+	// The nested sub-agent session the tool call would have created.
+	nestedID := env.sessions.CreateAgentToolSessionID(assistantMsg.ID, toolCallID)
+	_, err = env.sessions.CreateTaskSession(ctx, nestedID, sess.ID, "agentic_fetch analysis")
+	require.NoError(t, err)
+	// Give the nested session its own message so we can prove the cascade
+	// deletes it too.
+	_, err = env.messages.Create(ctx, nestedID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: "analysis result"}},
+	})
+	require.NoError(t, err)
+
+	// Read-files tracker rows: one for the main session, one for the nested
+	// session (to prove the session.Delete cascade clears its read_files too).
+	require.NoError(t, env.queries.RecordFileRead(ctx, db.RecordFileReadParams{
+		SessionID: sess.ID, Path: "/project/main.go",
+	}))
+	require.NoError(t, env.queries.RecordFileRead(ctx, db.RecordFileReadParams{
+		SessionID: nestedID, Path: "/tmp/fetched-page.html",
+	}))
+
+	// Sanity: both sessions and both read_files rows exist before undo.
+	require.NotEmpty(t, mustListReadFiles(t, ctx, env, sess.ID), "main read_files should exist pre-undo")
+	_, err = env.sessions.Get(ctx, nestedID)
+	require.NoError(t, err, "nested session should exist pre-undo")
+
+	// Undo the last (conversation-only) turn.
+	require.NoError(t, coord.Undo(ctx, sess.ID))
+
+	// Only turn 1 should remain in the main session.
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2, "undo should delete the last turn's messages only")
+	require.Equal(t, message.User, msgs[0].Role)
+	require.Equal(t, message.Assistant, msgs[1].Role)
+
+	// The nested tool sub-agent session must be gone.
+	_, err = env.sessions.Get(ctx, nestedID)
+	require.ErrorIs(t, err, sql.ErrNoRows, "nested session should be purged by undo")
+
+	// The main session's read_files tracker must be cleared.
+	require.Empty(t, mustListReadFiles(t, ctx, env, sess.ID),
+		"main session read_files should be cleared after undo")
+
+	// The nested session's read_files must also be gone (session.Delete cascade).
+	require.Empty(t, mustListReadFiles(t, ctx, env, nestedID),
+		"nested session read_files should be cleared after undo")
+}
+
+func mustListReadFiles(t *testing.T, ctx context.Context, env fakeEnv, sessionID string) []db.ReadFile {
+	t.Helper()
+	rows, err := env.queries.ListSessionReadFiles(ctx, sessionID)
+	require.NoError(t, err)
+	return rows
+}

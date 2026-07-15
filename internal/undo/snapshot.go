@@ -1,0 +1,403 @@
+// Package undo implements reliable per-turn undo for admAgent.
+//
+// A "turn" is one user prompt and the agent work it triggers. Before the
+// first mutating tool of a turn runs, a snapshot of the whole git working
+// tree is captured (lazy snapshot). Undo then restores that tree and deletes
+// the database rows the turn produced (messages + file-history versions),
+// so a previous turn can be rolled back cleanly.
+//
+// Undo only works inside a git repository: that is the single reliable way
+// to capture deletions, renames, and arbitrary bash side effects (git mv,
+// git commit, rm, etc.). In a non-git directory snapshots are silently
+// skipped and Undo reports that there is nothing to undo.
+package undo
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/admAgent/admAgent/internal/agent/tools"
+	"github.com/admAgent/admAgent/internal/message"
+)
+
+// RefNamespace is the git ref namespace under which undo keep-alive commits
+// are stored. The full ref is refs/admAgent/undo/<session>/<anchor>.
+const RefNamespace = "refs/admAgent/undo"
+
+// Errors returned by the snapshotter.
+var (
+	// ErrNothingToUndo means the session has no undo checkpoint: either it
+	// is not a git repository, or the previous turn made no file changes
+	// (so no checkpoint was ever captured).
+	ErrNothingToUndo = fmt.Errorf("nothing to undo: this session has no undo checkpoint. undo only works inside a git repository, and a checkpoint is captured before the first file-changing tool of a turn")
+	// ErrNotGit is returned by Restore / Undo when the working directory is
+	// not a git repository.
+	ErrNotGit = fmt.Errorf("undo is unavailable: the working directory is not a git repository")
+)
+
+// Record is a single undo checkpoint for one agent turn.
+type Record struct {
+	// Anchor is the user message ID that opens the turn. It is also the
+	// map key: at most one snapshot exists per turn.
+	Anchor string `json:"anchor"`
+	// AnchorCreatedAt is the turn's opening user message timestamp. Every
+	// message / file-version created at or after it belongs to the turn
+	// and is deleted on undo.
+	AnchorCreatedAt int64 `json:"anchor_created_at"`
+	// PreHead is HEAD before the turn began, used to rewind any commits
+	// the turn created.
+	PreHead string `json:"pre_head"`
+	// Tree is the full working-tree tree SHA captured before the turn.
+	Tree string `json:"tree"`
+	// Commit is the commit object that keeps Tree alive against gc.
+	Commit string `json:"commit"`
+	// CreatedAt is when the snapshot was taken (monotonic, used for Latest).
+	CreatedAt int64 `json:"created_at"`
+}
+
+// Snapshotter captures and restores per-turn git snapshots. It is safe for
+// concurrent use.
+type Snapshotter struct {
+	mu          sync.Mutex
+	workingDir  string
+	indexDir    string
+	messages    message.Service
+	indexLoaded map[string]bool
+	indexCache  map[string][]Record
+}
+
+// NewSnapshotter builds a Snapshotter. workingDir is the git working tree
+// (the agent's working directory). indexDir is where per-session snapshot
+// indexes are persisted; undoData should live outside the repo (e.g. under
+// the config DataDirectory) so it is not disturbed by tree restores.
+func NewSnapshotter(workingDir, indexDir string, messages message.Service) *Snapshotter {
+	return &Snapshotter{
+		workingDir:  workingDir,
+		indexDir:    indexDir,
+		messages:    messages,
+		indexLoaded: make(map[string]bool),
+		indexCache:  make(map[string][]Record),
+	}
+}
+
+// MaybeSnapshot captures a pre-turn snapshot if one has not already been
+// taken for the current turn. It is a no-op (never errors) when there is no
+// session in context, the directory is not a git repo, or a snapshot already
+// exists for the latest user message. Failures are logged and swallowed so a
+// snapshot problem never blocks the agent from doing its work.
+func (s *Snapshotter) MaybeSnapshot(ctx context.Context) {
+	if s.messages == nil {
+		return
+	}
+	sessionID := tools.GetSessionFromContext(ctx)
+	if sessionID == "" {
+		return
+	}
+	if !s.isGitRepo(ctx) {
+		return
+	}
+
+	users, err := s.messages.ListUserMessages(ctx, sessionID)
+	if err != nil || len(users) == 0 {
+		return
+	}
+	anchor := users[0] // ListUserMessages returns most-recent first.
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	recs := s.loadLocked(sessionID)
+	for i := range recs {
+		if recs[i].Anchor == anchor.ID {
+			return // already snapshotted this turn
+		}
+	}
+
+	preHead, err := s.runGit(ctx, "", "rev-parse", "HEAD")
+	if err != nil {
+		// Unborn HEAD: the repository has no commits yet. A full-tree
+		// snapshot is still valuable because file edits can be reverted,
+		// so we record an empty preHead and let Restore skip the commit
+		// rewind (there is no commit to rewind to). Other git failures
+		// here are effectively the same situation for our purposes.
+		preHead = ""
+	}
+
+	// Stage the full working-tree subtree into a throwaway index so the
+	// real index (and therefore the user's staging area) is never touched.
+	// The temp index lives in a throwaway dir inside the working dir: git
+	// must create the index file itself (a pre-existing file fails to lock
+	// in some environments), and the path is relative to git's cwd.
+	dir, err := os.MkdirTemp(s.workingDir, ".admagent-undo-")
+	if err != nil {
+		slog.Warn("Undo snapshot skipped: temp index", "error", err)
+		return
+	}
+	defer os.RemoveAll(dir)
+	idxRel := filepath.Join(filepath.Base(dir), "index")
+
+	if _, err := s.runGit(ctx, idxRel, "add", "-A", "."); err != nil {
+		slog.Warn("Undo snapshot skipped: git add failed", "error", err)
+		return
+	}
+	// The temp index file itself may have been staged by `git add -A .`;
+	// drop it from the snapshot so it does not leak into the captured tree.
+	_, _ = s.runGit(ctx, idxRel, "rm", "--cached", "--ignore-unmatch", idxRel)
+	tree, err := s.runGit(ctx, idxRel, "write-tree")
+	if err != nil {
+		slog.Warn("Undo snapshot skipped: git write-tree failed", "error", err)
+		return
+	}
+	commit, err := s.runGit(ctx, "", "commit-tree", tree, "-m", "admAgent undo snapshot session="+sessionID)
+	if err != nil {
+		slog.Warn("Undo snapshot skipped: git commit-tree failed", "error", err)
+		return
+	}
+	ref := path.Join(RefNamespace, sessionID, anchor.ID)
+	if _, err := s.runGit(ctx, "", "update-ref", ref, commit); err != nil {
+		slog.Warn("Undo snapshot skipped: git update-ref failed", "error", err)
+		return
+	}
+
+	rec := Record{
+		Anchor:          anchor.ID,
+		AnchorCreatedAt: anchor.CreatedAt,
+		PreHead:         preHead,
+		Tree:            tree,
+		Commit:          commit,
+		CreatedAt:       time.Now().Unix(),
+	}
+	recs = append(recs, rec)
+	s.saveLocked(sessionID, recs)
+	slog.Info("Undo checkpoint created",
+		"session", sessionID, "anchor", anchor.ID, "pre_head", preHead, "unborn", preHead == "")
+}
+
+// Latest returns the most recent checkpoint for a session, or nil if there
+// is none.
+func (s *Snapshotter) Latest(sessionID string) (*Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	recs := s.loadLocked(sessionID)
+	if len(recs) == 0 {
+		return nil, nil
+	}
+	r := recs[len(recs)-1]
+	return &r, nil
+}
+
+// Restore reverts the working tree to the checkpoint identified by anchor.
+// It rewinds HEAD to PreHead, writes every file from the snapshot tree back
+// into the working tree, and removes files created during the turn. The
+// keep-alive ref is deleted on success (the tree now lives only in the
+// restored working tree).
+func (s *Snapshotter) Restore(ctx context.Context, sessionID, anchor string) error {
+	if !s.isGitRepo(ctx) {
+		return ErrNotGit
+	}
+
+	s.mu.Lock()
+	rec, ok := s.lookupLocked(sessionID, anchor)
+	s.mu.Unlock()
+	if !ok {
+		return ErrNothingToUndo
+	}
+
+	// 1. Rewind HEAD and reset tracked files to the pre-turn state. This
+	// also reverts any commits the turn created. When the checkpoint was
+	// taken on an unborn HEAD (no commits yet) PreHead is empty: there is
+	// no commit to rewind to, so the working-tree restore below is enough
+	// to revert file changes (commits made during the turn, if any, are a
+	// known limitation of unborn-HEAD undo).
+	if rec.PreHead != "" {
+		if _, err := s.runGit(ctx, "", "reset", "--hard", rec.PreHead); err != nil {
+			return fmt.Errorf("undo: git reset failed: %w", err)
+		}
+	}
+
+	// 2. Load the snapshot tree into a throwaway index (a fresh file git
+	//    creates itself, so the lock never races) and write every entry
+	//    back into the working tree (overwriting modified files and
+	//    recreating deleted/untracked pre-turn files).
+	dir, err := os.MkdirTemp(s.workingDir, ".admagent-undo-")
+	if err != nil {
+		return fmt.Errorf("undo: temp index: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	idx := filepath.Join(filepath.Base(dir), "index")
+
+	if _, err := s.runGit(ctx, idx, "read-tree", rec.Tree); err != nil {
+		return fmt.Errorf("undo: git read-tree failed: %w", err)
+	}
+	if _, err := s.runGit(ctx, idx, "checkout-index", "-fa"); err != nil {
+		return fmt.Errorf("undo: git checkout-index failed: %w", err)
+	}
+
+	// 3. Remove files in the working tree that are not part of the
+	//    snapshot (i.e. files created during the turn). The temp index is
+	//    the source of truth for "cleanable", so only extras are removed.
+	//    Exclude our own throwaway dir so clean never races its lock file.
+	if _, err := s.runGit(ctx, idx, "clean", "-fd", "-e", filepath.Base(dir)); err != nil {
+		return fmt.Errorf("undo: git clean failed: %w", err)
+	}
+
+	// 4. Drop the keep-alive ref; the tree now survives in the working tree.
+	ref := path.Join(RefNamespace, sessionID, anchor)
+	_, _ = s.runGit(ctx, "", "update-ref", "-d", ref)
+	return nil
+}
+
+// Remove deletes a single checkpoint (and its git ref) from the index.
+func (s *Snapshotter) Remove(sessionID, anchor string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	recs := s.loadLocked(sessionID)
+	out := recs[:0]
+	for _, r := range recs {
+		if r.Anchor == anchor {
+			ref := path.Join(RefNamespace, sessionID, anchor)
+			_, _ = s.runGit(context.Background(), "", "update-ref", "-d", ref)
+			continue
+		}
+		out = append(out, r)
+	}
+	if len(out) != len(recs) {
+		s.saveLocked(sessionID, out)
+	}
+}
+
+// PurgeSession removes every checkpoint and git ref for a session. Called
+// when a session is deleted so undo data does not leak.
+func (s *Snapshotter) PurgeSession(sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.indexCache, sessionID)
+	delete(s.indexLoaded, sessionID)
+
+	// Delete all refs under the session namespace.
+	ns := path.Join(RefNamespace, sessionID)
+	refs, err := s.runGit(context.Background(), "", "for-each-ref", "--format=%(refname)", ns)
+	if err == nil {
+		for _, ref := range strings.Split(refs, "\n") {
+			ref = strings.TrimSpace(ref)
+			if ref == "" {
+				continue
+			}
+			_, _ = s.runGit(context.Background(), "", "update-ref", "-d", ref)
+		}
+	}
+
+	_ = os.Remove(s.indexPath(sessionID))
+}
+
+// --- index persistence -------------------------------------------------------
+
+func (s *Snapshotter) indexPath(sessionID string) string {
+	return filepath.Join(s.indexDir, sanitize(sessionID)+".json")
+}
+
+func (s *Snapshotter) loadLocked(sessionID string) []Record {
+	if s.indexLoaded[sessionID] {
+		return s.indexCache[sessionID]
+	}
+	s.indexLoaded[sessionID] = true
+	data, err := os.ReadFile(s.indexPath(sessionID))
+	if err != nil {
+		s.indexCache[sessionID] = nil
+		return nil
+	}
+	var recs []Record
+	if err := json.Unmarshal(data, &recs); err != nil {
+		slog.Warn("Undo index corrupt; ignoring", "session", sessionID, "error", err)
+		s.indexCache[sessionID] = nil
+		return nil
+	}
+	s.indexCache[sessionID] = recs
+	return recs
+}
+
+func (s *Snapshotter) saveLocked(sessionID string, recs []Record) {
+	s.indexCache[sessionID] = recs
+	if err := os.MkdirAll(s.indexDir, 0o755); err != nil {
+		slog.Warn("Undo index write failed: mkdir", "error", err)
+		return
+	}
+	data, err := json.MarshalIndent(recs, "", "  ")
+	if err != nil {
+		slog.Warn("Undo index write failed: marshal", "error", err)
+		return
+	}
+	if err := os.WriteFile(s.indexPath(sessionID), data, 0o644); err != nil {
+		slog.Warn("Undo index write failed", "session", sessionID, "error", err)
+	}
+}
+
+func (s *Snapshotter) lookupLocked(sessionID, anchor string) (Record, bool) {
+	recs := s.loadLocked(sessionID)
+	for _, r := range recs {
+		if r.Anchor == anchor {
+			return r, true
+		}
+	}
+	return Record{}, false
+}
+
+// --- git helpers -------------------------------------------------------------
+
+func (s *Snapshotter) isGitRepo(ctx context.Context) bool {
+	_, err := s.runGit(ctx, "", "rev-parse", "--is-inside-work-tree")
+	return err == nil
+}
+
+// runGit runs a git command with the working directory set to the snapshotter
+// working dir. When indexFile is non-empty it is supplied as GIT_INDEX_FILE so
+// the real index is never touched. Commit identity is pinned via env so
+// commit-tree never fails on a machine without git user config.
+func (s *Snapshotter) runGit(ctx context.Context, indexFile string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = s.workingDir
+	env := append(
+		os.Environ(),
+		"GIT_AUTHOR_NAME=admAgent",
+		"GIT_AUTHOR_EMAIL=undo@admagent.local",
+		"GIT_COMMITTER_NAME=admAgent",
+		"GIT_COMMITTER_EMAIL=undo@admagent.local",
+	)
+	if indexFile != "" {
+		// git (Git for Windows) mis-parses backslashes in GIT_INDEX_FILE,
+		// so always hand it a forward-slash path.
+		env = append(env, "GIT_INDEX_FILE="+filepath.ToSlash(indexFile))
+	}
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// sanitize makes a session ID safe to use as a filename component.
+func sanitize(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "session"
+	}
+	return b.String()
+}

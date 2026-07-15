@@ -9,23 +9,38 @@ import (
 )
 
 const (
+	// loopDetectionWindowSize is how many recent steps we examine for a
+	// repeated tool-call signature.
 	loopDetectionWindowSize = 10
+	// loopDetectionMaxRepeats is how many times an identical tool
+	// interaction (same tool + input + output) may appear within the
+	// window before we treat the agent as stuck and end the turn.
 	loopDetectionMaxRepeats = 5
+	// maxConsecutiveToolFailures: a single tool erroring this many times
+	// in a row triggers a nudge telling the model to stop using it and
+	// switch tools (e.g. web_search timing out forever while web_fetch
+	// works).
+	maxConsecutiveToolFailures = 3
+	// maxConsecutiveToolFailuresHard: beyond this, the turn is ended to
+	// avoid an endless retry spin — the model clearly cannot fix it.
+	maxConsecutiveToolFailuresHard = 5
 )
 
-// hasRepeatedToolCalls checks whether the agent is stuck in a loop by looking
-// at recent steps. It examines the last windowSize steps and returns true if
-// any tool-call signature appears more than maxRepeats times.
-func hasRepeatedToolCalls(steps []fantasy.StepResult, windowSize, maxRepeats int) bool {
-	if len(steps) < windowSize {
+// hasRepeatedToolCalls checks whether the agent is stuck in a loop by
+// looking at recent steps' tool interactions. It examines the last
+// windowSize steps and returns true if any tool-call signature appears
+// more than maxRepeats times. contents must carry each step's real
+// tool calls paired with their results (an empty content is skipped).
+func hasRepeatedToolCalls(contents []fantasy.ResponseContent, windowSize, maxRepeats int) bool {
+	if len(contents) < windowSize {
 		return false
 	}
 
-	window := steps[len(steps)-windowSize:]
+	window := contents[len(contents)-windowSize:]
 	counts := make(map[string]int)
 
-	for _, step := range window {
-		sig := getToolInteractionSignature(step.Content)
+	for _, c := range window {
+		sig := getToolInteractionSignature(c)
 		if sig == "" {
 			continue
 		}
@@ -68,6 +83,19 @@ func getToolInteractionSignature(content fantasy.ResponseContent) string {
 		io.WriteString(h, "\x00")
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// maxFailure returns the highest consecutive-failure count and the tool
+// that produced it. ok is false when the map is empty.
+func maxFailure(m map[string]int) (count int, tool string, ok bool) {
+	for n, c := range m {
+		if !ok || c > count {
+			count = c
+			tool = n
+			ok = true
+		}
+	}
+	return count, tool, ok
 }
 
 // toolResultOutputString converts a ToolResultOutputContent to a stable string

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 	"github.com/admAgent/admAgent/internal/pubsub"
 	"github.com/admAgent/admAgent/internal/session"
 	"github.com/admAgent/admAgent/internal/skills"
+	"github.com/admAgent/admAgent/internal/undo"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/qjebbs/go-jsons"
@@ -73,10 +75,25 @@ type Coordinator interface {
 	QueuedPromptsList(sessionID string) []string
 	ClearQueue(sessionID string)
 	Summarize(context.Context, string) error
+	// Undo rolls back the previous agent turn: it restores the working
+	// tree to its pre-turn state and deletes the database rows the turn
+	// produced (messages + file-history versions).
+	Undo(ctx context.Context, sessionID string) error
+	// PurgeUndoData removes every undo checkpoint and git ref for a session.
+	PurgeUndoData(sessionID string)
 	Model() Model
 	UpdateModels(ctx context.Context) error
 	GenerateTitle(ctx context.Context, sessionID, prompt string)
 }
+
+// Undo errors.
+var (
+	// ErrUndoUnavailable means the coordinator has no snapshotter wired.
+	ErrUndoUnavailable = errors.New("undo is unavailable")
+	// ErrNothingToUndo means there is genuinely no previous turn to roll
+	// back (the session has no messages at all).
+	ErrNothingToUndo = errors.New("nothing to undo: this session has no previous turn to roll back")
+)
 
 type coordinator struct {
 	cfg         *config.ConfigStore
@@ -88,6 +105,7 @@ type coordinator struct {
 	lspManager  *lsp.Manager
 	notify      pubsub.Publisher[notify.Notification]
 	runComplete pubsub.Publisher[notify.RunComplete]
+	snapshotter *undo.Snapshotter
 
 	currentAgent SessionAgent
 	agents       map[string]SessionAgent
@@ -141,6 +159,12 @@ func NewCoordinator(
 		activeSkills: activeSkills,
 		skillTracker: skillTracker,
 	}
+
+	// The snapshotter underpins per-turn undo. Its index lives under the
+	// config DataDirectory (outside the repo) so tree restores never disturb
+	// it.
+	undoDir := filepath.Join(cfg.Config().Options.DataDirectory, "undo")
+	c.snapshotter = undo.NewSnapshotter(cfg.WorkingDir(), undoDir, messages)
 
 	agentCfg, ok := cfg.Config().Agents[config.AgentCoder]
 	if !ok {
@@ -557,12 +581,12 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		return strings.Compare(a.Info().Name, b.Info().Name)
 	})
 
-	// Wrap tools with hook interception for the top-level agent only.
-	// Sub-agents (the `agent` task tool, `agentic_fetch`, etc.) run
-	// without hook interception to avoid firing the user's hook N times
-	// per delegated turn. The top-level invocation of the sub-agent tool
-	// itself is still wrapped from the coder's side.
-	filteredTools = wrapToolsWithHooks(filteredTools, hookRunner, isSubAgent)
+	// Wrap tools with hook interception and (top-level only) undo
+	// snapshots. Sub-agents (the `agent` task tool, `agentic_fetch`, etc.)
+	// run without hook interception to avoid firing the user's hook N times
+	// per delegated turn, and without snapshots because the parent's
+	// full-tree snapshot already covers their mutations.
+	filteredTools = wrapToolsWithHooks(filteredTools, hookRunner, isSubAgent, c.snapshotter)
 
 	return filteredTools, nil
 }
@@ -742,6 +766,159 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID string) error {
 	}
 
 	return c.runWithUnauthorizedRetry(ctx, providerCfg, summarize)
+}
+
+// Undo rolls back the previous agent turn. If a file-level snapshot exists
+// it restores the working tree to its pre-turn state and then deletes the
+// turn's messages and file-history versions. If no snapshot exists — which
+// is the normal case for a conversation-only turn where the agent changed no
+// files — it still rolls back the conversation by deleting the turn's
+// messages (and any stray file-history versions) so the TUI reload shows the
+// session as it was before the last prompt. The latter needs no git snapshot
+// and therefore works even outside a git repository.
+func (c *coordinator) Undo(ctx context.Context, sessionID string) error {
+	if c.snapshotter == nil {
+		return ErrUndoUnavailable
+	}
+	rec, err := c.snapshotter.Latest(sessionID)
+	if err != nil {
+		return err
+	}
+	if rec != nil {
+		// Full undo: revert the working tree to its pre-turn snapshot and
+		// delete the turn's messages / file-history versions. The tree is
+		// reverted first so a DB-cleanup failure still leaves a usable
+		// checkpoint to retry against.
+		if err := c.snapshotter.Restore(ctx, sessionID, rec.Anchor); err != nil {
+			return err
+		}
+		if err := c.cleanupAfterUndo(ctx, sessionID, rec); err != nil {
+			return err
+		}
+		// Only discard the checkpoint after both the tree restore and the
+		// DB cleanup succeeded.
+		c.snapshotter.Remove(sessionID, rec.Anchor)
+		slog.Info("Undo complete", "session", sessionID, "anchor", rec.Anchor)
+		return nil
+	}
+	// No file-level checkpoint: a conversation-only turn (or a turn where
+	// undo fired before any mutating tool ran). Roll back the conversation
+	// by deleting the last turn's messages; no git restore required.
+	return c.undoConversationOnly(ctx, sessionID)
+}
+
+// undoConversationOnly rolls back a turn that produced no file changes. It
+// deletes the turn's messages (and any stray file-history versions) so the
+// TUI reload shows the conversation as it was before the last prompt. Because
+// there is no git restore, this works even when the working directory is not
+// a git repository.
+func (c *coordinator) undoConversationOnly(ctx context.Context, sessionID string) error {
+	users, err := c.messages.ListUserMessages(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("undo: list user messages: %w", err)
+	}
+	if len(users) == 0 {
+		return ErrNothingToUndo
+	}
+	anchor := users[0] // ListUserMessages returns most-recent first.
+	rec := &undo.Record{Anchor: anchor.ID, AnchorCreatedAt: anchor.CreatedAt}
+	if err := c.cleanupAfterUndo(ctx, sessionID, rec); err != nil {
+		return err
+	}
+	slog.Info("Undo complete (conversation only, no file changes)",
+		"session", sessionID, "anchor", anchor.ID)
+	return nil
+}
+
+// cleanupAfterUndo deletes the database rows a turn produced: the turn's
+// opening user message and everything after it, plus every file-history
+// version created during the turn.
+//
+// Messages are deleted by position (from the anchor to the end of the
+// conversation) rather than by a CreatedAt comparison. created_at has only
+// 1-second resolution (strftime('%s','now')), so two turns a moment apart can
+// share the same timestamp; a >= comparison would then delete earlier turns
+// too. Position-based deletion is exact regardless of timestamp granularity.
+func (c *coordinator) cleanupAfterUndo(ctx context.Context, sessionID string, rec *undo.Record) error {
+	msgs, err := c.messages.List(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("undo: list messages: %w", err)
+	}
+
+	anchorIdx := -1
+	for i, m := range msgs {
+		if m.ID == rec.Anchor {
+			anchorIdx = i
+			break
+		}
+	}
+	if anchorIdx == -1 {
+		// Anchor not present (already deleted or filtered out): fall back
+		// to a CreatedAt comparison so we still make progress instead of
+		// leaving orphaned rows behind.
+		for _, m := range msgs {
+			if m.CreatedAt >= rec.AnchorCreatedAt {
+				if err := c.messages.Delete(ctx, m.ID); err != nil {
+					return fmt.Errorf("undo: delete message %s: %w", m.ID, err)
+				}
+			}
+		}
+	} else {
+		for _, m := range msgs[anchorIdx:] {
+			if err := c.messages.Delete(ctx, m.ID); err != nil {
+				return fmt.Errorf("undo: delete message %s: %w", m.ID, err)
+			}
+		}
+	}
+
+	// Purge nested tool sub-agent sessions (e.g. agentic_fetch's analysis
+	// session, or an invoked sub-agent) spawned during the undone turn. They
+	// live under their own session ID and are never part of the main message
+	// list, so without this they linger in the sessions table — and, because
+	// session.Delete cascades, their own messages and read_files too.
+	turnMsgs := msgs
+	if anchorIdx != -1 {
+		turnMsgs = msgs[anchorIdx:]
+	}
+	for _, m := range turnMsgs {
+		for _, tc := range m.ToolCalls() {
+			nestedID := c.sessions.CreateAgentToolSessionID(m.ID, tc.ID)
+			if err := c.sessions.Delete(ctx, nestedID); err != nil {
+				// A tool call interrupted before its sub-agent session was
+				// created has nothing to delete; ignore the not-found case.
+				if !errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("undo: delete nested session %s: %w", nestedID, err)
+				}
+			}
+		}
+	}
+
+	// Drop the "recently read files" tracker for this session so it stops
+	// pointing at files the undone turn touched.
+	if err := c.sessions.DeleteReadFiles(ctx, sessionID); err != nil {
+		return fmt.Errorf("undo: delete read files: %w", err)
+	}
+
+	files, err := c.history.ListBySession(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("undo: list history: %w", err)
+	}
+	for _, f := range files {
+		if f.CreatedAt >= rec.AnchorCreatedAt {
+			if err := c.history.Delete(ctx, f.ID); err != nil {
+				return fmt.Errorf("undo: delete history %s: %w", f.ID, err)
+			}
+		}
+	}
+	return nil
+}
+
+// PurgeUndoData removes every undo checkpoint and git ref for a session.
+func (c *coordinator) PurgeUndoData(sessionID string) {
+	if c.snapshotter == nil {
+		return
+	}
+	c.snapshotter.PurgeSession(sessionID)
 }
 
 // GenerateTitle generates a session title using the current agent.

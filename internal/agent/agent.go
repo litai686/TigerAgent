@@ -866,12 +866,22 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 	defer wg.Wait()
 
-	// Add the user message to the session.
-	_, err = a.createUserMessage(ctx, call)
-	if err != nil {
-		return nil, err
+	// Add the user message to the session. Skip this on a summarize
+	// resume: the re-queued call re-enters Run with summarizeResumes > 0,
+	// and its Prompt already has summarizeResumeNote prepended (see the
+	// re-queue branch below). Re-persisting it would create a SECOND user
+	// message carrying that note, which the TUI then renders as if the user
+	// typed "The previous session was interrupted...", making it appear on
+	// every summarize-triggering turn. The original user message from the
+	// first Run is already in the history; the resumed attempt still gets
+	// the note via buildCurrentUserMessage (wire-only, not persisted).
+	if call.summarizeResumes == 0 {
+		_, err = a.createUserMessage(ctx, call)
+		if err != nil {
+			return nil, err
+		}
+		userMsgCreated = true
 	}
-	userMsgCreated = true
 
 	// Add the session to the context.
 	ctx = context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
@@ -976,7 +986,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// above, so persistCanceledTurn only writes the assistant
 			// record.
 			if isCancelErr {
-				if persistErr := a.persistCanceledTurn(ctx, call, userMsgCreated); persistErr != nil {
+				// A resumed run enters with userMsgCreated=false (Run skips
+				// createUserMessage on re-queue, see above), but the original
+				// user message from the first Run is already in history. Pass
+				// that fact so persistCanceledTurn does not create a duplicate
+				// (note-stripped) user message on cancel-during-resume.
+				if persistErr := a.persistCanceledTurn(ctx, call, userMsgCreated || hasUserTextMessage(msgs)); persistErr != nil {
 					return nil, persistErr
 				}
 			}
@@ -1668,7 +1683,15 @@ func (a *sessionAgent) summarizeInto(
 }
 
 func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall) (message.Message, error) {
-	parts := []message.ContentPart{message.TextContent{Text: call.Prompt}}
+	// Never persist the summarize-resume note. On a summarize re-queue the
+	// note is prepended to call.Prompt (see the re-queue branch in Run) and
+	// delivered to the model wire-only via buildCurrentUserMessage. If this
+	// function is ever reached with a note-prefixed prompt (e.g. the
+	// cancel-during-resume path), strip it so a user-visible message never
+	// carries "The previous session was interrupted...". The model still
+	// receives the note through the wire request.
+	text := strings.TrimPrefix(call.Prompt, summarizeResumeNote+"\n\n")
+	parts := []message.ContentPart{message.TextContent{Text: text}}
 	var attachmentParts []message.ContentPart
 	for _, attachment := range call.Attachments {
 		attachmentParts = append(attachmentParts, message.BinaryContent{Path: attachment.FilePath, MIMEType: attachment.MimeType, Data: attachment.Content})
