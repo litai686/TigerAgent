@@ -713,6 +713,7 @@ func allToolNames() []string {
 		"lsp_references",
 		"lsp_restart",
 		"fetch",
+		"web_search",
 		"agentic_fetch",
 		"glob",
 		"grep",

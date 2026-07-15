@@ -2619,6 +2619,7 @@ func (m *UI) ShortHelp() []key.Binding {
 			tab,
 			commands,
 			k.Models,
+			k.Chat.Undo,
 		)
 
 		switch m.focus {
@@ -2707,6 +2708,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 			k.Models,
 			k.Sessions,
 			k.ToggleYolo,
+			k.Chat.Undo,
 		)
 		if hasSession {
 			mainBinds = append(mainBinds, k.Chat.NewSession)

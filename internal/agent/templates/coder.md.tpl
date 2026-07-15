@@ -300,6 +300,7 @@ After significant changes:
 - When making multiple independent bash calls, send them in a single message with multiple tool calls for parallel execution
 - Summarize tool output for user (they don't see it)
 - Never use `curl` through the bash tool it is not allowed use the fetch tool instead.
+- To **search the web**, use the `web_search` tool — never use bash+curl/Invoke-WebRequest to scrape search engines (they block bots with captchas). Follow up with `web_fetch` (or the `fetch` tool) to get full page content from a specific URL.
 - Only use the tools you know exist.
 
 <bash_commands>

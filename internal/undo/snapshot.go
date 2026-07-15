@@ -80,12 +80,60 @@ type Snapshotter struct {
 // indexes are persisted; undoData should live outside the repo (e.g. under
 // the config DataDirectory) so it is not disturbed by tree restores.
 func NewSnapshotter(workingDir, indexDir string, messages message.Service) *Snapshotter {
-	return &Snapshotter{
+	s := &Snapshotter{
 		workingDir:  workingDir,
 		indexDir:    indexDir,
 		messages:    messages,
 		indexLoaded: make(map[string]bool),
 		indexCache:  make(map[string][]Record),
+	}
+	s.CleanupStale()
+	return s
+}
+
+// undoTempRoot returns the directory where throwaway undo index dirs live.
+// It is <workingDir>/.admAgent/undo so the working-tree root stays clean
+// and the dirs are already covered by .admAgent/.gitignore ("*").
+func (s *Snapshotter) undoTempRoot() string {
+	root := filepath.Join(s.workingDir, ".admAgent", "undo")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		slog.Warn("Undo temp root unavailable", "error", err)
+		return s.workingDir
+	}
+	return root
+}
+
+// newTempIndex creates a throwaway index dir under .admAgent/undo and
+// returns it plus the index path relative to the working dir (for
+// GIT_INDEX_FILE). The caller must os.RemoveAll(dir) when done.
+func (s *Snapshotter) newTempIndex(ctx context.Context) (dir, idxRel string, err error) {
+	root := s.undoTempRoot()
+	dir, err = os.MkdirTemp(root, ".admagent-undo-")
+	if err != nil {
+		return "", "", err
+	}
+	rel, rerr := filepath.Rel(s.workingDir, filepath.Join(dir, "index"))
+	if rerr != nil {
+		os.RemoveAll(dir)
+		return "", "", rerr
+	}
+	return dir, filepath.ToSlash(rel), nil
+}
+
+// CleanupStale removes orphaned .admagent-undo-* directories left in the
+// undo temp root by crashed or aborted runs. Safe to call at startup.
+func (s *Snapshotter) CleanupStale() {
+	root := s.undoTempRoot()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), ".admagent-undo-") {
+			if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil {
+				slog.Warn("Undo stale cleanup failed", "dir", e.Name(), "error", err)
+			}
+		}
 	}
 }
 
@@ -134,16 +182,16 @@ func (s *Snapshotter) MaybeSnapshot(ctx context.Context) {
 
 	// Stage the full working-tree subtree into a throwaway index so the
 	// real index (and therefore the user's staging area) is never touched.
-	// The temp index lives in a throwaway dir inside the working dir: git
-	// must create the index file itself (a pre-existing file fails to lock
-	// in some environments), and the path is relative to git's cwd.
-	dir, err := os.MkdirTemp(s.workingDir, ".admagent-undo-")
+	// The temp index lives under .admAgent/undo (a throwaway dir inside
+	// the working dir): git must create the index file itself (a
+	// pre-existing file fails to lock in some environments), and the path
+	// is relative to git's cwd.
+	dir, idxRel, err := s.newTempIndex(ctx)
 	if err != nil {
 		slog.Warn("Undo snapshot skipped: temp index", "error", err)
 		return
 	}
 	defer os.RemoveAll(dir)
-	idxRel := filepath.Join(filepath.Base(dir), "index")
 
 	if _, err := s.runGit(ctx, idxRel, "add", "-A", "."); err != nil {
 		slog.Warn("Undo snapshot skipped: git add failed", "error", err)
@@ -227,13 +275,13 @@ func (s *Snapshotter) Restore(ctx context.Context, sessionID, anchor string) err
 	// 2. Load the snapshot tree into a throwaway index (a fresh file git
 	//    creates itself, so the lock never races) and write every entry
 	//    back into the working tree (overwriting modified files and
-	//    recreating deleted/untracked pre-turn files).
-	dir, err := os.MkdirTemp(s.workingDir, ".admagent-undo-")
+	//    recreating deleted/untracked pre-turn files). The temp index
+	//    lives under .admAgent/undo so the working-tree root stays clean.
+	dir, idx, err := s.newTempIndex(ctx)
 	if err != nil {
 		return fmt.Errorf("undo: temp index: %w", err)
 	}
 	defer os.RemoveAll(dir)
-	idx := filepath.Join(filepath.Base(dir), "index")
 
 	if _, err := s.runGit(ctx, idx, "read-tree", rec.Tree); err != nil {
 		return fmt.Errorf("undo: git read-tree failed: %w", err)

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -15,7 +16,7 @@ import (
 	"golang.org/x/net/html"
 )
 
-// SearchResult represents a single search result from DuckDuckGo.
+// SearchResult represents a single search result from Bing.
 type SearchResult struct {
 	Title    string
 	Link     string
@@ -38,19 +39,19 @@ var userAgents = []string{
 }
 
 var acceptLanguages = []string{
+	"zh-CN,zh;q=0.9,en;q=0.8",
+	"zh-CN,zh;q=0.9,en-US;q=0.8",
+	"zh-TW,zh;q=0.9,en;q=0.8",
 	"en-US,en;q=0.9",
-	"en-US,en;q=0.9,es;q=0.8",
 	"en-GB,en;q=0.9,en-US;q=0.8",
-	"en-US,en;q=0.5",
-	"en-CA,en;q=0.9,en-US;q=0.8",
 }
 
-func searchDuckDuckGo(ctx context.Context, client *http.Client, query string, maxResults int) ([]SearchResult, error) {
+func searchBingCN(ctx context.Context, client *http.Client, query string, maxResults int) ([]SearchResult, error) {
 	if maxResults <= 0 {
 		maxResults = 10
 	}
 
-	searchURL := "https://lite.duckduckgo.com/lite/?q=" + url.QueryEscape(query)
+	searchURL := "https://cn.bing.com/search?q=" + url.QueryEscape(query)
 
 	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
@@ -74,7 +75,7 @@ func searchDuckDuckGo(ctx context.Context, client *http.Client, query string, ma
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
-	return parseLiteSearchResults(string(body), maxResults)
+	return parseBingSearchResults(string(body), maxResults)
 }
 
 func setRandomizedHeaders(req *http.Request) {
@@ -94,52 +95,78 @@ func setRandomizedHeaders(req *http.Request) {
 	}
 }
 
-func parseLiteSearchResults(htmlContent string, maxResults int) ([]SearchResult, error) {
+func parseBingSearchResults(htmlContent string, maxResults int) ([]SearchResult, error) {
 	doc, err := html.Parse(strings.NewReader(htmlContent))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse HTML: %w", err)
 	}
 
 	var results []SearchResult
-	var currentResult *SearchResult
 
-	var traverse func(*html.Node)
-	traverse = func(n *html.Node) {
-		if n.Type == html.ElementNode {
-			if n.Data == "a" && hasClass(n, "result-link") {
-				if currentResult != nil && currentResult.Link != "" {
-					currentResult.Position = len(results) + 1
-					results = append(results, *currentResult)
-					if len(results) >= maxResults {
-						return
+	var findResults func(*html.Node)
+	findResults = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "li" && hasClass(n, "b_algo") {
+			res := &SearchResult{}
+
+			// Title + link: first <a> (class "tilk" in Bing's
+			// markup). Bing nests the title text in a <div
+			// class="tptt"> and the destination URL in a <cite>,
+			// so we read the tptt text rather than all text under
+			// the anchor (which would concatenate the URL).
+			var findLink func(*html.Node)
+			findLink = func(nn *html.Node) {
+				if res.Link != "" {
+					return
+				}
+				if nn.Type == html.ElementNode && nn.Data == "a" {
+					href := attrValue(nn, "href")
+					if href != "" && !strings.HasPrefix(href, "#") {
+						res.Link = cleanBingURL(href)
+						if t := firstTextByClass(nn, "tptt"); t != "" {
+							res.Title = t
+						} else {
+							res.Title = getTextContent(nn)
+						}
 					}
 				}
-				currentResult = &SearchResult{Title: getTextContent(n)}
-				for _, attr := range n.Attr {
-					if attr.Key == "href" {
-						currentResult.Link = cleanDuckDuckGoURL(attr.Val)
-						break
-					}
+				for c := nn.FirstChild; c != nil && res.Link == ""; c = c.NextSibling {
+					findLink(c)
 				}
 			}
-			if n.Data == "td" && hasClass(n, "result-snippet") && currentResult != nil {
-				currentResult.Snippet = getTextContent(n)
+
+			// Snippet: first <p> within the result item.
+			var findSnippet func(*html.Node)
+			findSnippet = func(nn *html.Node) {
+				if res.Snippet != "" {
+					return
+				}
+				if nn.Type == html.ElementNode && nn.Data == "p" {
+					res.Snippet = getTextContent(nn)
+				}
+				for c := nn.FirstChild; c != nil && res.Snippet == ""; c = c.NextSibling {
+					findSnippet(c)
+				}
+			}
+
+			findLink(n)
+			findSnippet(n)
+			if res.Link != "" {
+				res.Position = len(results) + 1
+				results = append(results, *res)
+			}
+			if len(results) >= maxResults {
+				return
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			if len(results) >= maxResults {
 				return
 			}
-			traverse(c)
+			findResults(c)
 		}
 	}
 
-	traverse(doc)
-
-	if currentResult != nil && currentResult.Link != "" && len(results) < maxResults {
-		currentResult.Position = len(results) + 1
-		results = append(results, *currentResult)
-	}
+	findResults(doc)
 
 	return results, nil
 }
@@ -153,6 +180,27 @@ func hasClass(n *html.Node, class string) bool {
 		}
 	}
 	return false
+}
+
+// firstTextByClass returns the concatenated text of the first descendant
+// element node carrying the given class, or "" if none is found.
+func firstTextByClass(n *html.Node, class string) string {
+	var found string
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if found != "" {
+			return
+		}
+		if node.Type == html.ElementNode && hasClass(node, class) {
+			found = getTextContent(node)
+			return
+		}
+		for c := node.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return found
 }
 
 func getTextContent(n *html.Node) string {
@@ -170,19 +218,30 @@ func getTextContent(n *html.Node) string {
 	return strings.TrimSpace(text.String())
 }
 
-func cleanDuckDuckGoURL(rawURL string) string {
-	if strings.HasPrefix(rawURL, "//duckduckgo.com/l/?uddg=") {
-		if _, after, ok := strings.Cut(rawURL, "uddg="); ok {
-			encoded := after
-			if ampIdx := strings.Index(encoded, "&"); ampIdx != -1 {
-				encoded = encoded[:ampIdx]
-			}
-			if decoded, err := url.QueryUnescape(encoded); err == nil {
-				return decoded
+func cleanBingURL(rawURL string) string {
+	// Bing may wrap result links in a /ck/a redirect carrying the real
+	// destination in the base64url-encoded "u=a1..." query parameter.
+	if strings.HasPrefix(rawURL, "/ck/") ||
+		strings.Contains(rawURL, "bing.com/ck/") {
+		if u, err := url.Parse(rawURL); err == nil {
+			if enc := u.Query().Get("u"); strings.HasPrefix(enc, "a1") {
+				if decoded, err := base64.RawURLEncoding.DecodeString(enc[2:]); err == nil {
+					return string(decoded)
+				}
 			}
 		}
 	}
 	return rawURL
+}
+
+// attrValue returns the value of the named attribute on a node, or "".
+func attrValue(n *html.Node, key string) string {
+	for _, attr := range n.Attr {
+		if attr.Key == key {
+			return attr.Val
+		}
+	}
+	return ""
 }
 
 func formatSearchResults(results []SearchResult) string {
