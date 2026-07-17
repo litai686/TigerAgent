@@ -38,18 +38,6 @@ var defaultContextPaths = []string{
 	"Agents.md",
 }
 
-type SelectedModelType string
-
-// String returns the string representation of the [SelectedModelType].
-func (s SelectedModelType) String() string {
-	return string(s)
-}
-
-const (
-	SelectedModelTypeLarge SelectedModelType = "large"
-	SelectedModelTypeSmall SelectedModelType = "small"
-)
-
 const (
 	AgentCoder string = "coder"
 	AgentTask  string = "task"
@@ -485,8 +473,6 @@ type Agent struct {
 	// This is the id of the system prompt used by the agent
 	Disabled bool `json:"disabled,omitempty"`
 
-	Model SelectedModelType `json:"model" jsonschema:"required,description=The model type to use for this agent,enum=large,enum=small,default=large"`
-
 	// The available tools for the agent
 	//  if this is nil, all tools are available
 	AllowedTools []string `json:"allowed_tools,omitempty"`
@@ -572,11 +558,13 @@ func (h *HookConfig) TimeoutDuration() time.Duration {
 type Config struct {
 	Schema string `json:"$schema,omitempty"`
 
-	// We currently only support large/small as values here.
-	Models map[SelectedModelType]SelectedModel `json:"models,omitempty" jsonschema:"description=Model configurations for different model types,example={\"large\":{\"model\":\"gpt-4o\",\"provider\":\"openai\"}}"`
+	// ActiveModel is the single model used for all agent work. When unset,
+	// the config defaults to the local provider (see resolveActiveModel).
+	ActiveModel SelectedModel `json:"model,omitempty" jsonschema:"description=The active model used for all agent work,example={\"model\":\"gpt-4o\",\"provider\":\"openai\"}"`
 
-	// Recently used models stored in the data directory config.
-	RecentModels map[SelectedModelType][]SelectedModel `json:"recent_models,omitempty" jsonschema:"-"`
+	// RecentModels is the list of recently used models, stored in the data
+	// directory config.
+	RecentModels []SelectedModel `json:"recent_models,omitempty" jsonschema:"-"`
 
 	// The providers that are configured
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`
@@ -609,8 +597,7 @@ type Config struct {
 // standpoint and are likewise shared.
 func (c *Config) cloneForWrite() *Config {
 	nc := *c
-	nc.Models = maps.Clone(c.Models)
-	nc.RecentModels = maps.Clone(c.RecentModels)
+	nc.RecentModels = slices.Clone(c.RecentModels)
 	nc.MCP = maps.Clone(c.MCP)
 	if c.Options != nil {
 		opts := *c.Options
@@ -661,39 +648,25 @@ func (c *Config) GetModel(provider, model string) *ModelInfo {
 	return nil
 }
 
-func (c *Config) GetProviderForModel(modelType SelectedModelType) *ProviderConfig {
-	model, ok := c.Models[modelType]
-	if !ok {
+// GetActiveProvider returns the provider config for the active model, or nil
+// if no active model is configured.
+func (c *Config) GetActiveProvider() *ProviderConfig {
+	if c.ActiveModel.Provider == "" {
 		return nil
 	}
-	if providerConfig, ok := c.Providers.Get(model.Provider); ok {
+	if providerConfig, ok := c.Providers.Get(c.ActiveModel.Provider); ok {
 		return &providerConfig
 	}
 	return nil
 }
 
-func (c *Config) GetModelByType(modelType SelectedModelType) *ModelInfo {
-	model, ok := c.Models[modelType]
-	if !ok {
+// ActiveModelInfo returns the ModelInfo for the active model, or nil if it is
+// not configured or not found in the provider catalog.
+func (c *Config) ActiveModelInfo() *ModelInfo {
+	if c.ActiveModel.Provider == "" || c.ActiveModel.Model == "" {
 		return nil
 	}
-	return c.GetModel(model.Provider, model.Model)
-}
-
-func (c *Config) LargeModel() *ModelInfo {
-	model, ok := c.Models[SelectedModelTypeLarge]
-	if !ok {
-		return nil
-	}
-	return c.GetModel(model.Provider, model.Model)
-}
-
-func (c *Config) SmallModel() *ModelInfo {
-	model, ok := c.Models[SelectedModelTypeSmall]
-	if !ok {
-		return nil
-	}
-	return c.GetModel(model.Provider, model.Model)
+	return c.GetModel(c.ActiveModel.Provider, c.ActiveModel.Model)
 }
 
 const maxRecentModelsPerType = 5
@@ -760,8 +733,6 @@ func (c *Config) SetupAgents() {
 		AgentCoder: {
 			ID:           AgentCoder,
 			Name:         "Coder",
-			Description:  "An agent that helps with executing coding tasks.",
-			Model:        SelectedModelTypeLarge,
 			ContextPaths: c.Options.ContextPaths,
 			AllowedTools: allowedTools,
 		},
@@ -769,9 +740,8 @@ func (c *Config) SetupAgents() {
 		AgentTask: {
 			ID:           AgentTask,
 			Name:         "Task",
-			Description:  "An agent that helps with searching for context and finding implementation details.",
-			Model:        SelectedModelTypeLarge,
-			ContextPaths: c.Options.ContextPaths,
+		Description:  "An agent that helps with searching for context and finding implementation details.",
+		ContextPaths: c.Options.ContextPaths,
 			AllowedTools: resolveReadOnlyTools(allowedTools),
 			// NO MCPs or LSPs by default
 			AllowedMCP: map[string][]string{},

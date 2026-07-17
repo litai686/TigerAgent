@@ -7,7 +7,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"github.com/admAgent/admAgent/internal/config"
 	"github.com/admAgent/admAgent/internal/i18n"
 	"github.com/admAgent/admAgent/internal/ui/common"
 	"github.com/admAgent/admAgent/internal/ui/list"
@@ -227,13 +226,9 @@ func (r *Reasoning) FullHelp() [][]key.Binding {
 
 func (r *Reasoning) setReasoningItems() error {
 	cfg := r.com.Config()
-	agentCfg, ok := cfg.Agents[config.AgentCoder]
-	if !ok {
-		return errors.New("agent configuration not found")
-	}
 
-	selectedModel := cfg.Models[agentCfg.Model]
-	model := cfg.GetModelByType(agentCfg.Model)
+	selectedModel := cfg.ActiveModel
+	model := cfg.ActiveModelInfo()
 	if model == nil {
 		return errors.New("model configuration not found")
 	}

@@ -1,52 +1,5 @@
 basePath: /v1
 definitions:
-  catwalk.Model:
-    properties:
-      can_reason:
-        type: boolean
-      context_window:
-        type: integer
-      cost_per_1m_in:
-        type: number
-      cost_per_1m_in_cached:
-        type: number
-      cost_per_1m_out:
-        type: number
-      cost_per_1m_out_cached:
-        type: number
-      default_max_tokens:
-        type: integer
-      default_reasoning_effort:
-        type: string
-      id:
-        type: string
-      name:
-        type: string
-      options:
-        $ref: '#/definitions/catwalk.ModelOptions'
-      reasoning_levels:
-        items:
-          type: string
-        type: array
-      supports_attachments:
-        type: boolean
-    type: object
-  catwalk.ModelOptions:
-    properties:
-      frequency_penalty:
-        type: number
-      presence_penalty:
-        type: number
-      provider_options:
-        additionalProperties: {}
-        type: object
-      temperature:
-        type: number
-      top_k:
-        type: integer
-      top_p:
-        type: number
-    type: object
   config.Attribution:
     properties:
       co_authored_by:
@@ -71,6 +24,10 @@ definitions:
       matcher:
         description: Regex pattern tested against the tool name. Empty means match
           all.
+        type: string
+      name:
+        description: Friendly display name shown in the TUI. Falls back to Command
+          when empty.
         type: string
       timeout:
         description: Timeout in seconds. Default 30.
@@ -165,6 +122,78 @@ definitions:
     additionalProperties:
       $ref: '#/definitions/config.MCPConfig'
     type: object
+  config.ModelInfo:
+    properties:
+      can_reason:
+        description: CanReason indicates the model supports a reasoning/thinking mode.
+        type: boolean
+      context_window:
+        description: ContextWindow is the total token window (prompt + completion).
+        type: integer
+      cost_per_1m_in:
+        description: CostPer1MIn / CostPer1MOut are used for usage cost estimation.
+        type: number
+      cost_per_1m_in_cached:
+        description: |-
+          CostPer1MInCached / CostPer1MOutCached are the cached-token prices
+          used for usage cost estimation when the provider reports cache
+          creation/read token counts.
+        type: number
+      cost_per_1m_out:
+        type: number
+      cost_per_1m_out_cached:
+        type: number
+      default_max_tokens:
+        description: DefaultMaxTokens caps a single response when the user does not
+          set one.
+        type: integer
+      default_reasoning_effort:
+        description: |-
+          DefaultReasoningEffort is the provider's default reasoning level
+          (e.g. "low"/"medium"/"high" for OpenAI reasoning models).
+        type: string
+      id:
+        description: ID is the model identifier sent to the provider API. Required.
+        type: string
+      name:
+        description: Name is a human-readable label for UI display.
+        type: string
+      options:
+        allOf:
+        - $ref: '#/definitions/config.ModelInfoOptions'
+        description: Options carries provider-specific extensions.
+      reasoning_levels:
+        description: ReasoningLevels enumerates the reasoning levels the model accepts.
+        items:
+          type: string
+        type: array
+      supports_images:
+        description: SupportsImages indicates the model accepts image inputs.
+        type: boolean
+    type: object
+  config.ModelInfoOptions:
+    properties:
+      frequency_penalty:
+        type: number
+      presence_penalty:
+        type: number
+      provider_options:
+        additionalProperties: {}
+        description: ProviderOptions is merged into the request/provider options.
+        type: object
+      temperature:
+        description: |-
+          The following optional scalars override the per-request sampling
+          parameters when the user has not set them. They mirror the fields
+          previously carried by catwalk's ModelOptions and let a model entry
+          in admAgent.json pin sensible defaults (e.g. a reasoning model's
+          temperature) without a vendor catalog.
+        type: number
+      top_k:
+        type: integer
+      top_p:
+        type: number
+    type: object
   config.Permissions:
     properties:
       allowed_tools:
@@ -172,21 +201,10 @@ definitions:
           type: string
         type: array
     type: object
-  config.Scope:
-    enum:
-    - 0
-    - 1
-    type: integer
-    x-enum-varnames:
-    - ScopeGlobal
-    - ScopeWorkspace
   config.SelectedModel:
     properties:
       frequency_penalty:
         type: number
-      max_tokens:
-        description: Overrides the default model configuration.
-        type: integer
       model:
         description: |-
           The model id as used by the provider API.
@@ -218,14 +236,6 @@ definitions:
       top_p:
         type: number
     type: object
-  config.SelectedModelType:
-    enum:
-    - large
-    - small
-    type: string
-    x-enum-varnames:
-    - SelectedModelTypeLarge
-    - SelectedModelTypeSmall
   config.TUIOptions:
     properties:
       compact_mode:
@@ -234,8 +244,20 @@ definitions:
         $ref: '#/definitions/config.Completions'
       diff_mode:
         type: string
+      language:
+        description: |-
+          Language is the UI display language. Supported values are "en" and
+          "zh-CN". An empty value falls back to locale/env detection at startup.
+        type: string
+      scrollbar:
+        type: string
       transparent:
         type: boolean
+    type: object
+  config.ToolGlob:
+    properties:
+      timeout:
+        $ref: '#/definitions/time.Duration'
     type: object
   config.ToolGrep:
     properties:
@@ -251,6 +273,8 @@ definitions:
     type: object
   config.Tools:
     properties:
+      glob:
+        $ref: '#/definitions/config.ToolGlob'
       grep:
         $ref: '#/definitions/config.ToolGrep'
       ls:
@@ -268,7 +292,7 @@ definitions:
     - TrailerStyleAssistedBy
   csync.Map-string-config_ProviderConfig:
     type: object
-  github_com_charmbracelet_admAgent_internal_config.Config:
+  github_com_admAgent_admAgent_internal_config.Config:
     properties:
       $schema:
         type: string
@@ -282,13 +306,14 @@ definitions:
         $ref: '#/definitions/config.LSPs'
       mcp:
         $ref: '#/definitions/config.MCPs'
-      models:
-        additionalProperties:
-          $ref: '#/definitions/config.SelectedModel'
-        description: We currently only support large/small as values here.
-        type: object
+      model:
+        allOf:
+        - $ref: '#/definitions/config.SelectedModel'
+        description: |-
+          ActiveModel is the single model used for all agent work. When unset,
+          the config defaults to the local provider (see resolveActiveModel).
       options:
-        $ref: '#/definitions/github_com_charmbracelet_admAgent_internal_config.Options'
+        $ref: '#/definitions/github_com_admAgent_admAgent_internal_config.Options'
       permissions:
         $ref: '#/definitions/config.Permissions'
       providers:
@@ -296,16 +321,16 @@ definitions:
         - $ref: '#/definitions/csync.Map-string-config_ProviderConfig'
         description: The providers that are configured
       recent_models:
-        additionalProperties:
-          items:
-            $ref: '#/definitions/config.SelectedModel'
-          type: array
-        description: Recently used models stored in the data directory config.
-        type: object
+        description: |-
+          RecentModels is the list of recently used models, stored in the data
+          directory config.
+        items:
+          $ref: '#/definitions/config.SelectedModel'
+        type: array
       tools:
         $ref: '#/definitions/config.Tools'
     type: object
-  github_com_charmbracelet_admAgent_internal_config.Options:
+  github_com_admAgent_admAgent_internal_config.Options:
     properties:
       attribution:
         $ref: '#/definitions/config.Attribution'
@@ -326,11 +351,15 @@ definitions:
         type: boolean
       debug_lsp:
         type: boolean
-      disable_auto_summarize:
-        type: boolean
       disable_default_providers:
         type: boolean
       disable_metrics:
+        type: boolean
+      disable_narrative_stop_retry:
+        description: |-
+          Anti "narrate-and-stop" resilience for small/local models: if the model
+          returns a non-empty finish_reason="stop" with no tool calls and never used
+          any tool this run, retry with a nudge that forces it to act.
         type: boolean
       disable_notifications:
         type: boolean
@@ -342,7 +371,15 @@ definitions:
         items:
           type: string
         type: array
+      global_context_paths:
+        items:
+          type: string
+        type: array
       initialize_as:
+        type: string
+      max_narrative_stop_retries:
+        type: integer
+      notification_style:
         type: string
       progress:
         type: boolean
@@ -353,26 +390,14 @@ definitions:
       tui:
         $ref: '#/definitions/config.TUIOptions'
     type: object
-  github_com_charmbracelet_admAgent_internal_proto.Message:
-    properties:
-      created_at:
-        type: integer
-      id:
-        type: string
-      model:
-        type: string
-      parts:
-        items: {}
-        type: array
-      provider:
-        type: string
-      role:
-        $ref: '#/definitions/proto.MessageRole'
-      session_id:
-        type: string
-      updated_at:
-        type: integer
-    type: object
+  github_com_admAgent_admAgent_internal_config.Scope:
+    enum:
+    - 0
+    - 1
+    type: integer
+    x-enum-varnames:
+    - ScopeGlobal
+    - ScopeWorkspace
   lsp.ServerState:
     enum:
     - 0
@@ -402,7 +427,7 @@ definitions:
       is_ready:
         type: boolean
       model:
-        $ref: '#/definitions/catwalk.Model'
+        $ref: '#/definitions/config.ModelInfo'
       model_cfg:
         $ref: '#/definitions/config.SelectedModel'
     type: object
@@ -414,12 +439,18 @@ definitions:
         type: array
       prompt:
         type: string
+      run_id:
+        type: string
       session_id:
         type: string
     type: object
   proto.AgentSession:
     properties:
+      attached_clients:
+        type: integer
       completion_tokens:
+        type: integer
+      context_tokens:
         type: integer
       cost:
         type: number
@@ -439,6 +470,10 @@ definitions:
         type: string
       title:
         type: string
+      todos:
+        items:
+          $ref: '#/definitions/proto.Todo'
+        type: array
       updated_at:
         type: integer
     type: object
@@ -460,16 +495,14 @@ definitions:
       enabled:
         type: boolean
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_admAgent_admAgent_internal_config.Scope'
     type: object
   proto.ConfigModelRequest:
     properties:
       model:
         $ref: '#/definitions/config.SelectedModel'
-      model_type:
-        $ref: '#/definitions/config.SelectedModelType'
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_admAgent_admAgent_internal_config.Scope'
     type: object
   proto.ConfigProviderKeyRequest:
     properties:
@@ -482,22 +515,27 @@ definitions:
       provider_id:
         type: string
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_admAgent_admAgent_internal_config.Scope'
     type: object
   proto.ConfigRemoveRequest:
     properties:
       key:
         type: string
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_admAgent_admAgent_internal_config.Scope'
     type: object
   proto.ConfigSetRequest:
     properties:
       key:
         type: string
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_admAgent_admAgent_internal_config.Scope'
       value: {}
+    type: object
+  proto.CurrentSession:
+    properties:
+      session_id:
+        type: string
     type: object
   proto.Error:
     properties:
@@ -601,6 +639,26 @@ definitions:
     - MCPStateStarting
     - MCPStateConnected
     - MCPStateError
+  proto.Message:
+    properties:
+      created_at:
+        type: integer
+      id:
+        type: string
+      model:
+        type: string
+      parts:
+        items: {}
+        type: array
+      provider:
+        type: string
+      role:
+        $ref: '#/definitions/proto.MessageRole'
+      session_id:
+        type: string
+      updated_at:
+        type: integer
+    type: object
   proto.MessageRole:
     enum:
     - assistant
@@ -629,6 +687,11 @@ definitions:
         $ref: '#/definitions/proto.PermissionAction'
       permission:
         $ref: '#/definitions/proto.PermissionRequest'
+    type: object
+  proto.PermissionGrantResponse:
+    properties:
+      resolved:
+        type: boolean
     type: object
   proto.PermissionRequest:
     properties:
@@ -663,6 +726,20 @@ definitions:
       needs_init:
         type: boolean
     type: object
+  proto.ReadSkillRequest:
+    properties:
+      skill_id:
+        type: string
+    type: object
+  proto.ReadSkillResponse:
+    properties:
+      content:
+        items:
+          type: integer
+        type: array
+      result:
+        $ref: '#/definitions/proto.SkillReadResult'
+    type: object
   proto.ServerControl:
     properties:
       command:
@@ -670,7 +747,11 @@ definitions:
     type: object
   proto.Session:
     properties:
+      attached_clients:
+        type: integer
       completion_tokens:
+        type: integer
+      context_tokens:
         type: integer
       cost:
         type: number
@@ -678,6 +759,8 @@ definitions:
         type: integer
       id:
         type: string
+      is_busy:
+        type: boolean
       message_count:
         type: integer
       parent_session_id:
@@ -688,8 +771,82 @@ definitions:
         type: string
       title:
         type: string
+      todos:
+        items:
+          $ref: '#/definitions/proto.Todo'
+        type: array
       updated_at:
         type: integer
+    type: object
+  proto.ShellCommandRequest:
+    properties:
+      command:
+        type: string
+      session_id:
+        type: string
+      term_width:
+        type: integer
+    type: object
+  proto.ShellCommandResponse:
+    properties:
+      exit_code:
+        type: integer
+      output:
+        type: string
+    type: object
+  proto.SkillDiscoveryState:
+    enum:
+    - 0
+    - 1
+    type: integer
+    x-enum-varnames:
+    - SkillStateNormal
+    - SkillStateError
+  proto.SkillInfo:
+    properties:
+      description:
+        type: string
+      id:
+        type: string
+      label:
+        type: string
+      name:
+        type: string
+      source:
+        type: string
+      user_invocable:
+        type: boolean
+    type: object
+  proto.SkillReadResult:
+    properties:
+      builtin:
+        type: boolean
+      description:
+        type: string
+      name:
+        type: string
+      source:
+        type: string
+    type: object
+  proto.SkillState:
+    properties:
+      error:
+        type: string
+      name:
+        type: string
+      path:
+        type: string
+      state:
+        $ref: '#/definitions/proto.SkillDiscoveryState'
+    type: object
+  proto.Todo:
+    properties:
+      active_form:
+        type: string
+      content:
+        type: string
+      status:
+        type: string
     type: object
   proto.VersionInfo:
     properties:
@@ -699,6 +856,12 @@ definitions:
         type: string
       go_version:
         type: string
+      pid:
+        description: |-
+          Pid is the OS process ID of the running server. It lets a
+          client/upgrader locate and terminate the exact process so it
+          releases its lock on the executable before a binary replacement.
+        type: integer
       platform:
         type: string
       version:
@@ -706,8 +869,10 @@ definitions:
     type: object
   proto.Workspace:
     properties:
+      client_id:
+        type: string
       config:
-        $ref: '#/definitions/github_com_charmbracelet_admAgent_internal_config.Config'
+        $ref: '#/definitions/github_com_admAgent_admAgent_internal_config.Config'
       data_dir:
         type: string
       debug:
@@ -720,6 +885,14 @@ definitions:
         type: string
       path:
         type: string
+      skills:
+        description: |-
+          Skills carries the snapshot of skill discovery state at workspace
+          creation time. Subsequent updates flow through the SSE event
+          stream.
+        items:
+          $ref: '#/definitions/proto.SkillState'
+        type: array
       version:
         type: string
       yolo:
@@ -727,6 +900,14 @@ definitions:
     type: object
   time.Duration:
     enum:
+    - -9223372036854775808
+    - 9223372036854775807
+    - 1
+    - 1000
+    - 1000000
+    - 1000000000
+    - 60000000000
+    - 3600000000000
     - -9223372036854775808
     - 9223372036854775807
     - 1
@@ -746,13 +927,21 @@ definitions:
     - Second
     - Minute
     - Hour
+    - minDuration
+    - maxDuration
+    - Nanosecond
+    - Microsecond
+    - Millisecond
+    - Second
+    - Minute
+    - Hour
 info:
   contact:
     name: Charm
     url: https://charm.sh
-  description: admAgent is a terminal-based AI coding assistant. This API is served over
-    a Unix socket (or Windows named pipe) and provides programmatic access to workspaces,
-    sessions, agents, LSP, MCP, and more.
+  description: admAgent is a terminal-based AI coding assistant. This API is served
+    over a Unix socket (or Windows named pipe) and provides programmatic access to
+    workspaces, sessions, agents, LSP, MCP, and more.
   license:
     name: MIT
     url: https://admAgent/blob/main/LICENSE
@@ -939,8 +1128,8 @@ paths:
         schema:
           $ref: '#/definitions/proto.AgentMessage'
       responses:
-        "200":
-          description: OK
+        "202":
+          description: Accepted
         "400":
           description: Bad Request
           schema:
@@ -949,41 +1138,15 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/proto.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/proto.Error'
         "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/proto.Error'
       summary: Send message to agent
-      tags:
-      - agent
-  /workspaces/{id}/agent/default-small-model:
-    get:
-      parameters:
-      - description: Workspace ID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: Provider ID
-        in: query
-        name: provider_id
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            type: object
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/proto.Error'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/proto.Error'
-      summary: Get default small model
       tags:
       - agent
   /workspaces/{id}/agent/init:
@@ -1157,6 +1320,49 @@ paths:
       summary: Get queued prompt status
       tags:
       - agent
+  /workspaces/{id}/agent/sessions/{sid}/shell:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Shell command
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.ShellCommandRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.ShellCommandResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Run shell command
+      tags:
+      - agent
   /workspaces/{id}/agent/sessions/{sid}/summarize:
     post:
       parameters:
@@ -1182,6 +1388,33 @@ paths:
           schema:
             $ref: '#/definitions/proto.Error'
       summary: Summarize session
+      tags:
+      - agent
+  /workspaces/{id}/agent/sessions/{sid}/undo:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Undo previous turn
       tags:
       - agent
   /workspaces/{id}/agent/update:
@@ -1402,6 +1635,43 @@ paths:
       summary: Set a config field
       tags:
       - config
+  /workspaces/{id}/current-session:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Client ID (UUID)
+        in: query
+        name: client_id
+        required: true
+        type: string
+      - description: Current session selection
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.CurrentSession'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Set current session for a client
+      tags:
+      - workspaces
   /workspaces/{id}/events:
     get:
       parameters:
@@ -1875,7 +2145,7 @@ paths:
           description: OK
           schema:
             items:
-              $ref: '#/definitions/github_com_charmbracelet_admAgent_internal_proto.Message'
+              $ref: '#/definitions/proto.Message'
             type: array
         "404":
           description: Not Found
@@ -1907,6 +2177,8 @@ paths:
       responses:
         "200":
           description: OK
+          schema:
+            $ref: '#/definitions/proto.PermissionGrantResponse'
         "400":
           description: Bad Request
           schema:
@@ -2331,7 +2603,7 @@ paths:
           description: OK
           schema:
             items:
-              $ref: '#/definitions/github_com_charmbracelet_admAgent_internal_proto.Message'
+              $ref: '#/definitions/proto.Message'
             type: array
         "404":
           description: Not Found
@@ -2364,7 +2636,7 @@ paths:
           description: OK
           schema:
             items:
-              $ref: '#/definitions/github_com_charmbracelet_admAgent_internal_proto.Message'
+              $ref: '#/definitions/proto.Message'
             type: array
         "404":
           description: Not Found
@@ -2377,4 +2649,70 @@ paths:
       summary: Get user messages for session
       tags:
       - sessions
+  /workspaces/{id}/skills:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/proto.SkillInfo'
+            type: array
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List visible skills
+      tags:
+      - skills
+  /workspaces/{id}/skills/read:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Read skill request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.ReadSkillRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.ReadSkillResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Read skill content
+      tags:
+      - skills
 swagger: "2.0"

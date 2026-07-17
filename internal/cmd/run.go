@@ -66,8 +66,7 @@ admAgent run --continue "Follow up on your last response"
 		var (
 			quiet, _      = cmd.Flags().GetBool("quiet")
 			verbose, _    = cmd.Flags().GetBool("verbose")
-			largeModel, _ = cmd.Flags().GetString("model")
-			smallModel, _ = cmd.Flags().GetString("small-model")
+			model, _ = cmd.Flags().GetString("model")
 			sessionID, _  = cmd.Flags().GetString("session")
 			useLast, _    = cmd.Flags().GetBool("continue")
 		)
@@ -122,7 +121,7 @@ admAgent run --continue "Follow up on your last response"
 				slog.SetDefault(slog.New(log.New(os.Stderr)))
 			}
 
-			return runNonInteractive(ctx, c, ws, prompt, largeModel, smallModel, quiet || verbose, sessionID, useLast)
+			return runNonInteractive(ctx, c, ws, prompt, model, quiet || verbose, sessionID, useLast)
 		}
 
 		ws, cleanup, err := setupLocalWorkspace(cmd)
@@ -142,7 +141,7 @@ admAgent run --continue "Follow up on your last response"
 		}
 
 		appWs := ws.(*workspace.AppWorkspace)
-		return appWs.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, quiet || verbose, sessionID, useLast)
+		return appWs.App().RunNonInteractive(ctx, os.Stdout, prompt, model, quiet || verbose, sessionID, useLast)
 	},
 }
 
@@ -150,7 +149,6 @@ func init() {
 	runCmd.Flags().BoolP("quiet", "q", false, "Hide spinner")
 	runCmd.Flags().BoolP("verbose", "v", false, "Show logs")
 	runCmd.Flags().StringP("model", "m", "", "Model to use. Accepts 'model' or 'provider/model' to disambiguate models with the same name across providers")
-	runCmd.Flags().String("small-model", "", "Small model to use. If not provided, uses the default small model for the provider")
 	runCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
 	runCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
 	runCmd.MarkFlagsMutuallyExclusive("session", "continue")
@@ -162,7 +160,7 @@ func runNonInteractive(
 	ctx context.Context,
 	c *client.Client,
 	ws *proto.Workspace,
-	prompt, largeModel, smallModel string,
+	prompt, model string,
 	hideSpinner bool,
 	continueSessionID string,
 	useLast bool,
@@ -172,8 +170,8 @@ func runNonInteractive(
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	if largeModel != "" || smallModel != "" {
-		if err := overrideModels(ctx, c, ws, largeModel, smallModel); err != nil {
+	if model != "" {
+		if err := overrideModels(ctx, c, ws, model); err != nil {
 			return fmt.Errorf("failed to override models: %w", err)
 		}
 	}
@@ -192,7 +190,7 @@ func runNonInteractive(
 	progress = ws.Config.Options.Progress == nil || *ws.Config.Options.Progress
 
 	if !hideSpinner && stderrTTY {
-		t := styles.ThemeForProvider(ws.Config.Models[config.SelectedModelTypeLarge].Provider)
+		t := styles.ThemeForProvider(ws.Config.ActiveModel.Provider)
 
 		hasDarkBG := true
 		if stdinTTY && stdoutTTY {
@@ -467,13 +465,13 @@ func waitForAgent(ctx context.Context, c *client.Client, wsID string) error {
 	}
 }
 
-// overrideModels resolves model strings and updates the workspace
+// overrideModels resolves the model string and updates the workspace
 // configuration via the server.
 func overrideModels(
 	ctx context.Context,
 	c *client.Client,
 	ws *proto.Workspace,
-	largeModel, smallModel string,
+	model string,
 ) error {
 	cfg, err := c.GetConfig(ctx, ws.ID)
 	if err != nil {
@@ -482,47 +480,19 @@ func overrideModels(
 
 	providers := cfg.Providers.Copy()
 
-	largeMatches, smallMatches := findModelMatches(providers, largeModel, smallModel)
+	matches := findModelMatches(providers, model)
 
-	var largeProviderID string
-
-	if largeModel != "" {
-		found, err := validateModelMatches(largeMatches, largeModel, "large")
+	if model != "" {
+		found, err := validateModelMatches(matches, model, "model")
 		if err != nil {
 			return err
 		}
-		largeProviderID = found.provider
-		slog.Info("Overriding large model", "provider", found.provider, "model", found.modelID)
-		if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeLarge, config.SelectedModel{
+		slog.Info("Overriding active model", "provider", found.provider, "model", found.modelID)
+		if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModel{
 			Provider: found.provider,
 			Model:    found.modelID,
 		}); err != nil {
-			return fmt.Errorf("failed to set large model: %w", err)
-		}
-	}
-
-	switch {
-	case smallModel != "":
-		found, err := validateModelMatches(smallMatches, smallModel, "small")
-		if err != nil {
-			return err
-		}
-		slog.Info("Overriding small model", "provider", found.provider, "model", found.modelID)
-		if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeSmall, config.SelectedModel{
-			Provider: found.provider,
-			Model:    found.modelID,
-		}); err != nil {
-			return fmt.Errorf("failed to set small model: %w", err)
-		}
-
-	case largeModel != "":
-		sm, err := c.GetDefaultSmallModel(ctx, ws.ID, largeProviderID)
-		if err != nil {
-			slog.Warn("Failed to get default small model", "error", err)
-		} else if sm != nil {
-			if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeSmall, *sm); err != nil {
-				return fmt.Errorf("failed to set small model: %w", err)
-			}
+			return fmt.Errorf("failed to set model: %w", err)
 		}
 	}
 
@@ -534,27 +504,22 @@ type modelMatch struct {
 	modelID  string
 }
 
-// findModelMatches searches providers for matching large/small model
-// strings.
-func findModelMatches(providers map[string]config.ProviderConfig, largeModel, smallModel string) ([]modelMatch, []modelMatch) {
-	largeFilter, largeID := parseModelString(largeModel)
-	smallFilter, smallID := parseModelString(smallModel)
+// findModelMatches searches providers for a matching model string.
+func findModelMatches(providers map[string]config.ProviderConfig, model string) []modelMatch {
+	filter, id := parseModelString(model)
 
-	var largeMatches, smallMatches []modelMatch
+	var matches []modelMatch
 	for name, provider := range providers {
 		if provider.Disable {
 			continue
 		}
 		for _, m := range provider.Models {
-			if matchesModel(largeID, largeFilter, m.ID, name) {
-				largeMatches = append(largeMatches, modelMatch{provider: name, modelID: m.ID})
-			}
-			if matchesModel(smallID, smallFilter, m.ID, name) {
-				smallMatches = append(smallMatches, modelMatch{provider: name, modelID: m.ID})
+			if matchesModel(id, filter, m.ID, name) {
+				matches = append(matches, modelMatch{provider: name, modelID: m.ID})
 			}
 		}
 	}
-	return largeMatches, smallMatches
+	return matches
 }
 
 // parseModelString splits "provider/model" into (provider, model) or

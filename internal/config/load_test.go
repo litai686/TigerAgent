@@ -179,9 +179,8 @@ func TestConfig_setDefaults(t *testing.T) {
 		require.NotNil(t, cfg.Options)
 		require.NotNil(t, cfg.Options.TUI)
 		require.NotNil(t, cfg.Options.ContextPaths)
-		require.NotNil(t, cfg.Providers)
-		require.NotNil(t, cfg.Models)
-		require.NotNil(t, cfg.LSP)
+	require.NotNil(t, cfg.Providers)
+	require.NotNil(t, cfg.LSP)
 		require.NotNil(t, cfg.MCP)
 		require.Equal(t, filepath.Join(workingDir, ".admAgent"), cfg.Options.DataDirectory)
 		require.Equal(t, "AGENTS.md", cfg.Options.InitializeAs)
@@ -1143,14 +1142,10 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		large, small, err := cfg.defaultModelSelection()
+		active, err := cfg.defaultActiveModel()
 		require.NoError(t, err)
-		require.Equal(t, "large-model", large.Model)
-		require.Equal(t, "openai", large.Provider)
-		// In the config-driven model, both large and small default to the
-		// provider's first model.
-		require.Equal(t, "large-model", small.Model)
-		require.Equal(t, "openai", small.Provider)
+		require.Equal(t, "large-model", active.Model)
+		require.Equal(t, "openai", active.Provider)
 	})
 	t.Run("should error if no providers configured", func(t *testing.T) {
 		cfg := &Config{
@@ -1177,7 +1172,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		_, _, err = cfg.defaultModelSelection()
+		_, err = cfg.defaultActiveModel()
 		require.Error(t, err)
 	})
 	t.Run("should not error if model is missing", func(t *testing.T) {
@@ -1205,7 +1200,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
-		_, _, err = cfg.defaultModelSelection()
+		_, err = cfg.defaultActiveModel()
 		require.NoError(t, err)
 	})
 
@@ -1230,12 +1225,10 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
-		large, small, err := cfg.defaultModelSelection()
+		active, err := cfg.defaultActiveModel()
 		require.NoError(t, err)
-		require.Equal(t, "model", large.Model)
-		require.Equal(t, "custom", large.Provider)
-		require.Equal(t, "model", small.Model)
-		require.Equal(t, "custom", small.Provider)
+		require.Equal(t, "model", active.Model)
+		require.Equal(t, "custom", active.Provider)
 	})
 
 	t.Run("should fail if no model configured", func(t *testing.T) {
@@ -1254,7 +1247,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
-		_, _, err = cfg.defaultModelSelection()
+		_, err = cfg.defaultActiveModel()
 		require.Error(t, err)
 	})
 	t.Run("should use the default provider first", func(t *testing.T) {
@@ -1293,13 +1286,11 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
-		large, small, err := cfg.defaultModelSelection()
+		active, err := cfg.defaultActiveModel()
 		require.NoError(t, err)
 		// The alphabetically-first enabled provider (custom) is used.
-		require.Equal(t, "large-model", large.Model)
-		require.Equal(t, "custom", large.Provider)
-		require.Equal(t, "large-model", small.Model)
-		require.Equal(t, "custom", small.Provider)
+		require.Equal(t, "large-model", active.Model)
+		require.Equal(t, "custom", active.Provider)
 	})
 }
 
@@ -1483,7 +1474,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 	t.Run("reload mode should not persist fallback defaults", func(t *testing.T) {
 		dir := t.TempDir()
 		globalPath := filepath.Join(dir, "admAgent.json")
-		require.NoError(t, os.WriteFile(globalPath, []byte(`{"models":{"large":{"provider":"ghost","model":"missing"}}}`), 0o600))
+		require.NoError(t, os.WriteFile(globalPath, []byte(`{"model":{"provider":"ghost","model":"missing"}}`), 0o600))
 
 		cfg := &Config{
 			Providers: csync.NewMapFrom(map[string]ProviderConfig{
@@ -1497,9 +1488,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 					},
 				},
 			}),
-			Models: map[SelectedModelType]SelectedModel{
-				SelectedModelTypeLarge: {Provider: "ghost", Model: "missing"},
-			},
+			ActiveModel: SelectedModel{Provider: "ghost", Model: "missing"},
 		}
 		cfg.setDefaults(dir, "")
 		store := &ConfigStore{config: cfg, globalDataPath: globalPath}
@@ -1508,17 +1497,16 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), store, env, resolver)
 		require.NoError(t, err)
 
-		resolved, resolveErr := resolveSelectedModels(cfg)
+		resolved, fallback, resolveErr := resolveActiveModel(cfg)
 		require.NoError(t, resolveErr)
-		cfg.Models[SelectedModelTypeLarge] = resolved.Large
-		cfg.Models[SelectedModelTypeSmall] = resolved.Small
+		cfg.ActiveModel = resolved
 
 		// In-memory falls back to default.
-		require.True(t, resolved.LargeFallback)
-		require.Equal(t, "openai", cfg.Models[SelectedModelTypeLarge].Provider)
-		require.Equal(t, "large-model", cfg.Models[SelectedModelTypeLarge].Model)
+		require.True(t, fallback)
+		require.Equal(t, "openai", cfg.ActiveModel.Provider)
+		require.Equal(t, "large-model", cfg.ActiveModel.Model)
 
-		// Disk remains unchanged (resolveSelectedModels never persists).
+		// Disk remains unchanged (resolveActiveModel never persists).
 		data, readErr := os.ReadFile(globalPath)
 		require.NoError(t, readErr)
 		require.Contains(t, string(data), `"provider":"ghost"`)
@@ -1532,26 +1520,13 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 					APIKey:  "abc",
 					BaseURL: "https://api.openai.com/v1",
 					Models: []ModelInfo{
-						{
-							ID:               "larger-model",
-							DefaultMaxTokens: 2000,
-						},
-						{
-							ID:               "large-model",
-							DefaultMaxTokens: 1000,
-						},
-						{
-							ID:               "small-model",
-							DefaultMaxTokens: 500,
-						},
+						{ID: "larger-model", DefaultMaxTokens: 2000},
+						{ID: "large-model", DefaultMaxTokens: 1000},
+						{ID: "small-model", DefaultMaxTokens: 500},
 					},
 				},
 			}),
-			Models: map[SelectedModelType]SelectedModel{
-				"large": {
-					Model: "larger-model",
-				},
-			},
+			ActiveModel: SelectedModel{Provider: "openai", Model: "larger-model"},
 		}
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
@@ -1559,17 +1534,12 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		resolved, resolveErr := resolveSelectedModels(cfg)
+		resolved, fallback, resolveErr := resolveActiveModel(cfg)
 		require.NoError(t, resolveErr)
-		cfg.Models[SelectedModelTypeLarge] = resolved.Large
-		cfg.Models[SelectedModelTypeSmall] = resolved.Small
-		large := cfg.Models[SelectedModelTypeLarge]
-		small := cfg.Models[SelectedModelTypeSmall]
-		require.Equal(t, "larger-model", large.Model)
-		require.Equal(t, "openai", large.Provider)
-		// Small is not configured, so it falls back to the provider's first model.
-		require.Equal(t, "larger-model", small.Model)
-		require.Equal(t, "openai", small.Provider)
+		require.False(t, fallback)
+		cfg.ActiveModel = resolved
+		require.Equal(t, "larger-model", cfg.ActiveModel.Model)
+		require.Equal(t, "openai", cfg.ActiveModel.Provider)
 	})
 	t.Run("should be possible to use multiple providers", func(t *testing.T) {
 		cfg := &Config{
@@ -1579,14 +1549,8 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 					APIKey:  "abc",
 					BaseURL: "https://api.openai.com/v1",
 					Models: []ModelInfo{
-						{
-							ID:               "large-model",
-							DefaultMaxTokens: 1000,
-						},
-						{
-							ID:               "small-model",
-							DefaultMaxTokens: 500,
-						},
+						{ID: "large-model", DefaultMaxTokens: 1000},
+						{ID: "small-model", DefaultMaxTokens: 500},
 					},
 				},
 				"zanthropic": {
@@ -1594,23 +1558,12 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 					APIKey:  "abc",
 					BaseURL: "https://api.anthropic.com/v1",
 					Models: []ModelInfo{
-						{
-							ID:               "a-large-model",
-							DefaultMaxTokens: 1000,
-						},
-						{
-							ID:               "a-small-model",
-							DefaultMaxTokens: 200,
-						},
+						{ID: "a-large-model", DefaultMaxTokens: 1000},
+						{ID: "a-small-model", DefaultMaxTokens: 200},
 					},
 				},
 			}),
-			Models: map[SelectedModelType]SelectedModel{
-				"small": {
-					Model:    "a-small-model",
-					Provider: "zanthropic",
-				},
-			},
+			ActiveModel: SelectedModel{Provider: "zanthropic", Model: "a-small-model"},
 		}
 		cfg.setDefaults("/tmp", "")
 		env := env.NewFromMap(map[string]string{})
@@ -1618,16 +1571,12 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		resolved, resolveErr := resolveSelectedModels(cfg)
+		resolved, fallback, resolveErr := resolveActiveModel(cfg)
 		require.NoError(t, resolveErr)
-		cfg.Models[SelectedModelTypeLarge] = resolved.Large
-		cfg.Models[SelectedModelTypeSmall] = resolved.Small
-		large := cfg.Models[SelectedModelTypeLarge]
-		small := cfg.Models[SelectedModelTypeSmall]
-		require.Equal(t, "large-model", large.Model)
-		require.Equal(t, "openai", large.Provider)
-		require.Equal(t, "a-small-model", small.Model)
-		require.Equal(t, "zanthropic", small.Provider)
+		require.False(t, fallback)
+		cfg.ActiveModel = resolved
+		require.Equal(t, "a-small-model", cfg.ActiveModel.Model)
+		require.Equal(t, "zanthropic", cfg.ActiveModel.Provider)
 	})
 
 	t.Run("resolve and persist fallback under writeMu does not deadlock", func(t *testing.T) {
@@ -1647,10 +1596,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 					},
 				},
 			}),
-			Models: map[SelectedModelType]SelectedModel{
-				SelectedModelTypeLarge: {Provider: "openai", Model: "this-model-does-not-exist"},
-				SelectedModelTypeSmall: {Provider: "openai", Model: "also-does-not-exist"},
-			},
+			ActiveModel: SelectedModel{Provider: "openai", Model: "this-model-does-not-exist"},
 		}
 		cfg.setDefaults(dir, "")
 		store := &ConfigStore{config: cfg, globalDataPath: globalPath}
@@ -1663,27 +1609,18 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		// under writeMu using updateLocked.
 		done := make(chan error, 1)
 		go func() {
-			resolved, resolveErr := resolveSelectedModels(cfg)
+			resolved, fallback, resolveErr := resolveActiveModel(cfg)
 			if resolveErr != nil {
 				done <- resolveErr
 				return
 			}
-			cfg.Models[SelectedModelTypeLarge] = resolved.Large
-			cfg.Models[SelectedModelTypeSmall] = resolved.Small
+			cfg.ActiveModel = resolved
 
 			store.writeMu.Lock()
 			defer store.writeMu.Unlock()
-			if resolved.LargeFallback {
+			if fallback {
 				if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-					return store.updatePreferredModelFields(c, SelectedModelTypeLarge, resolved.Large)
-				}); err != nil {
-					done <- err
-					return
-				}
-			}
-			if resolved.SmallFallback {
-				if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-					return store.updatePreferredModelFields(c, SelectedModelTypeSmall, resolved.Small)
+					return store.updateActiveModelFields(c, resolved)
 				}); err != nil {
 					done <- err
 					return
@@ -1695,10 +1632,9 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		select {
 		case err := <-done:
 			require.NoError(t, err)
-			// Should have fallen back to defaults (both resolve to the
+			// Should have fallen back to defaults (resolves to the
 			// provider's first model).
-			require.Equal(t, "large-model", cfg.Models[SelectedModelTypeLarge].Model)
-			require.Equal(t, "large-model", cfg.Models[SelectedModelTypeSmall].Model)
+			require.Equal(t, "large-model", cfg.ActiveModel.Model)
 		case <-time.After(5 * time.Second):
 			t.Fatal("resolve + persist deadlocked under writeMu")
 		}

@@ -52,7 +52,7 @@ func largeModelProviderID(ws workspace.Workspace) string {
 	if cfg == nil {
 		return ""
 	}
-	return cfg.Models[config.SelectedModelTypeLarge].Provider
+	return cfg.ActiveModel.Provider
 }
 
 // CenterRect returns a new [Rectangle] centered within the given area with the

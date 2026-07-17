@@ -329,12 +329,9 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 // memory only, without persisting. It is for per-run overrides (such as the
 // non-interactive --model flags) that must not be written to the user's
 // config file.
-func (s *ConfigStore) OverridePreferredModel(modelType SelectedModelType, model SelectedModel) {
+func (s *ConfigStore) OverridePreferredModel(model SelectedModel) {
 	s.mutateInMemory(func(c *Config) {
-		if c.Models == nil {
-			c.Models = make(map[SelectedModelType]SelectedModel)
-		}
-		c.Models[modelType] = model
+		c.ActiveModel = model
 	})
 }
 
@@ -370,30 +367,24 @@ func (s *ConfigStore) RemoveConfigField(scope Scope, key string) error {
 // provider catalog and agents on every model switch and dominate selection
 // latency); agents are refreshed separately by the caller (see
 // UpdateAgentModel).
-func (s *ConfigStore) UpdatePreferredModel(scope Scope, modelType SelectedModelType, model SelectedModel) error {
+func (s *ConfigStore) UpdatePreferredModel(scope Scope, model SelectedModel) error {
 	return s.update(scope, func(c *Config) map[string]any {
-		return s.updatePreferredModelFields(c, modelType, model)
+		return s.updateActiveModelFields(c, model)
 	})
 }
 
 // updatePreferredModelFields builds the fields map for persisting a preferred
 // model change. Shared between UpdatePreferredModel and direct updateLocked
 // callers (e.g. Load).
-func (s *ConfigStore) updatePreferredModelFields(c *Config, modelType SelectedModelType, model SelectedModel) map[string]any {
-	if c.Models == nil {
-		c.Models = make(map[SelectedModelType]SelectedModel)
-	}
-	c.Models[modelType] = model
+func (s *ConfigStore) updateActiveModelFields(c *Config, model SelectedModel) map[string]any {
+	c.ActiveModel = model
 
 	fields := map[string]any{
-		fmt.Sprintf("models.%s", modelType): model,
+		"model": model,
 	}
-	if updated, changed := nextRecentModels(c, modelType, model); changed {
-		if c.RecentModels == nil {
-			c.RecentModels = make(map[SelectedModelType][]SelectedModel)
-		}
-		c.RecentModels[modelType] = updated
-		fields[fmt.Sprintf("recent_models.%s", modelType)] = updated
+	if updated, changed := nextRecentModels(c, model); changed {
+		c.RecentModels = updated
+		fields["recent_models"] = updated
 	}
 	return fields
 }
@@ -447,7 +438,7 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 // provided config without persisting anything. It returns the new slice
 // and whether it differs from cfg's current list. Callers fold the result
 // into a clone they are about to publish.
-func nextRecentModels(cfg *Config, modelType SelectedModelType, model SelectedModel) ([]SelectedModel, bool) {
+func nextRecentModels(cfg *Config, model SelectedModel) ([]SelectedModel, bool) {
 	if model.Provider == "" || model.Model == "" {
 		return nil, false
 	}
@@ -461,7 +452,7 @@ func nextRecentModels(cfg *Config, modelType SelectedModelType, model SelectedMo
 		Model:    model.Model,
 	}
 
-	current := cfg.RecentModels[modelType]
+	current := cfg.RecentModels
 	withoutCurrent := slices.DeleteFunc(slices.Clone(current), func(existing SelectedModel) bool {
 		return eq(existing, entry)
 	})
@@ -683,6 +674,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
+	// Re-inject source-defined custom providers (keys never touch disk).
+	cfg.injectCustomProviders()
+
 	// Save current state for potential rollback
 	oldConfig := s.Config()
 	oldLoadedPaths := s.loadedPaths
@@ -702,12 +696,11 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured after reload")
 	} else {
-		resolved, resolveErr := resolveSelectedModels(cfg)
+		resolved, _, resolveErr := resolveActiveModel(cfg)
 		if resolveErr != nil {
-			setupErr = fmt.Errorf("failed to configure selected models during reload: %w", resolveErr)
+			setupErr = fmt.Errorf("failed to configure selected model during reload: %w", resolveErr)
 		} else {
-			cfg.Models[SelectedModelTypeLarge] = resolved.Large
-			cfg.Models[SelectedModelTypeSmall] = resolved.Small
+			cfg.ActiveModel = resolved
 			s.SetupAgents()
 		}
 	}

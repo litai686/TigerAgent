@@ -66,11 +66,8 @@ func TestRun_QueuedRunIDPromptRunsRecursivelyAndPublishesRunComplete(t *testing.
 		gate:    make(chan struct{}),
 		entered: make(chan struct{}),
 	}
-	small := &finishStreamModel{text: "title"}
-
 	sa := NewSessionAgent(SessionAgentOptions{
-		LargeModel:                Model{Client: large, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
-		SmallModel:                Model{Client: small, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+		Model:                     Model{Client: large, ModelInfo: config.ModelInfo{ContextWindow: 200000, DefaultMaxTokens: 10000}},
 		IsYolo:                    true,
 		Sessions:                  env.sessions,
 		Messages:                  env.messages,

@@ -111,31 +111,29 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
 
+	// Inject source-defined custom providers (keys never touch disk). Done
+	// here — after configureProviders — so unit tests that call
+	// configureProviders directly stay deterministic and so reloads re-add
+	// them. See injectCustomProviders.
+	cfg.injectCustomProviders()
+
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured")
 		return store, nil
 	}
 
-	resolved, err := resolveSelectedModels(cfg)
+	resolved, fallback, err := resolveActiveModel(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("failed to configure selected models: %w", err)
+		return nil, fmt.Errorf("failed to configure selected model: %w", err)
 	}
-	cfg.Models[SelectedModelTypeLarge] = resolved.Large
-	cfg.Models[SelectedModelTypeSmall] = resolved.Small
+	cfg.ActiveModel = resolved
 
-	// Persist any fallback corrections while we still hold writeMu.
-	if resolved.LargeFallback {
+	// Persist any fallback correction while we still hold writeMu.
+	if fallback {
 		if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-			return store.updatePreferredModelFields(c, SelectedModelTypeLarge, resolved.Large)
+			return store.updateActiveModelFields(c, resolved)
 		}); err != nil {
-			return nil, fmt.Errorf("failed to update preferred large model: %w", err)
-		}
-	}
-	if resolved.SmallFallback {
-		if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-			return store.updatePreferredModelFields(c, SelectedModelTypeSmall, resolved.Small)
-		}); err != nil {
-			return nil, fmt.Errorf("failed to update preferred small model: %w", err)
+			return nil, fmt.Errorf("failed to update preferred model: %w", err)
 		}
 	}
 	store.SetupAgents()
@@ -357,6 +355,40 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	return nil
 }
 
+// injectCustomProviders merges providers defined in source code
+// (custom_providers.go) into the in-memory provider set. This keeps their
+// api keys out of admAgent.json: they are injected here, after the
+// file/workspace providers are configured, so they never pass through the
+// on-disk marshal/unmarshal path. It is called from the initial load and the
+// reload paths, not from configureProviders, so the provider-count assertions
+// in the unit tests stay deterministic and the DisableDefaultProviders "no
+// custom providers" guard keeps its intended meaning.
+//
+// Unlike file-configured providers, custom providers are not auto-discovered;
+// they use the explicitly listed models from custom_providers.go.
+func (c *Config) injectCustomProviders() {
+	for id, pc := range CustomProviders() {
+		pc.ID = id
+		pc.Name = cmp.Or(pc.Name, id)
+		pc.Protocol = cmp.Or(pc.Protocol, ProtocolOpenAICompat)
+		if !slices.Contains(KnownProviderTypes(), pc.Protocol) &&
+			!discover.IsKnownCustomProvider(string(pc.Protocol)) {
+			slog.Warn("Skipping custom provider due to unsupported provider type", "provider", id)
+			continue
+		}
+		if pc.Disable {
+			slog.Debug("Skipping custom provider due to disable flag", "provider", id)
+			continue
+		}
+		if len(pc.Models) == 0 {
+			slog.Warn("Skipping provider because the provider has no models", "provider", id)
+			continue
+		}
+		pc.ExtraParams = make(map[string]string)
+		c.Providers.Set(id, pc)
+	}
+}
+
 // discoverToModelInfo converts discovered models into the config-driven
 // ModelInfo representation.
 func discoverToModelInfo(models []discover.Model) []ModelInfo {
@@ -427,12 +459,8 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	if c.Providers == nil {
 		c.Providers = csync.NewMap[string, ProviderConfig]()
 	}
-	if c.Models == nil {
-		c.Models = make(map[SelectedModelType]SelectedModel)
-	}
-	if c.RecentModels == nil {
-		c.RecentModels = make(map[SelectedModelType][]SelectedModel)
-	}
+	// ActiveModel defaults to the local provider (see resolveActiveModel);
+	// RecentModels is a nil slice until the first model is selected.
 	if c.MCP == nil {
 		c.MCP = make(map[string]MCPConfig)
 	}
@@ -546,152 +574,66 @@ func (c *Config) applyLSPDefaults() {
 	}
 }
 
-func (c *Config) defaultModelSelection() (largeModel SelectedModel, smallModel SelectedModel, err error) {
+// defaultActiveModel returns the model to use when the user has not pinned a
+// specific one. The default is always the local provider's first model,
+// regardless of provider ID ordering (an injected provider such as "agnes"
+// sorts before "local" alphabetically, so we must not rely on first-by-ID).
+// Falls back to the first enabled provider's first model when local is absent.
+func (c *Config) defaultActiveModel() (SelectedModel, error) {
 	if c.Providers.Len() == 0 {
-		err = fmt.Errorf("no providers configured, please configure at least one provider")
-		return largeModel, smallModel, err
+		return SelectedModel{}, fmt.Errorf("no providers configured, please configure at least one provider")
 	}
 
-	// Without an embedded vendor catalog, fall back to the first enabled
-	// provider (sorted by ID for stable ordering).
 	enabledProviders := c.EnabledProviders()
 	slices.SortFunc(enabledProviders, func(a, b ProviderConfig) int {
 		return strings.Compare(a.ID, b.ID)
 	})
-
 	if len(enabledProviders) == 0 {
-		err = fmt.Errorf("no providers configured, please configure at least one provider")
-		return largeModel, smallModel, err
+		return SelectedModel{}, fmt.Errorf("no providers configured, please configure at least one provider")
+	}
+
+	for i := range enabledProviders {
+		if enabledProviders[i].ID == "local" && len(enabledProviders[i].Models) > 0 {
+			return SelectedModel{
+				Provider: enabledProviders[i].ID,
+				Model:    enabledProviders[i].Models[0].ID,
+			}, nil
+		}
 	}
 
 	providerConfig := enabledProviders[0]
 	if len(providerConfig.Models) == 0 {
-		err = fmt.Errorf("provider %s has no models configured", providerConfig.ID)
-		return largeModel, smallModel, err
+		return SelectedModel{}, fmt.Errorf("provider %s has no models configured", providerConfig.ID)
 	}
-	defaultLargeModel := c.GetModel(providerConfig.ID, providerConfig.Models[0].ID)
-	largeModel = SelectedModel{
+	return SelectedModel{
 		Provider: providerConfig.ID,
-		Model:    defaultLargeModel.ID,
-	}
-	defaultSmallModel := c.GetModel(providerConfig.ID, providerConfig.Models[0].ID)
-	smallModel = SelectedModel{
-		Provider: providerConfig.ID,
-		Model:    defaultSmallModel.ID,
-	}
-	return largeModel, smallModel, err
+		Model:    providerConfig.Models[0].ID,
+	}, nil
 }
 
-// resolvedModels holds the result of resolving user-configured model
-// selections against the provider catalog.
-type resolvedModels struct {
-	Large         SelectedModel
-	Small         SelectedModel
-	LargeFallback bool // true if Large was corrected to a default
-	SmallFallback bool // true if Small was corrected to a default
-}
-
-// resolveSelectedModels validates the user's configured model selections
-// against the provider catalog, falling back to defaults when a model ID is
-// invalid. It is pure resolution logic: it does not mutate the store or
-// touch disk. The caller assigns the results to c.Models and persists any
-// fallback corrections as appropriate.
-func resolveSelectedModels(cfg *Config) (resolvedModels, error) {
-	var result resolvedModels
-	defaultLarge, defaultSmall, err := cfg.defaultModelSelection()
-	if err != nil {
-		return result, fmt.Errorf("failed to select default models: %w", err)
+// resolveActiveModel validates the user's configured active model against the
+// provider catalog, falling back to the default (local) model when it is unset
+// or invalid. It is pure resolution logic: it does not mutate the store or
+// touch disk. The caller assigns the result to c.ActiveModel and persists any
+// fallback correction as appropriate.
+func resolveActiveModel(cfg *Config) (SelectedModel, bool, error) {
+	defaultModel, derr := cfg.defaultActiveModel()
+	if derr != nil {
+		return SelectedModel{}, false, fmt.Errorf("failed to select default model: %w", derr)
 	}
-	large, small := defaultLarge, defaultSmall
 
-	largeModelSelected, largeModelConfigured := cfg.Models[SelectedModelTypeLarge]
-	if largeModelConfigured {
-		if largeModelSelected.Model != "" {
-			large.Model = largeModelSelected.Model
-		}
-		if largeModelSelected.Provider != "" {
-			large.Provider = largeModelSelected.Provider
-		}
-		model := cfg.GetModel(large.Provider, large.Model)
-		if model == nil {
-			large = defaultLarge
-			result.LargeFallback = true
+	active := defaultModel
+	fallback := false
+
+	if cfg.ActiveModel.Model != "" {
+		if m := cfg.GetModel(cfg.ActiveModel.Provider, cfg.ActiveModel.Model); m != nil {
+			active = cfg.ActiveModel
 		} else {
-			if largeModelSelected.ReasoningEffort != "" {
-				large.ReasoningEffort = largeModelSelected.ReasoningEffort
-			} else {
-				large.ReasoningEffort = model.DefaultReasoningEffort
-			}
-			large.Think = largeModelSelected.Think
-			if largeModelSelected.Temperature != nil {
-				large.Temperature = largeModelSelected.Temperature
-			}
-			if largeModelSelected.TopP != nil {
-				large.TopP = largeModelSelected.TopP
-			}
-			if largeModelSelected.TopK != nil {
-				large.TopK = largeModelSelected.TopK
-			}
-			if largeModelSelected.FrequencyPenalty != nil {
-				large.FrequencyPenalty = largeModelSelected.FrequencyPenalty
-			}
-			if largeModelSelected.PresencePenalty != nil {
-				large.PresencePenalty = largeModelSelected.PresencePenalty
-			}
+			fallback = true
+			active = defaultModel
 		}
 	}
-	smallModelSelected, smallModelConfigured := cfg.Models[SelectedModelTypeSmall]
-	if smallModelConfigured {
-		if smallModelSelected.Model != "" {
-			small.Model = smallModelSelected.Model
-		}
-		if smallModelSelected.Provider != "" {
-			small.Provider = smallModelSelected.Provider
-		}
-
-		model := cfg.GetModel(small.Provider, small.Model)
-		if model == nil {
-			small = defaultSmall
-			result.SmallFallback = true
-		} else {
-			if smallModelSelected.ReasoningEffort != "" {
-				small.ReasoningEffort = smallModelSelected.ReasoningEffort
-			} else {
-				small.ReasoningEffort = model.DefaultReasoningEffort
-			}
-			if smallModelSelected.Temperature != nil {
-				small.Temperature = smallModelSelected.Temperature
-			}
-			if smallModelSelected.TopP != nil {
-				small.TopP = smallModelSelected.TopP
-			}
-			if smallModelSelected.TopK != nil {
-				small.TopK = smallModelSelected.TopK
-			}
-			if smallModelSelected.FrequencyPenalty != nil {
-				small.FrequencyPenalty = smallModelSelected.FrequencyPenalty
-			}
-			if smallModelSelected.PresencePenalty != nil {
-				small.PresencePenalty = smallModelSelected.PresencePenalty
-			}
-			small.Think = smallModelSelected.Think
-		}
-	}
-
-	// When small isn't explicitly configured and the provider isn't a
-	// configured provider, use the large model as the small model. This
-	// prevents two different models from being requested concurrently
-	// for local/openai-compat providers.
-	if !smallModelConfigured {
-		if _, ok := cfg.Providers.Get(small.Provider); !ok {
-			slog.Warn("Using large model as small model for unknown provider", "provider", large.Provider, "model", large.Model)
-			small = large
-		}
-	}
-
-	result.Large = large
-	result.Small = small
-	return result, nil
+	return active, fallback, nil
 }
 
 // lookupConfigs searches config files starting at cwd and walking up

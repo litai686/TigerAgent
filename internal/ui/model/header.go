@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/admAgent/admAgent/internal/config"
 	"github.com/admAgent/admAgent/internal/fsext"
 	"github.com/admAgent/admAgent/internal/i18n"
 	"github.com/admAgent/admAgent/internal/session"
@@ -135,8 +134,7 @@ func renderHeaderDetails(
 		parts = append(parts, t.LSP.ErrorDiagnostic.Render(fmt.Sprintf("%s%d", styles.LSPErrorIcon, lspErrorCount)))
 	}
 
-	agentCfg := com.Config().Agents[config.AgentCoder]
-	model := com.Config().GetModelByType(agentCfg.Model)
+	model := com.Config().ActiveModelInfo()
 	if model != nil && model.ContextWindow > 0 {
 		// Display the current request's context size (ContextTokens) against
 		// the model window, not the cumulative session total.

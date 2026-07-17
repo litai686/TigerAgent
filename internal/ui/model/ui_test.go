@@ -35,10 +35,8 @@ func TestCurrentModelSupportsImages(t *testing.T) {
 		t.Parallel()
 
 		cfg := &config.Config{
-			Providers: csync.NewMap[string, config.ProviderConfig](),
-			Agents: map[string]config.Agent{
-				config.AgentCoder: {Model: config.SelectedModelTypeLarge},
-			},
+			Providers:   csync.NewMap[string, config.ProviderConfig](),
+			ActiveModel: config.SelectedModel{Provider: "nonexistent", Model: "nope"},
 		}
 		ui := newTestUIWithConfig(t, cfg)
 		require.False(t, ui.currentModelSupportsImages())
@@ -55,21 +53,13 @@ func TestCurrentModelSupportsImages(t *testing.T) {
 			},
 		})
 
-		cfg := &config.Config{
-			Models: map[config.SelectedModelType]config.SelectedModel{
-				config.SelectedModelTypeLarge: {
-					Provider: "test-provider",
-					Model:    "test-model",
-				},
-			},
-			Providers: providers,
-			Agents: map[string]config.Agent{
-				config.AgentCoder: {Model: config.SelectedModelTypeLarge},
-			},
-		}
+	cfg := &config.Config{
+		ActiveModel: config.SelectedModel{Provider: "test-provider", Model: "test-model"},
+		Providers:   providers,
+	}
 
-		ui := newTestUIWithConfig(t, cfg)
-		require.True(t, ui.currentModelSupportsImages())
+	ui := newTestUIWithConfig(t, cfg)
+	require.True(t, ui.currentModelSupportsImages())
 	})
 }
 

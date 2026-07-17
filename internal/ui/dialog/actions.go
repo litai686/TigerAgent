@@ -38,7 +38,6 @@ type ActionSelectSession struct {
 type ActionSelectModel struct {
 	Provider       config.ProviderConfig
 	Model          config.SelectedModel
-	ModelType      config.SelectedModelType
 	ReAuthenticate bool
 }
 

@@ -35,7 +35,7 @@ func TestReproCommandsDialog_RealLoadedConfig(t *testing.T) {
 	require.NotNil(t, cfg)
 
 	t.Logf("Agents[coder]=%#v", cfg.Agents[config.AgentCoder])
-	t.Logf("Models=%#v", cfg.Models)
+	t.Logf("ActiveModel=%#v", cfg.ActiveModel)
 	t.Logf("Options.TUI=%#v", cfg.Options.TUI)
 
 	com := newReproCommon(cfg)

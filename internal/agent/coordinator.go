@@ -41,12 +41,9 @@ import (
 var (
 	errCoderAgentNotConfigured         = errors.New("coder agent not configured")
 	errModelProviderNotConfigured      = errors.New("model provider not configured")
-	errLargeModelNotSelected           = errors.New("large model not selected")
-	errSmallModelNotSelected           = errors.New("small model not selected")
-	errLargeModelProviderNotConfigured = errors.New("large model provider not configured")
-	errSmallModelProviderNotConfigured = errors.New("small model provider not configured")
-	errLargeModelNotFound              = errors.New("large model not found in provider config")
-	errSmallModelNotFound              = errors.New("small model not found in provider config")
+	errActiveModelNotSelected           = errors.New("active model not selected")
+	errActiveModelProviderNotConfigured = errors.New("active model provider not configured")
+	errActiveModelNotFound              = errors.New("active model not found in provider config")
 )
 
 // OpenCode models that user Anthropic Messages API instead of Chat Completions.
@@ -397,17 +394,16 @@ func mergeCallOptions(model Model, cfg config.ProviderConfig) (fantasy.ProviderO
 }
 
 func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, agent config.Agent, isSubAgent bool) (SessionAgent, error) {
-	large, small, err := c.buildAgentModels(ctx, isSubAgent)
+	model, err := c.buildAgentModels(ctx, isSubAgent)
 	if err != nil {
 		return nil, err
 	}
 
-	largeProviderCfg, _ := c.cfg.Config().Providers.Get(large.ModelCfg.Provider)
+	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	opts := c.cfg.Config().Options
 	result := NewSessionAgent(SessionAgentOptions{
-		LargeModel:                large,
-		SmallModel:                small,
-		SystemPromptPrefix:        largeProviderCfg.SystemPromptPrefix,
+		Model:                     model,
+		SystemPromptPrefix:        cmp.Or(providerCfg.SystemPromptPrefix, ""),
 		SystemPrompt:              "",
 		IsSubAgent:                isSubAgent,
 		DisableNarrativeStopRetry: opts.DisableNarrativeStopRetry,
@@ -416,11 +412,10 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 		// LLM query expansion (no-embedding recall) is wired on
 		// unconditionally: this is a local-model agent with no per-call
 		// cost, and the goal is to keep recall accurate as history grows
-		// inside a fixed context window. The small model is used for the
-		// expansion side-task so the large model stays free for generation;
-		// the expander degrades to the original query on any error, so it
-		// can never reduce recall.
-		Expander:    railctx.NewLLMExpander(newExpanderCompletion(small.Client, small.ModelInfo.ID)),
+		// inside a fixed context window. The active model is used for the
+		// expansion side-task; the expander degrades to the original query
+		// on any error, so it can never reduce recall.
+		Expander:    railctx.NewLLMExpander(newExpanderCompletion(model.Client, model.ModelInfo.ID)),
 		IsYolo:      c.permissions.SkipRequests(),
 		Sessions:    c.sessions,
 		Messages:    c.messages,
@@ -430,7 +425,7 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 	})
 
 	c.readyWg.Go(func() error {
-		systemPrompt, err := prompt.Build(ctx, large.ModelCfg.Provider, large.ModelCfg.Model, c.cfg)
+		systemPrompt, err := prompt.Build(ctx, model.ModelCfg.Provider, model.ModelCfg.Model, c.cfg)
 		if err != nil {
 			return err
 		}
@@ -500,10 +495,8 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	// Get the model name for the agent
 	modelID := ""
-	if modelCfg, ok := c.cfg.Config().Models[agent.Model]; ok {
-		if model := c.cfg.Config().GetModel(modelCfg.Provider, modelCfg.Model); model != nil {
-			modelID = model.ID
-		}
+	if modelInfo := c.cfg.Config().ActiveModelInfo(); modelInfo != nil {
+		modelID = modelInfo.ID
 	}
 
 	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "admAgent.log")
@@ -592,73 +585,41 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	return filteredTools, nil
 }
 
-// TODO: when we support multiple agents we need to change this so that we pass in the agent specific model config
-func (c *coordinator) buildAgentModels(ctx context.Context, isSubAgent bool) (Model, Model, error) {
-	largeModelCfg, ok := c.cfg.Config().Models[config.SelectedModelTypeLarge]
-	if !ok {
-		return Model{}, Model{}, errLargeModelNotSelected
-	}
-	smallModelCfg, ok := c.cfg.Config().Models[config.SelectedModelTypeSmall]
-	if !ok {
-		return Model{}, Model{}, errSmallModelNotSelected
+// buildAgentModels resolves and builds the single active model used for all
+// agent work (generation, summarization, and query expansion).
+func (c *coordinator) buildAgentModels(ctx context.Context, isSubAgent bool) (Model, error) {
+	activeCfg := c.cfg.Config().ActiveModel
+	if activeCfg.Model == "" {
+		return Model{}, errActiveModelNotSelected
 	}
 
-	largeProviderCfg, ok := c.cfg.Config().Providers.Get(largeModelCfg.Provider)
+	providerCfg, ok := c.cfg.Config().Providers.Get(activeCfg.Provider)
 	if !ok {
-		return Model{}, Model{}, errLargeModelProviderNotConfigured
+		return Model{}, errActiveModelProviderNotConfigured
 	}
 
-	smallProviderCfg, ok := c.cfg.Config().Providers.Get(smallModelCfg.Provider)
-	if !ok {
-		return Model{}, Model{}, errSmallModelProviderNotConfigured
-	}
-
-	var largeModelInfo *config.ModelInfo
-	var smallModelInfo *config.ModelInfo
-
-	for i := range largeProviderCfg.Models {
-		m := &largeProviderCfg.Models[i]
-		if m.ID == largeModelCfg.Model {
-			largeModelInfo = m
+	var modelInfo *config.ModelInfo
+	for i := range providerCfg.Models {
+		m := &providerCfg.Models[i]
+		if m.ID == activeCfg.Model {
+			modelInfo = m
 		}
 	}
-	for i := range smallProviderCfg.Models {
-		m := &smallProviderCfg.Models[i]
-		if m.ID == smallModelCfg.Model {
-			smallModelInfo = m
-		}
+	if modelInfo == nil {
+		return Model{}, errActiveModelNotFound
 	}
 
-	if largeModelInfo == nil {
-		return Model{}, Model{}, errLargeModelNotFound
-	}
-
-	if smallModelInfo == nil {
-		return Model{}, Model{}, errSmallModelNotFound
-	}
-
-	largeModelID := largeModelCfg.Model
-	smallModelID := smallModelCfg.Model
-
-	if largeModelCfg.Provider == "openrouter" && isExactoSupported(largeModelID) {
-		largeModelID += ":exacto"
-	}
-
-	if smallModelCfg.Provider == "openrouter" && isExactoSupported(smallModelID) {
-		smallModelID += ":exacto"
+	modelID := activeCfg.Model
+	if activeCfg.Provider == "openrouter" && isExactoSupported(modelID) {
+		modelID += ":exacto"
 	}
 
 	return Model{
-			Client:    c.newLLMClient(largeProviderCfg, largeModelCfg),
-			ModelInfo: *largeModelInfo,
-			ModelCfg:  largeModelCfg,
-			FlatRate:  largeProviderCfg.FlatRate,
-		}, Model{
-			Client:    c.newLLMClient(smallProviderCfg, smallModelCfg),
-			ModelInfo: *smallModelInfo,
-			ModelCfg:  smallModelCfg,
-			FlatRate:  smallProviderCfg.FlatRate,
-		}, nil
+		Client:    c.newLLMClient(providerCfg, activeCfg),
+		ModelInfo: *modelInfo,
+		ModelCfg:  activeCfg,
+		FlatRate:  providerCfg.FlatRate,
+	}, nil
 }
 
 // newLLMClient builds the config-driven, OpenAI-compatible client used by the
@@ -728,12 +689,12 @@ func (c *coordinator) Model() Model {
 }
 
 func (c *coordinator) UpdateModels(ctx context.Context) error {
-	// build the models again so we make sure we get the latest config
-	large, small, err := c.buildAgentModels(ctx, false)
+	// build the model again so we make sure we get the latest config
+	model, err := c.buildAgentModels(ctx, false)
 	if err != nil {
 		return err
 	}
-	c.currentAgent.SetModels(large, small)
+	c.currentAgent.SetModel(model)
 
 	agentCfg, ok := c.cfg.Config().Agents[config.AgentCoder]
 	if !ok {

@@ -331,9 +331,7 @@ func TestReloadFromDisk_UsesNewConfigValues(t *testing.T) {
 
 	// Create initial config with one model preference
 	initialConfig := `{
-		"models": {
-			"large": {"provider": "openai", "model": "gpt-4"}
-		},
+		"model": {"provider": "openai", "model": "gpt-4"},
 		"providers": {
 			"openai": {
 				"api_key": "test-key",
@@ -352,14 +350,12 @@ func TestReloadFromDisk_UsesNewConfigValues(t *testing.T) {
 	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Verify initial model
-	require.Equal(t, "openai", store.config.Models[SelectedModelTypeLarge].Provider)
-	require.Equal(t, "gpt-4", store.config.Models[SelectedModelTypeLarge].Model)
+	require.Equal(t, "openai", store.config.ActiveModel.Provider)
+	require.Equal(t, "gpt-4", store.config.ActiveModel.Model)
 
 	// Modify config on disk to change model
 	updatedConfig := `{
-		"models": {
-			"large": {"provider": "anthropic", "model": "claude-3"}
-		},
+		"model": {"provider": "anthropic", "model": "claude-3"},
 		"providers": {
 			"openai": {
 				"api_key": "test-key",
@@ -380,8 +376,8 @@ func TestReloadFromDisk_UsesNewConfigValues(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify the NEW config values are now in effect (regression check)
-	require.Equal(t, "anthropic", store.config.Models[SelectedModelTypeLarge].Provider)
-	require.Equal(t, "claude-3", store.config.Models[SelectedModelTypeLarge].Model)
+	require.Equal(t, "anthropic", store.config.ActiveModel.Provider)
+	require.Equal(t, "claude-3", store.config.ActiveModel.Model)
 }
 
 // TestSetConfigField_AutoReloads verifies that SetConfigField automatically
@@ -523,7 +519,6 @@ func TestConfigStore_SetConfigFields_concurrentInProcess(t *testing.T) {
 	store := &ConfigStore{
 		config: &Config{
 			Providers: csync.NewMap[string, ProviderConfig](),
-			Models:    make(map[SelectedModelType]SelectedModel),
 		},
 		globalDataPath: configPath,
 		workingDir:     dir,

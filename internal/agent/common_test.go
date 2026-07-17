@@ -95,15 +95,9 @@ func testEnv(t *testing.T) fakeEnv {
 // production is exercised in tests without a fantasy.LanguageModel adapter.
 
 func testSessionAgent(env fakeEnv, large, small llm.ModelRunner, systemPrompt string, tools ...fantasy.AgentTool) SessionAgent {
-	largeModel := Model{
+	_ = small
+	model := Model{
 		Client: large,
-		ModelInfo: config.ModelInfo{
-			ContextWindow:    200000,
-			DefaultMaxTokens: 10000,
-		},
-	}
-	smallModel := Model{
-		Client: small,
 		ModelInfo: config.ModelInfo{
 			ContextWindow:    200000,
 			DefaultMaxTokens: 10000,
@@ -115,8 +109,7 @@ func testSessionAgent(env fakeEnv, large, small llm.ModelRunner, systemPrompt st
 	// cancel/queue/run-complete semantics tests with extra assistant turns, so
 	// disable it for every agent built on testSessionAgent.
 	agent := NewSessionAgent(SessionAgentOptions{
-		LargeModel:                largeModel,
-		SmallModel:                smallModel,
+		Model: model,
 		SystemPrompt:              systemPrompt,
 		IsYolo:                    true,
 		Sessions:                  env.sessions,

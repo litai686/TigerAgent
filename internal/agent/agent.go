@@ -237,7 +237,7 @@ type SessionAgentCall struct {
 type SessionAgent interface {
 	Run(context.Context, SessionAgentCall) (*fantasy.AgentResult, error)
 	BeginAccepted(sessionID string) *AcceptedRun
-	SetModels(large Model, small Model)
+	SetModel(model Model)
 	SetTools(tools []fantasy.AgentTool)
 	SetSystemPrompt(systemPrompt string)
 	Cancel(sessionID string)
@@ -263,8 +263,7 @@ type Model struct {
 }
 
 type sessionAgent struct {
-	largeModel         *csync.Value[Model]
-	smallModel         *csync.Value[Model]
+	model              *csync.Value[Model]
 	systemPromptPrefix *csync.Value[string]
 	systemPrompt       *csync.Value[string]
 	tools              *csync.Slice[fantasy.AgentTool]
@@ -330,8 +329,7 @@ type sessionAgent struct {
 }
 
 type SessionAgentOptions struct {
-	LargeModel                Model
-	SmallModel                Model
+	Model                     Model
 	SystemPromptPrefix        string
 	SystemPrompt              string
 	IsSubAgent                bool
@@ -401,8 +399,7 @@ func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	return &sessionAgent{
-		largeModel:                csync.NewValue(opts.LargeModel),
-		smallModel:                csync.NewValue(opts.SmallModel),
+		model:                      csync.NewValue(opts.Model),
 		systemPromptPrefix:        csync.NewValue(opts.SystemPromptPrefix),
 		systemPrompt:              csync.NewValue(opts.SystemPrompt),
 		isSubAgent:                opts.IsSubAgent,
@@ -676,7 +673,7 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 			return err
 		}
 	}
-	largeModel := a.largeModel.Get()
+	largeModel := a.model.Get()
 	assistant, err := a.messages.Create(writeCtx, call.SessionID, message.CreateMessageParams{
 		Role:     message.Assistant,
 		Parts:    []message.ContentPart{},
@@ -818,9 +815,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		return nil, nil
 	}
 
-	// Copy mutable fields under lock to avoid races with SetTools/SetModels.
+	// Copy mutable fields under lock to avoid races with SetTools/SetModel.
 	agentTools := a.tools.Copy()
-	largeModel := a.largeModel.Get()
+	largeModel := a.model.Get()
 	systemPrompt := a.systemPrompt.Get()
 	promptPrefix := a.systemPromptPrefix.Get()
 	var instructions strings.Builder
@@ -1269,8 +1266,8 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		return ErrSessionBusy
 	}
 
-	// Copy mutable fields under lock to avoid races with SetModels.
-	largeModel := a.largeModel.Get()
+	// Copy mutable fields under lock to avoid races with SetModel.
+	largeModel := a.model.Get()
 
 	currentSession, err := a.sessions.Get(ctx, sessionID)
 	if err != nil {
@@ -1623,7 +1620,7 @@ func (a *sessionAgent) summarizeInto(
 	if summaryMessage == nil {
 		return fmt.Errorf("llm: nil summary message")
 	}
-	largeModel := a.largeModel.Get()
+	largeModel := a.model.Get()
 	client := largeModel.Client
 	if client == nil {
 		return fmt.Errorf("llm: model client is nil; cannot summarize")
@@ -1718,7 +1715,7 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 // summary, the model never "forgets" an exact identifier or garbles a stack
 // frame, because those lines are never paraphrased.
 func (a *sessionAgent) compressToolResult(ctx context.Context, content string) (string, error) {
-	largeModel := a.largeModel.Get()
+	largeModel := a.model.Get()
 	client := largeModel.Client
 	if client == nil {
 		return "", fmt.Errorf("llm: model client is nil; cannot compress tool result")
@@ -2149,78 +2146,56 @@ func (a *sessionAgent) GenerateTitle(ctx context.Context, sessionID string, user
 		}
 	}()
 
-	smallModel := a.smallModel.Get()
-	largeModel := a.largeModel.Get()
+	model := a.model.Get()
 	systemPromptPrefix := a.systemPromptPrefix.Get()
-	attempts := []struct {
-		name  string
-		model Model
-	}{
-		{"small", smallModel},
-		{"large", largeModel},
-	}
 
 	var titleText strings.Builder
-	var model Model
-	var success bool
-	var totalUsage fantasy.Usage
-	for _, attempt := range attempts {
-		client := attempt.model.Client
-		if client == nil {
-			slog.Error("Title generation skipped for " + attempt.name + " model: client is nil")
-			continue
-		}
-		tok := int64(40)
-		if attempt.model.ModelInfo.CanReason {
-			// Reasoning models need headroom for their thinking trace before
-			// the title. Derive a modest cap from the context window instead
-			// of the removed default_max_tokens field.
-			if cw := attempt.model.ModelInfo.ContextWindow; cw > 0 {
-				tok = int64(float64(cw) * outputReserveRatio)
-				if tok > 2048 {
-					tok = 2048
-				}
-			} else {
-				tok = 1024
+	tokenCap := int64(40)
+	if model.ModelInfo.CanReason {
+		// Reasoning models need headroom for their thinking trace before
+		// the title. Derive a modest cap from the context window instead
+		// of the removed default_max_tokens field.
+		if cw := model.ModelInfo.ContextWindow; cw > 0 {
+			tokenCap = int64(float64(cw) * outputReserveRatio)
+			if tokenCap > 2048 {
+				tokenCap = 2048
 			}
+		} else {
+			tokenCap = 1024
 		}
-		system := string(titlePrompt) + "\n \n\n</think>"
-		if systemPromptPrefix != "" {
-			system = systemPromptPrefix + "\n" + system
-		}
-		stepMessages := []llm.Message{
-			{Role: llm.RoleSystem, RawText: system},
-			{Role: llm.RoleUser, RawText: fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n <think>\n\n</think>", userPrompt)},
-		}
-		req := &llm.Request{
-			Model:     attempt.model.ModelCfg.Model,
-			Messages:  stepMessages,
-			MaxTokens: &tok,
-		}
-		var stepUsage fantasy.Usage
-		handlers := llm.Handlers{
-			TextDelta: func(_ string, text string) error {
-				titleText.WriteString(text)
-				return nil
-			},
-			StepFinish: func(step llm.StepResult) error {
-				stepUsage.InputTokens += int64(step.Usage.PromptTokens)
-				stepUsage.OutputTokens += int64(step.Usage.CompletionTokens)
-				stepUsage.TotalTokens = stepUsage.InputTokens + stepUsage.OutputTokens
-				return nil
-			},
-		}
-		if err := client.Stream(ctx, req, handlers); err != nil {
-			slog.Error("Error generating title with "+attempt.name+" model; trying next", "err", err)
-			continue
-		}
-		model = attempt.model
-		totalUsage = stepUsage
-		slog.Debug("Generated title with " + attempt.name + " model")
-		success = true
-		break
 	}
-	if !success {
+	if model.Client == nil {
+		slog.Error("Title generation skipped: model client is nil")
+		return
+	}
+	system := string(titlePrompt) + "\n \n\n</think>"
+	if systemPromptPrefix != "" {
+		system = systemPromptPrefix + "\n" + system
+	}
+	stepMessages := []llm.Message{
+		{Role: llm.RoleSystem, RawText: system},
+		{Role: llm.RoleUser, RawText: fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n </think>\n\n</think>", userPrompt)},
+	}
+	req := &llm.Request{
+		Model:     model.ModelCfg.Model,
+		Messages:  stepMessages,
+		MaxTokens: &tokenCap,
+	}
+	var totalUsage fantasy.Usage
+	handlers := llm.Handlers{
+		TextDelta: func(_ string, text string) error {
+			titleText.WriteString(text)
+			return nil
+		},
+		StepFinish: func(step llm.StepResult) error {
+			totalUsage.InputTokens += int64(step.Usage.PromptTokens)
+			totalUsage.OutputTokens += int64(step.Usage.CompletionTokens)
+			totalUsage.TotalTokens = totalUsage.InputTokens + totalUsage.OutputTokens
+			return nil
+		},
+	}
+	if err := model.Client.Stream(ctx, req, handlers); err != nil {
+		slog.Error("Error generating title", "err", err)
 		// The deferred fallback will save the default session name.
 		return
 	}
@@ -2483,9 +2458,8 @@ func (a *sessionAgent) QueuedPromptsList(sessionID string) []string {
 	return prompts
 }
 
-func (a *sessionAgent) SetModels(large Model, small Model) {
-	a.largeModel.Set(large)
-	a.smallModel.Set(small)
+func (a *sessionAgent) SetModel(model Model) {
+	a.model.Set(model)
 }
 
 func (a *sessionAgent) SetTools(tools []fantasy.AgentTool) {
@@ -2497,7 +2471,7 @@ func (a *sessionAgent) SetSystemPrompt(systemPrompt string) {
 }
 
 func (a *sessionAgent) Model() Model {
-	return a.largeModel.Get()
+	return a.model.Get()
 }
 
 // convertToToolResult converts a fantasy tool result to a message tool result.

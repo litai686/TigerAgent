@@ -303,8 +303,8 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
-                    "200": {
-                        "description": "OK"
+                    "202": {
+                        "description": "Accepted"
                     },
                     "400": {
                         "description": "Bad Request",
@@ -318,48 +318,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    }
-                }
-            }
-        },
-        "/workspaces/{id}/agent/default-small-model": {
-            "get": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "agent"
-                ],
-                "summary": "Get default small model",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Workspace ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Provider ID",
-                        "name": "provider_id",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "object"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/proto.Error"
                         }
@@ -633,12 +593,118 @@ const docTemplate = `{
                 }
             }
         },
+        "/workspaces/{id}/agent/sessions/{sid}/shell": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Run shell command",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Shell command",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.ShellCommandRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.ShellCommandResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/workspaces/{id}/agent/sessions/{sid}/summarize": {
             "post": {
                 "tags": [
                     "agent"
                 ],
                 "summary": "Summarize session",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/agent/sessions/{sid}/undo": {
+            "post": {
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Undo previous turn",
                 "parameters": [
                     {
                         "type": "string",
@@ -1001,6 +1067,62 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/current-session": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "workspaces"
+                ],
+                "summary": "Set current session for a client",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Client ID (UUID)",
+                        "name": "client_id",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "description": "Current session selection",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.CurrentSession"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/proto.Error"
                         }
@@ -1733,7 +1855,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/github_com_charmbracelet_admAgent_internal_proto.Message"
+                                "$ref": "#/definitions/proto.Message"
                             }
                         }
                     },
@@ -1781,7 +1903,10 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK"
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.PermissionGrantResponse"
+                        }
                     },
                     "400": {
                         "description": "Bad Request",
@@ -2427,7 +2552,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/github_com_charmbracelet_admAgent_internal_proto.Message"
+                                "$ref": "#/definitions/proto.Message"
                             }
                         }
                     },
@@ -2477,8 +2602,109 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/github_com_charmbracelet_admAgent_internal_proto.Message"
+                                "$ref": "#/definitions/proto.Message"
                             }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/skills": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "skills"
+                ],
+                "summary": "List visible skills",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/proto.SkillInfo"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/skills/read": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "skills"
+                ],
+                "summary": "Read skill content",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Read skill request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.ReadSkillRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.ReadSkillResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
                         }
                     },
                     "404": {
@@ -2498,77 +2724,6 @@ const docTemplate = `{
         }
     },
     "definitions": {
-        "catwalk.Model": {
-            "type": "object",
-            "properties": {
-                "can_reason": {
-                    "type": "boolean"
-                },
-                "context_window": {
-                    "type": "integer"
-                },
-                "cost_per_1m_in": {
-                    "type": "number"
-                },
-                "cost_per_1m_in_cached": {
-                    "type": "number"
-                },
-                "cost_per_1m_out": {
-                    "type": "number"
-                },
-                "cost_per_1m_out_cached": {
-                    "type": "number"
-                },
-                "default_max_tokens": {
-                    "type": "integer"
-                },
-                "default_reasoning_effort": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "options": {
-                    "$ref": "#/definitions/catwalk.ModelOptions"
-                },
-                "reasoning_levels": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "supports_attachments": {
-                    "type": "boolean"
-                }
-            }
-        },
-        "catwalk.ModelOptions": {
-            "type": "object",
-            "properties": {
-                "frequency_penalty": {
-                    "type": "number"
-                },
-                "presence_penalty": {
-                    "type": "number"
-                },
-                "provider_options": {
-                    "type": "object",
-                    "additionalProperties": {}
-                },
-                "temperature": {
-                    "type": "number"
-                },
-                "top_k": {
-                    "type": "integer"
-                },
-                "top_p": {
-                    "type": "number"
-                }
-            }
-        },
         "config.Attribution": {
             "type": "object",
             "properties": {
@@ -2603,6 +2758,10 @@ const docTemplate = `{
                 },
                 "matcher": {
                     "description": "Regex pattern tested against the tool name. Empty means match all.",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "Friendly display name shown in the TUI. Falls back to Command when empty.",
                     "type": "string"
                 },
                 "timeout": {
@@ -2733,6 +2892,94 @@ const docTemplate = `{
                 "$ref": "#/definitions/config.MCPConfig"
             }
         },
+        "config.ModelInfo": {
+            "type": "object",
+            "properties": {
+                "can_reason": {
+                    "description": "CanReason indicates the model supports a reasoning/thinking mode.",
+                    "type": "boolean"
+                },
+                "context_window": {
+                    "description": "ContextWindow is the total token window (prompt + completion).",
+                    "type": "integer"
+                },
+                "cost_per_1m_in": {
+                    "description": "CostPer1MIn / CostPer1MOut are used for usage cost estimation.",
+                    "type": "number"
+                },
+                "cost_per_1m_in_cached": {
+                    "description": "CostPer1MInCached / CostPer1MOutCached are the cached-token prices\nused for usage cost estimation when the provider reports cache\ncreation/read token counts.",
+                    "type": "number"
+                },
+                "cost_per_1m_out": {
+                    "type": "number"
+                },
+                "cost_per_1m_out_cached": {
+                    "type": "number"
+                },
+                "default_max_tokens": {
+                    "description": "DefaultMaxTokens caps a single response when the user does not set one.",
+                    "type": "integer"
+                },
+                "default_reasoning_effort": {
+                    "description": "DefaultReasoningEffort is the provider's default reasoning level\n(e.g. \"low\"/\"medium\"/\"high\" for OpenAI reasoning models).",
+                    "type": "string"
+                },
+                "id": {
+                    "description": "ID is the model identifier sent to the provider API. Required.",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "Name is a human-readable label for UI display.",
+                    "type": "string"
+                },
+                "options": {
+                    "description": "Options carries provider-specific extensions.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.ModelInfoOptions"
+                        }
+                    ]
+                },
+                "reasoning_levels": {
+                    "description": "ReasoningLevels enumerates the reasoning levels the model accepts.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "supports_images": {
+                    "description": "SupportsImages indicates the model accepts image inputs.",
+                    "type": "boolean"
+                }
+            }
+        },
+        "config.ModelInfoOptions": {
+            "type": "object",
+            "properties": {
+                "frequency_penalty": {
+                    "type": "number"
+                },
+                "presence_penalty": {
+                    "type": "number"
+                },
+                "provider_options": {
+                    "description": "ProviderOptions is merged into the request/provider options.",
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "temperature": {
+                    "description": "The following optional scalars override the per-request sampling\nparameters when the user has not set them. They mirror the fields\npreviously carried by catwalk's ModelOptions and let a model entry\nin admAgent.json pin sensible defaults (e.g. a reasoning model's\ntemperature) without a vendor catalog.",
+                    "type": "number"
+                },
+                "top_k": {
+                    "type": "integer"
+                },
+                "top_p": {
+                    "type": "number"
+                }
+            }
+        },
         "config.Permissions": {
             "type": "object",
             "properties": {
@@ -2744,26 +2991,11 @@ const docTemplate = `{
                 }
             }
         },
-        "config.Scope": {
-            "type": "integer",
-            "enum": [
-                0,
-                1
-            ],
-            "x-enum-varnames": [
-                "ScopeGlobal",
-                "ScopeWorkspace"
-            ]
-        },
         "config.SelectedModel": {
             "type": "object",
             "properties": {
                 "frequency_penalty": {
                     "type": "number"
-                },
-                "max_tokens": {
-                    "description": "Overrides the default model configuration.",
-                    "type": "integer"
                 },
                 "model": {
                     "description": "The model id as used by the provider API.\nRequired.",
@@ -2800,17 +3032,6 @@ const docTemplate = `{
                 }
             }
         },
-        "config.SelectedModelType": {
-            "type": "string",
-            "enum": [
-                "large",
-                "small"
-            ],
-            "x-enum-varnames": [
-                "SelectedModelTypeLarge",
-                "SelectedModelTypeSmall"
-            ]
-        },
         "config.TUIOptions": {
             "type": "object",
             "properties": {
@@ -2823,8 +3044,23 @@ const docTemplate = `{
                 "diff_mode": {
                     "type": "string"
                 },
+                "language": {
+                    "description": "Language is the UI display language. Supported values are \"en\" and\n\"zh-CN\". An empty value falls back to locale/env detection at startup.",
+                    "type": "string"
+                },
+                "scrollbar": {
+                    "type": "string"
+                },
                 "transparent": {
                     "type": "boolean"
+                }
+            }
+        },
+        "config.ToolGlob": {
+            "type": "object",
+            "properties": {
+                "timeout": {
+                    "$ref": "#/definitions/time.Duration"
                 }
             }
         },
@@ -2850,6 +3086,9 @@ const docTemplate = `{
         "config.Tools": {
             "type": "object",
             "properties": {
+                "glob": {
+                    "$ref": "#/definitions/config.ToolGlob"
+                },
                 "grep": {
                     "$ref": "#/definitions/config.ToolGrep"
                 },
@@ -2874,7 +3113,7 @@ const docTemplate = `{
         "csync.Map-string-config_ProviderConfig": {
             "type": "object"
         },
-        "github_com_charmbracelet_admAgent_internal_config.Config": {
+        "github_com_admAgent_admAgent_internal_config.Config": {
             "type": "object",
             "properties": {
                 "$schema": {
@@ -2895,15 +3134,16 @@ const docTemplate = `{
                 "mcp": {
                     "$ref": "#/definitions/config.MCPs"
                 },
-                "models": {
-                    "description": "We currently only support large/small as values here.",
-                    "type": "object",
-                    "additionalProperties": {
-                        "$ref": "#/definitions/config.SelectedModel"
-                    }
+                "model": {
+                    "description": "ActiveModel is the single model used for all agent work. When unset,\nthe config defaults to the local provider (see resolveActiveModel).",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.SelectedModel"
+                        }
+                    ]
                 },
                 "options": {
-                    "$ref": "#/definitions/github_com_charmbracelet_admAgent_internal_config.Options"
+                    "$ref": "#/definitions/github_com_admAgent_admAgent_internal_config.Options"
                 },
                 "permissions": {
                     "$ref": "#/definitions/config.Permissions"
@@ -2917,13 +3157,10 @@ const docTemplate = `{
                     ]
                 },
                 "recent_models": {
-                    "description": "Recently used models stored in the data directory config.",
-                    "type": "object",
-                    "additionalProperties": {
-                        "type": "array",
-                        "items": {
-                            "$ref": "#/definitions/config.SelectedModel"
-                        }
+                    "description": "RecentModels is the list of recently used models, stored in the data\ndirectory config.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.SelectedModel"
                     }
                 },
                 "tools": {
@@ -2931,7 +3168,7 @@ const docTemplate = `{
                 }
             }
         },
-        "github_com_charmbracelet_admAgent_internal_config.Options": {
+        "github_com_admAgent_admAgent_internal_config.Options": {
             "type": "object",
             "properties": {
                 "attribution": {
@@ -2956,13 +3193,14 @@ const docTemplate = `{
                 "debug_lsp": {
                     "type": "boolean"
                 },
-                "disable_auto_summarize": {
-                    "type": "boolean"
-                },
                 "disable_default_providers": {
                     "type": "boolean"
                 },
                 "disable_metrics": {
+                    "type": "boolean"
+                },
+                "disable_narrative_stop_retry": {
+                    "description": "Anti \"narrate-and-stop\" resilience for small/local models: if the model\nreturns a non-empty finish_reason=\"stop\" with no tool calls and never used\nany tool this run, retry with a nudge that forces it to act.",
                     "type": "boolean"
                 },
                 "disable_notifications": {
@@ -2980,7 +3218,19 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "global_context_paths": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "initialize_as": {
+                    "type": "string"
+                },
+                "max_narrative_stop_retries": {
+                    "type": "integer"
+                },
+                "notification_style": {
                     "type": "string"
                 },
                 "progress": {
@@ -2997,35 +3247,16 @@ const docTemplate = `{
                 }
             }
         },
-        "github_com_charmbracelet_admAgent_internal_proto.Message": {
-            "type": "object",
-            "properties": {
-                "created_at": {
-                    "type": "integer"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "model": {
-                    "type": "string"
-                },
-                "parts": {
-                    "type": "array",
-                    "items": {}
-                },
-                "provider": {
-                    "type": "string"
-                },
-                "role": {
-                    "$ref": "#/definitions/proto.MessageRole"
-                },
-                "session_id": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "integer"
-                }
-            }
+        "github_com_admAgent_admAgent_internal_config.Scope": {
+            "type": "integer",
+            "enum": [
+                0,
+                1
+            ],
+            "x-enum-varnames": [
+                "ScopeGlobal",
+                "ScopeWorkspace"
+            ]
         },
         "lsp.ServerState": {
             "type": "integer",
@@ -3065,7 +3296,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "model": {
-                    "$ref": "#/definitions/catwalk.Model"
+                    "$ref": "#/definitions/config.ModelInfo"
                 },
                 "model_cfg": {
                     "$ref": "#/definitions/config.SelectedModel"
@@ -3084,6 +3315,9 @@ const docTemplate = `{
                 "prompt": {
                     "type": "string"
                 },
+                "run_id": {
+                    "type": "string"
+                },
                 "session_id": {
                     "type": "string"
                 }
@@ -3092,7 +3326,13 @@ const docTemplate = `{
         "proto.AgentSession": {
             "type": "object",
             "properties": {
+                "attached_clients": {
+                    "type": "integer"
+                },
                 "completion_tokens": {
+                    "type": "integer"
+                },
+                "context_tokens": {
                     "type": "integer"
                 },
                 "cost": {
@@ -3121,6 +3361,12 @@ const docTemplate = `{
                 },
                 "title": {
                     "type": "string"
+                },
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.Todo"
+                    }
                 },
                 "updated_at": {
                     "type": "integer"
@@ -3154,7 +3400,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_admAgent_admAgent_internal_config.Scope"
                 }
             }
         },
@@ -3164,11 +3410,8 @@ const docTemplate = `{
                 "model": {
                     "$ref": "#/definitions/config.SelectedModel"
                 },
-                "model_type": {
-                    "$ref": "#/definitions/config.SelectedModelType"
-                },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_admAgent_admAgent_internal_config.Scope"
                 }
             }
         },
@@ -3188,7 +3431,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_admAgent_admAgent_internal_config.Scope"
                 }
             }
         },
@@ -3199,7 +3442,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_admAgent_admAgent_internal_config.Scope"
                 }
             }
         },
@@ -3210,9 +3453,17 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_admAgent_admAgent_internal_config.Scope"
                 },
                 "value": {}
+            }
+        },
+        "proto.CurrentSession": {
+            "type": "object",
+            "properties": {
+                "session_id": {
+                    "type": "string"
+                }
             }
         },
         "proto.Error": {
@@ -3369,6 +3620,36 @@ const docTemplate = `{
                 "MCPStateError"
             ]
         },
+        "proto.Message": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "parts": {
+                    "type": "array",
+                    "items": {}
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "role": {
+                    "$ref": "#/definitions/proto.MessageRole"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "integer"
+                }
+            }
+        },
         "proto.MessageRole": {
             "type": "string",
             "enum": [
@@ -3405,6 +3686,14 @@ const docTemplate = `{
                 },
                 "permission": {
                     "$ref": "#/definitions/proto.PermissionRequest"
+                }
+            }
+        },
+        "proto.PermissionGrantResponse": {
+            "type": "object",
+            "properties": {
+                "resolved": {
+                    "type": "boolean"
                 }
             }
         },
@@ -3459,6 +3748,28 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.ReadSkillRequest": {
+            "type": "object",
+            "properties": {
+                "skill_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.ReadSkillResponse": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "result": {
+                    "$ref": "#/definitions/proto.SkillReadResult"
+                }
+            }
+        },
         "proto.ServerControl": {
             "type": "object",
             "properties": {
@@ -3470,7 +3781,13 @@ const docTemplate = `{
         "proto.Session": {
             "type": "object",
             "properties": {
+                "attached_clients": {
+                    "type": "integer"
+                },
                 "completion_tokens": {
+                    "type": "integer"
+                },
+                "context_tokens": {
                     "type": "integer"
                 },
                 "cost": {
@@ -3481,6 +3798,9 @@ const docTemplate = `{
                 },
                 "id": {
                     "type": "string"
+                },
+                "is_busy": {
+                    "type": "boolean"
                 },
                 "message_count": {
                     "type": "integer"
@@ -3497,8 +3817,121 @@ const docTemplate = `{
                 "title": {
                     "type": "string"
                 },
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.Todo"
+                    }
+                },
                 "updated_at": {
                     "type": "integer"
+                }
+            }
+        },
+        "proto.ShellCommandRequest": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "term_width": {
+                    "type": "integer"
+                }
+            }
+        },
+        "proto.ShellCommandResponse": {
+            "type": "object",
+            "properties": {
+                "exit_code": {
+                    "type": "integer"
+                },
+                "output": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SkillDiscoveryState": {
+            "type": "integer",
+            "enum": [
+                0,
+                1
+            ],
+            "x-enum-varnames": [
+                "SkillStateNormal",
+                "SkillStateError"
+            ]
+        },
+        "proto.SkillInfo": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "user_invocable": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.SkillReadResult": {
+            "type": "object",
+            "properties": {
+                "builtin": {
+                    "type": "boolean"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SkillState": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "state": {
+                    "$ref": "#/definitions/proto.SkillDiscoveryState"
+                }
+            }
+        },
+        "proto.Todo": {
+            "type": "object",
+            "properties": {
+                "active_form": {
+                    "type": "string"
+                },
+                "content": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
                 }
             }
         },
@@ -3514,6 +3947,10 @@ const docTemplate = `{
                 "go_version": {
                     "type": "string"
                 },
+                "pid": {
+                    "description": "Pid is the OS process ID of the running server. It lets a\nclient/upgrader locate and terminate the exact process so it\nreleases its lock on the executable before a binary replacement.",
+                    "type": "integer"
+                },
                 "platform": {
                     "type": "string"
                 },
@@ -3525,8 +3962,11 @@ const docTemplate = `{
         "proto.Workspace": {
             "type": "object",
             "properties": {
+                "client_id": {
+                    "type": "string"
+                },
                 "config": {
-                    "$ref": "#/definitions/github_com_charmbracelet_admAgent_internal_config.Config"
+                    "$ref": "#/definitions/github_com_admAgent_admAgent_internal_config.Config"
                 },
                 "data_dir": {
                     "type": "string"
@@ -3545,6 +3985,13 @@ const docTemplate = `{
                 },
                 "path": {
                     "type": "string"
+                },
+                "skills": {
+                    "description": "Skills carries the snapshot of skill discovery state at workspace\ncreation time. Subsequent updates flow through the SSE event\nstream.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.SkillState"
+                    }
                 },
                 "version": {
                     "type": "string"
@@ -3565,9 +4012,25 @@ const docTemplate = `{
                 1000000,
                 1000000000,
                 60000000000,
+                3600000000000,
+                -9223372036854775808,
+                9223372036854775807,
+                1,
+                1000,
+                1000000,
+                1000000000,
+                60000000000,
                 3600000000000
             ],
             "x-enum-varnames": [
+                "minDuration",
+                "maxDuration",
+                "Nanosecond",
+                "Microsecond",
+                "Millisecond",
+                "Second",
+                "Minute",
+                "Hour",
                 "minDuration",
                 "maxDuration",
                 "Nanosecond",

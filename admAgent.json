@@ -51,14 +51,8 @@
       ]
     }
   },
-  "models": {
-    "large": {
-      "provider": "local",
-      "model": "localModel"
-    },
-    "small": {
-      "provider": "local",
-      "model": "localModel"
-    }
+  "model": {
+    "provider": "local",
+    "model": "localModel"
   }
 }

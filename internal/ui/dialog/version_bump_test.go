@@ -104,7 +104,7 @@ func TestModelItem_MutatorsBumpVersion(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	prov := config.ProviderConfig{ID: "openai", Name: "OpenAI"}
 	model := config.ModelInfo{ID: "gpt-4", Name: "GPT-4"}
-	item := NewModelItem(&sty, prov, model, ModelTypeLarge, true)
+	item := NewModelItem(&sty, prov, model, true)
 
 	requireBump(t, "SetFocused[true]", item, func() {
 		item.SetFocused(true)
