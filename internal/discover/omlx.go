@@ -65,6 +65,9 @@ func (e *omlxEnricher) EnrichModels(ctx context.Context, cfg Config, resolver Re
 		if models[i].DefaultMaxTokens == 0 && meta.MaxTokens != nil {
 			models[i].DefaultMaxTokens = *meta.MaxTokens
 		}
+		if models[i].MaxOutputTokens == 0 && meta.MaxTokens != nil {
+			models[i].MaxOutputTokens = *meta.MaxTokens
+		}
 	}
 
 	return models, nil

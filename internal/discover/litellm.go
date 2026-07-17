@@ -73,6 +73,9 @@ func (e *litellmEnricher) EnrichModels(ctx context.Context, cfg Config, resolver
 		if models[i].DefaultMaxTokens == 0 && meta.MaxOutputTokens != nil {
 			models[i].DefaultMaxTokens = *meta.MaxOutputTokens
 		}
+		if models[i].MaxOutputTokens == 0 && meta.MaxOutputTokens != nil {
+			models[i].MaxOutputTokens = *meta.MaxOutputTokens
+		}
 		if models[i].CostPer1MIn == 0 && meta.InputCostPerToken != nil {
 			models[i].CostPer1MIn = *meta.InputCostPerToken * 1_000_000
 		}

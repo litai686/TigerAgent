@@ -115,7 +115,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	// here — after configureProviders — so unit tests that call
 	// configureProviders directly stay deterministic and so reloads re-add
 	// them. See injectCustomProviders.
-	cfg.injectCustomProviders()
+	cfg.injectCustomProviders(store)
 
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured")
@@ -364,9 +364,13 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 // in the unit tests stay deterministic and the DisableDefaultProviders "no
 // custom providers" guard keeps its intended meaning.
 //
-// Unlike file-configured providers, custom providers are not auto-discovered;
-// they use the explicitly listed models from custom_providers.go.
-func (c *Config) injectCustomProviders() {
+// The code-defined provider is the single source of truth: it is set
+// unconditionally (overwriting any same-ID entry loaded from disk), and any
+// stale on-disk copy of a code-defined provider is stripped so a rebuilt
+// binary that changes CustomProviders() always wins after a restart. Unlike
+// file-configured providers, custom providers are not auto-discovered; they
+// use the explicitly listed models from custom_providers.go.
+func (c *Config) injectCustomProviders(store *ConfigStore) {
 	for id, pc := range CustomProviders() {
 		pc.ID = id
 		pc.Name = cmp.Or(pc.Name, id)
@@ -385,7 +389,18 @@ func (c *Config) injectCustomProviders() {
 			continue
 		}
 		pc.ExtraParams = make(map[string]string)
+		// Code wins: overwrite any same-ID provider loaded from disk.
 		c.Providers.Set(id, pc)
+		// Strip a stale on-disk copy of this code-defined provider so it
+		// does not linger (and leak its api key) after a rebuild that
+		// changes the model list. Guarded so we only touch disk when the
+		// field actually exists. writeMu is held by both callers (Load and
+		// reload), so the auto-reload triggered here is a no-op.
+		if store != nil && store.hasConfigField(ScopeGlobal, "providers."+id) {
+			if err := store.RemoveConfigField(ScopeGlobal, "providers."+id); err != nil {
+				slog.Warn("Failed to clear stale on-disk custom provider", "provider", id, "error", err)
+			}
+		}
 	}
 }
 
@@ -399,6 +414,7 @@ func discoverToModelInfo(models []discover.Model) []ModelInfo {
 			Name:                   m.Name,
 			ContextWindow:          m.ContextWindow,
 			DefaultMaxTokens:       m.DefaultMaxTokens,
+			MaxOutputTokens:        m.MaxOutputTokens,
 			DefaultReasoningEffort: m.DefaultReasoningEffort,
 			ReasoningLevels:        m.ReasoningLevels,
 			SupportsImages:         m.SupportsImages,

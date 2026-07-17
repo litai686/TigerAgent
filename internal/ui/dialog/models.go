@@ -263,7 +263,12 @@ func (m *Models) setProviderItems() error {
 
 	var selectedItemID string
 	currentModel := cfg.ActiveModel
-	recentItems := cfg.RecentModels
+	// Snapshot the on-disk length so we can tell whether the recent list
+	// changed (after dedup + dropping models no longer in the catalog) and
+	// needs to be written back. Deduping here keeps the menu from rendering
+	// duplicate "recently used" entries when the persisted list is stale.
+	originalRecentLen := len(cfg.RecentModels)
+	recentItems := dedupRecentModels(cfg.RecentModels)
 
 	// itemsMap contains the keys of added model items.
 	itemsMap := make(map[string]*ModelItem)
@@ -314,7 +319,7 @@ func (m *Models) setProviderItems() error {
 			}
 		}
 
-		if len(validRecentItems) != len(recentItems) {
+		if len(validRecentItems) != originalRecentLen {
 			// FIXME: Does this need to be here? Is it mutating the config during a read?
 			if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, "recent_models", validRecentItems); err != nil {
 				return fmt.Errorf("failed to update recent models: %w", err)
@@ -348,4 +353,21 @@ func modelKey(providerID, modelID string) string {
 		return ""
 	}
 	return providerID + ":" + modelID
+}
+
+// dedupRecentModels returns items with duplicate (provider, model) entries
+// removed, preserving the first (most-recent) occurrence in order. Empty
+// entries are dropped.
+func dedupRecentModels(items []config.SelectedModel) []config.SelectedModel {
+	seen := make(map[string]bool, len(items))
+	out := make([]config.SelectedModel, 0, len(items))
+	for _, it := range items {
+		key := modelKey(it.Provider, it.Model)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, it)
+	}
+	return out
 }

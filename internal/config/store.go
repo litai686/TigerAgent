@@ -611,6 +611,21 @@ func (s *ConfigStore) captureStalenessSnapshot(paths []string) {
 	s.CaptureStalenessSnapshot(paths)
 }
 
+// hasConfigField reports whether the given JSON-path key exists in the config
+// file for scope. It is used to avoid needless disk writes when clearing
+// stale on-disk copies of code-defined providers.
+func (s *ConfigStore) hasConfigField(scope Scope, key string) bool {
+	path, err := s.configPath(scope)
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return gjson.GetBytes(data, key).Exists()
+}
+
 // ReloadFromDisk re-runs the config load/merge flow and updates the in-memory
 // config atomically. It rebuilds the staleness snapshot after successful reload.
 // On failure, the store state is rolled back to its previous state.
@@ -675,7 +690,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	}
 
 	// Re-inject source-defined custom providers (keys never touch disk).
-	cfg.injectCustomProviders()
+	cfg.injectCustomProviders(s)
 
 	// Save current state for potential rollback
 	oldConfig := s.Config()

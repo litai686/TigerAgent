@@ -25,6 +25,9 @@ type Model struct {
 	ContextWindow int64 `json:"context_window,omitempty"`
 	// DefaultMaxTokens caps a single response when not set by the user.
 	DefaultMaxTokens int64 `json:"default_max_tokens,omitempty"`
+	// MaxOutputTokens is the hard ceiling on a single response's length
+	// for this model, as enforced by the provider.
+	MaxOutputTokens int64 `json:"max_output_tokens,omitempty"`
 	// DefaultReasoningEffort is the provider's default reasoning level.
 	DefaultReasoningEffort string `json:"default_reasoning_effort,omitempty"`
 	// ReasoningLevels enumerates the reasoning levels the model accepts.

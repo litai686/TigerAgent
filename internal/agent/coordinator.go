@@ -240,6 +240,11 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 		} else {
 			maxTokens = 8192
 		}
+		// Cap at the model's hard output limit when the 30% derivation
+		// overshoots it (providers reject max_tokens above their ceiling).
+		if limit := model.ModelInfo.MaxOutputTokens; limit > 0 && maxTokens > limit {
+			maxTokens = limit
+		}
 	}
 
 	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg)
