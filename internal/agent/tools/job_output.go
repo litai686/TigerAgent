@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"strings"
+	"time"
 
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/shell"
@@ -12,6 +13,15 @@ import (
 
 const (
 	JobOutputToolName = "job_output"
+
+	// jobOutputMaxWait caps how long a single job_output call with wait=true
+	// will block for the background shell to finish. Without this cap the call
+	// inherits the 10-minute toolExecutionTimeout and a long-running job (dev
+	// server, build watch) blocks the whole agent loop until the user
+	// interrupts. 30s is enough for short commands to complete while keeping
+	// long-running jobs responsive: the caller gets current output plus a
+	// "still running" hint and can poll again.
+	jobOutputMaxWait = 30 * time.Second
 )
 
 //go:embed job_output.md
@@ -45,8 +55,18 @@ func NewJobOutputTool() fantasy.AgentTool {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("background shell not found: %s", params.ShellID)), nil
 			}
 
+			waitTimedOut := false
 			if params.Wait {
-				bgShell.WaitContext(ctx)
+				waitCtx, waitCancel := context.WithTimeout(ctx, jobOutputMaxWait)
+				completed := bgShell.WaitContext(waitCtx)
+				waitCancel()
+				// If the parent context was cancelled (e.g. user interrupted
+				// the turn), bail out immediately rather than returning stale
+				// output that the model might act on.
+				if ctx.Err() != nil {
+					return fantasy.NewTextErrorResponse("job_output cancelled"), nil
+				}
+				waitTimedOut = !completed
 			}
 
 			stdout, stderr, done, err := bgShell.GetOutput()
@@ -68,6 +88,8 @@ func NewJobOutputTool() fantasy.AgentTool {
 						outputParts = append(outputParts, fmt.Sprintf("Exit code %d", exitCode))
 					}
 				}
+			} else if waitTimedOut {
+				outputParts = append(outputParts, fmt.Sprintf("(job still running after %s; call job_output again later to check progress)", jobOutputMaxWait))
 			}
 
 			output := strings.Join(outputParts, "\n")
