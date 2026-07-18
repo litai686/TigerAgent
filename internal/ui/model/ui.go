@@ -229,6 +229,13 @@ type UI struct {
 	// Editor components
 	textarea textarea.Model
 
+	// pasteDedup tracks text recently inserted via KeyPressMsg so that
+	// handlePasteMsg can drop a bracketed-paste that duplicates an IME
+	// commit the terminal already delivered as key presses. Windows
+	// Terminal / ConPTY occasionally double-deliver IME commits this way.
+	lastKeyPressText string
+	lastKeyPressTime time.Time
+
 	// Attachment list
 	attachments *attachments.Attachments
 
@@ -2164,7 +2171,12 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				prevHeight := m.textarea.Height()
 				m.textarea.InsertRune('\n')
 				m.closeCompletions()
-				cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
+				// Newline was inserted manually above; only reconcile height.
+				// Passing msg to updateTextareaWithPrevHeight would re-feed it
+				// to textarea.Update and insert a second newline.
+				if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 			case key.Matches(msg, m.keyMap.Editor.HistoryPrev):
 				cmd := m.handleHistoryUp(msg)
 				if cmd != nil {
@@ -2224,6 +2236,20 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 				prevHeight := m.textarea.Height()
 				cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
+
+				// Record inserted text for paste dedup. Only non-empty text
+				// actually inserted by textarea.Update counts; accumulate
+				// within the dedup window so multi-rune IME commits match a
+				// single following PasteMsg.
+				if t := msg.Text; t != "" {
+					now := time.Now()
+					if now.Sub(m.lastKeyPressTime) < pasteDedupWindow {
+						m.lastKeyPressText += t
+					} else {
+						m.lastKeyPressText = t
+					}
+					m.lastKeyPressTime = now
+				}
 
 				// Bang mode: enter when "!" is typed at the start of the
 				// prompt, optionally preceded by whitespace (either on an
@@ -3977,10 +4003,42 @@ func (m *UI) checkBangModeAfterPaste() {
 	m.setEditorPrompt(yolo)
 }
 
+// pasteDedupWindow is the time window within which a PasteMsg whose content
+// matches text just inserted via KeyPressMsg is treated as a duplicate
+// delivery of the same IME commit and dropped. Windows Terminal / ConPTY
+// occasionally emit the same committed text both as raw key presses (outside
+// the bracketed-paste window, so ultraviolet turns them into KeyPressMsg)
+// and as a bracketed-paste sequence (PasteMsg); ultraviolet cannot dedupe
+// across the paste-window boundary, so we guard here.
+const pasteDedupWindow = 300 * time.Millisecond
+
+// isDuplicatePaste reports whether content was very likely already inserted
+// via recent KeyPressMsg events. See pasteDedupWindow for the rationale.
+func (m *UI) isDuplicatePaste(content string) bool {
+	if content == "" || m.lastKeyPressText == "" {
+		return false
+	}
+	if time.Since(m.lastKeyPressTime) > pasteDedupWindow {
+		return false
+	}
+	if m.lastKeyPressText != content {
+		return false
+	}
+	return strings.HasSuffix(m.textarea.Value(), content)
+}
+
 // handlePasteMsg handles a paste message.
 func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 	// Normalize \r\n before the textarea sanitizer sees it.
 	msg.Content = strings.ReplaceAll(msg.Content, "\r\n", "\n")
+
+	// Drop a paste that duplicates text just inserted by KeyPressMsg. This
+	// prevents the symptom where a terminal double-delivers an IME commit
+	// (once as key presses, once as bracketed-paste) and the prompt ends up
+	// with the text twice, e.g. typing "你好" shows "你好你好".
+	if m.isDuplicatePaste(msg.Content) {
+		return nil
+	}
 
 	if m.dialog.HasDialogs() {
 		return m.handleDialogMsg(msg)
