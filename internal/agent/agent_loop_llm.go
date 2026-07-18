@@ -64,6 +64,69 @@ func derefMaxTokens(p *int64) int64 {
 	return *p
 }
 
+// errOutputDegraded is a sentinel returned by the streaming handlers when the
+// model's generation is detected as degraded: it keeps emitting output
+// (typically reasoning) without ever yielding a usable result such as text or a
+// tool call. Returning it interrupts the SSE stream immediately; the loop turns
+// it into a graceful end-of-turn rather than a hard error, so a stuck model
+// cannot burn its entire output budget (e.g. 65k tokens) for zero useful work.
+// It is a plain error (not *llm.Error), so client.Stream will not retry it.
+var errOutputDegraded = errors.New("agent loop: output degradation detected")
+
+// outputDegradationMaxChars bounds how much raw output (reasoning + text) a
+// single step may emit without producing any usable result (text or a tool
+// call) before we treat the generation as degraded. A healthy step reaches a
+// conclusion or acts well before this; a model that rambles tens of thousands
+// of characters of reasoning and still emits neither is looping (see the
+// 12-minute, 65536-token, 0-text, 0-tool-call incident). 32768 chars ≈ 8–16k
+// tokens depending on language — generous for real long-reasoning models, a
+// tiny fraction of the 65k output cap that was being wasted.
+const outputDegradationMaxChars = 32768
+
+// outputDegradationWindowChars is the size of the trailing window the
+// degradation detector compares against earlier output to spot a verbatim
+// repeat (the model echoing itself). A 2048-char exact repeat is almost always
+// a genuine loop, so this catches stuck generations far sooner than the hard
+// char cap above.
+const outputDegradationWindowChars = 2048
+
+// outputDegradationDetector watches a single step's streamed output and reports
+// when it has become degenerate: the model keeps emitting output yet never
+// reaches a usable result, or its recent output is a verbatim repeat of what it
+// already produced. usableResult should be true the moment the step yields text
+// or starts a tool call, which suppresses detection so legitimate long answers
+// are never aborted.
+type outputDegradationDetector struct {
+	buf strings.Builder
+}
+
+// feed appends a chunk of newly streamed output (reasoning or text). usable
+// reports whether the step has already produced a usable result (text or a tool
+// call). It returns true when the generation should be considered degraded.
+func (d *outputDegradationDetector) feed(chunk string, usable bool) bool {
+	if usable {
+		// A real result appeared: never abort a step that is actually
+		// producing output. Stop tracking so a long preamble of reasoning
+		// cannot carry over and trip the cap later.
+		d.buf.Reset()
+		return false
+	}
+	d.buf.WriteString(chunk)
+	n := d.buf.Len()
+	if n >= outputDegradationMaxChars {
+		return true
+	}
+	if n >= 2*outputDegradationWindowChars {
+		s := d.buf.String()
+		win := s[n-outputDegradationWindowChars:]
+		prefix := s[:n-outputDegradationWindowChars]
+		if strings.Contains(prefix, win) {
+			return true
+		}
+	}
+	return false
+}
+
 // runMainLoopWithLLM is the Phase 1 agentic loop. It replaces fantasy.Agent:
 // it drives our own config-driven, OpenAI-compatible llm.Client, executes the
 // registered fantasy.AgentTool tools, re-injects their results, and repeats
@@ -154,6 +217,7 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	sentMsgLen := len(messages)
 	var prevRecall int64
 
+stepLoop:
 	for stepIdx := 0; stepIdx < maxAgentSteps; stepIdx++ {
 		// ---- PrepareStep equivalent ----
 		// Fold any queued follow-up prompts into this turn.
@@ -297,10 +361,19 @@ func (a *sessionAgent) runMainLoopWithLLM(
 		pendingToolCalls := map[string]llm.ToolCall{}
 		stepToolCallOrder := []string{}
 		var stepText strings.Builder
+		// Per-step output-degradation watchdog. It accumulates the step's
+		// streamed output (reasoning + text) and trips the moment the model is
+		// clearly rambling without producing anything usable. The handlers
+		// below feed it and abort the stream with errOutputDegraded when it
+		// fires (see the client.Stream handling further down).
+		det := &outputDegradationDetector{}
 
 		handlers := llm.Handlers{
 			ReasoningDelta: func(_ string, text string) error {
 				(*currentAssistant).AppendReasoningContent(text)
+				if det.feed(text, stepText.Len() > 0 || len(stepToolCallOrder) > 0) {
+					return errOutputDegraded
+				}
 				return a.messages.Update(genCtx, **currentAssistant)
 			},
 			TextDelta: func(_ string, text string) error {
@@ -310,6 +383,9 @@ func (a *sessionAgent) runMainLoopWithLLM(
 				(*currentAssistant).AppendContent(text)
 				stepText.WriteString(text)
 				totalText.WriteString(text)
+				if det.feed(text, stepText.Len() > 0 || len(stepToolCallOrder) > 0) {
+					return errOutputDegraded
+				}
 				return a.messages.Update(genCtx, **currentAssistant)
 			},
 			ToolInputStart: func(id string, toolName string) error {
@@ -414,6 +490,27 @@ func (a *sessionAgent) runMainLoopWithLLM(
 			"nudges", len(nudges))
 
 		if err := client.Stream(stepCtx, req, handlers); err != nil {
+			if errors.Is(err, errOutputDegraded) {
+				// The model produced a large volume of output (typically
+				// reasoning) without ever yielding text or a tool call — it is
+				// looping / rambling. End the turn now instead of letting it
+				// burn its entire output budget for zero useful work. Drop the
+				// dangling assistant message (it carries only reasoning) so the
+				// session doesn't keep a confusing "thinking…" bubble with no
+				// conclusion.
+				slog.Warn("Agent loop: detected output degradation, ending turn",
+					"step", stepIdx+1, "model", modelID,
+					"output_chars", det.buf.Len(),
+					"text_bytes", stepText.Len(),
+					"tool_calls", len(stepToolCallOrder))
+				if *currentAssistant != nil {
+					if delErr := a.messages.Delete(genCtx, (*currentAssistant).ID); delErr != nil {
+						slog.Warn("Agent loop: failed to delete degraded assistant message", "error", delErr)
+					}
+					*currentAssistant = nil
+				}
+				break stepLoop
+			}
 			if isContextOverflowError(err) {
 				slog.Warn("Agent loop: provider rejected request as context overflow; forcing summarization and retry",
 					"step", stepIdx+1, "model", modelID, "error", err.Error())
