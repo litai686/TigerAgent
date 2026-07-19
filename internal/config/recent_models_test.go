@@ -151,3 +151,43 @@ func TestUpdatePreferredModel_ReplacesActiveAndAppendsRecents(t *testing.T) {
 	require.Len(t, store.Config().RecentModels, 3)
 	require.Equal(t, another, store.Config().RecentModels[0])
 }
+
+// TestConfig_UnmarshalRecentModelsToleratesObject verifies that a config file
+// which stores recent_models as a JSON object (instead of the expected array)
+// does not abort loading: the malformed field is dropped and the rest of the
+// config still parses.
+func TestConfig_UnmarshalRecentModelsToleratesObject(t *testing.T) {
+	t.Parallel()
+
+	data := []byte(`{
+		"model": {"model": "gpt-4o", "provider": "openai"},
+		"recent_models": {"model": "gpt-4o", "provider": "openai"},
+		"providers": {
+			"openai": {"base_url": "https://api.openai.com/v1", "models": [{"id": "gpt-4o"}]}
+		}
+	}`)
+
+	var cfg Config
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	require.Nil(t, cfg.RecentModels)
+	require.Equal(t, "gpt-4o", cfg.ActiveModel.Model)
+	require.Equal(t, "openai", cfg.ActiveModel.Provider)
+}
+
+// TestConfig_UnmarshalRecentModelsStillParsesArray verifies that a valid array
+// form continues to be parsed normally.
+func TestConfig_UnmarshalRecentModelsStillParsesArray(t *testing.T) {
+	t.Parallel()
+
+	data := []byte(`{
+		"recent_models": [
+			{"model": "gpt-4o", "provider": "openai"},
+			{"model": "claude", "provider": "anthropic"}
+		]
+	}`)
+
+	var cfg Config
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	require.Len(t, cfg.RecentModels, 2)
+	require.Equal(t, "anthropic", cfg.RecentModels[1].Provider)
+}

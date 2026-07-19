@@ -3,6 +3,7 @@ package config
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/admAgent/admAgent/internal/csync"
 	"github.com/invopop/jsonschema"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const (
@@ -582,6 +585,32 @@ type Config struct {
 	Hooks map[string][]HookConfig `json:"hooks,omitempty" jsonschema:"description=User-defined shell commands that fire on hook events (e.g. PreToolUse)"`
 
 	Agents map[string]Agent `json:"-"`
+}
+
+// UnmarshalJSON decodes a Config, tolerating a malformed "recent_models"
+// field. Historically recent_models is a JSON array of SelectedModel. If a
+// config file stores it as a JSON object (or any other non-array type) the
+// standard unmarshal would fail the entire load. To stay resilient we drop a
+// non-array recent_models instead of aborting startup.
+func (c *Config) UnmarshalJSON(data []byte) error {
+	// If recent_models is present but not a JSON array, strip it before
+	// decoding so the standard unmarshaler never sees the malformed value.
+	if raw := gjson.GetBytes(data, "recent_models"); raw.Exists() && !raw.IsArray() {
+		stripped, err := sjson.Delete(string(data), "recent_models")
+		if err == nil {
+			data = []byte(stripped)
+		}
+	}
+
+	// plain aliases Config without its methods, so this call uses the
+	// standard struct unmarshaling rather than recursing into this method.
+	type plain Config
+	aux := plain{}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*c = Config(aux)
+	return nil
 }
 
 // cloneForWrite returns a copy of c that the store's typed field mutators
