@@ -11,6 +11,10 @@ import (
 // to the global config file on first launch when no config exists yet. It points
 // admAgent at a local OpenAI-compatible server listening on 127.0.0.1:1010.
 const defaultLocalConfigJSON = `{
+  "model": {
+    "provider": "local",
+    "model": "localModel"
+  },
   "providers": {
     "local": {
       "type": "openai-compat",
@@ -24,16 +28,6 @@ const defaultLocalConfigJSON = `{
           "default_max_tokens": 35535
         }
       ]
-    }
-  },
-  "models": {
-    "large": {
-      "provider": "local",
-      "model": "localModel"
-    },
-    "small": {
-      "provider": "local",
-      "model": "localModel"
     }
   }
 }`
