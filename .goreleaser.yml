@@ -4,25 +4,6 @@ version: 2
 
 project_name: admAgent
 
-includes:
-  - from_url:
-      url: charmbracelet/meta/main/notarize.yaml
-
-metadata:
-  mod_timestamp: "{{ .CommitTimestamp }}"
-  license: "FSL-1.1-MIT"
-  homepage: "https://charm.sh/admAgent"
-  description: "A powerful terminal-based AI assistant for developers, providing intelligent coding assistance directly in your terminal."
-  full_description: "A powerful terminal-based AI assistant for developers, providing intelligent coding assistance directly in your terminal."
-  maintainers:
-    - "kujtimiihoxha <kujtim@charm.sh>"
-    - "caarlos0 <carlos@charm.sh>" # for aur
-
-nightly:
-  publish_release: true
-  keep_single_release: true
-  version_template: "{{ incminor .Version }}-nightly"
-
 snapshot:
   version_template: "0.0.0-{{ .Timestamp }}"
 
@@ -83,7 +64,7 @@ checksum:
 
 changelog:
   sort: asc
-  disable: "{{ .IsNightly }}"
+  disable: "false"
   use: github
   filters:
     exclude:
@@ -127,6 +108,3 @@ changelog:
 
 release:
   prerelease: auto
-  footer:
-    from_url:
-      url: https://raw.githubusercontent.com/charmbracelet/meta/main/footer.md
