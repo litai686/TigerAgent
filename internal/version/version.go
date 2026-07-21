@@ -23,7 +23,7 @@ var (
 
 func init() {
 	if Version == "" {
-		Version = "v0.1.1"
+		Version = "v0.1.2"
 		if out, err := exec.Command("git", "rev-parse", "--short=6", "HEAD").Output(); err == nil {
 			hash := strings.TrimSpace(string(out))
 			Version += "-" + hash
