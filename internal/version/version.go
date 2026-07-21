@@ -23,11 +23,17 @@ var (
 
 func init() {
 	if Version == "" {
-		Version = "v0.1.2"
+		Version = "v0.1.3"
 		if out, err := exec.Command("git", "rev-parse", "--short=6", "HEAD").Output(); err == nil {
 			hash := strings.TrimSpace(string(out))
 			Version += "-" + hash
 		}
+	} else if Commit != "" && Commit != "unknown" && !strings.Contains(Version, "-") {
+		short := Commit
+		if len(short) > 7 {
+			short = short[:7]
+		}
+		Version += "-" + short
 	}
 	if BuildID == "" {
 		BuildID = deriveBuildID()
