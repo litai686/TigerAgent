@@ -2,14 +2,15 @@ package version
 
 import (
 	"os"
+	"os/exec"
 	"strconv"
+	"strings"
 )
 
-// Version is the application version. It is a plain global string of the
-// form "v0.0.1-<short-git-hash>" and is written into this file at build
-// time by build.ps1 (Windows) / build.sh (Linux, macOS). The committed
-// default below is used for `go run` / `go build` without the scripts.
-var Version = "v0.0.2"
+// Version is the application version. In CI/release builds it is set via
+// ldflags (-X github.com/admAgent/admAgent/internal/version.Version=...).
+// For local builds it is derived in init() as "v0.0.2-<git-short-hash>".
+var Version string
 
 var (
 	Commit = "unknown"
@@ -21,7 +22,13 @@ var (
 )
 
 func init() {
-	// Derive BuildID when not set via ldflags.
+	if Version == "" {
+		Version = "v0.1.1"
+		if out, err := exec.Command("git", "rev-parse", "--short=6", "HEAD").Output(); err == nil {
+			hash := strings.TrimSpace(string(out))
+			Version += "-" + hash
+		}
+	}
 	if BuildID == "" {
 		BuildID = deriveBuildID()
 	}
