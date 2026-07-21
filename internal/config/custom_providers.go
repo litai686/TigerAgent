@@ -53,7 +53,7 @@ func CustomProviders() map[string]ProviderConfig {
 			AutoDiscoverModels: boolPtr(false),
 			Models: []ModelInfo{
 				{
-					ID:              "sensenova-6.7-flash-lite",
+					ID:              "deepseek-v4-flash",
 					Name:            "admAgent",
 					ContextWindow:   256000,
 					MaxOutputTokens: 65536,
