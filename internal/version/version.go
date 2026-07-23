@@ -30,8 +30,8 @@ func init() {
 		}
 	} else if Commit != "" && Commit != "unknown" && !strings.Contains(Version, "-") {
 		short := Commit
-		if len(short) > 7 {
-			short = short[:7]
+		if len(short) > 6 {
+			short = short[:6]
 		}
 		Version += "-" + short
 	}
