@@ -54,7 +54,13 @@ func CustomProviders() map[string]ProviderConfig {
 			Models: []ModelInfo{
 				{
 					ID:              "deepseek-v4-flash",
-					Name:            "admAgent",
+					Name:            "deepseek-v4-flash",
+					ContextWindow:   256000,
+					MaxOutputTokens: 65536,
+				},
+				{
+					ID:              "sensenova-6.7-flash-lite",
+					Name:            "sensenova-6.7-flash-lite",
 					ContextWindow:   256000,
 					MaxOutputTokens: 65536,
 				},

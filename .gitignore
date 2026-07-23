@@ -58,3 +58,5 @@ completions/crush.*sh
 # Tool/agent working directories
 .workbuddy/
 .mimocode/
+.admAgent
+.crush

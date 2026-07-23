@@ -9,7 +9,7 @@ import (
 
 // Version is the application version. In CI/release builds it is set via
 // ldflags (-X github.com/admAgent/admAgent/internal/version.Version=...).
-// For local builds it is derived in init() as "v0.0.2-<git-short-hash>".
+// For local builds it is derived in init() as "0.0.2-<git-short-hash>".
 var Version string
 
 var (
@@ -23,7 +23,7 @@ var (
 
 func init() {
 	if Version == "" {
-		Version = "v0.1.3"
+		Version = "0.1.3"
 		if out, err := exec.Command("git", "rev-parse", "--short=6", "HEAD").Output(); err == nil {
 			hash := strings.TrimSpace(string(out))
 			Version += "-" + hash
