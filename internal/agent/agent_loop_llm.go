@@ -190,6 +190,11 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// used any tool at all this run (actedThisRun stays false), because a stop
 	// after genuine tool use is a legitimate "summarize results" finish.
 	narrativeStopRetries := 0
+	// todoCompleteRetries tracks retries when the model tries to stop with a
+	// narrative answer while there are still incomplete (pending/in_progress) todos.
+	// The model should call the todos tool to mark completed items before finishing.
+	todoCompleteRetries := 0
+	const maxTodoCompleteRetries = 2
 	actedThisRun := false
 	narrativeMax := a.maxNarrativeStopRetries
 	if narrativeMax <= 0 {
@@ -677,15 +682,42 @@ stepLoop:
 					RawText: "You stopped and replied with text but called no tools. As a coding agent you must actually execute tools (read files, search, run shell, edit code) to complete the task — do not just describe what to do. To fetch a URL or web content, use the fetch tool; never run curl via bash. Continue now by calling the appropriate tool.",
 				}}
 				continue
-			} else if !a.disableNarrativeStopRetry &&
-				stepText.Len() > 0 && len(stepToolCallOrder) == 0 && !actedThisRun {
-				slog.Warn("Agent loop: model repeatedly returned narrative stop without tools, ending turn",
-					"attempts", narrativeStopRetries, "model", modelID, "step", stepIdx+1)
+		} else if !a.disableNarrativeStopRetry &&
+			stepText.Len() > 0 && len(stepToolCallOrder) == 0 && !actedThisRun {
+			slog.Warn("Agent loop: model repeatedly returned narrative stop without tools, ending turn",
+				"attempts", narrativeStopRetries, "model", modelID, "step", stepIdx+1)
+		}
+		// Check for incomplete todos: if the model is trying to finish (stop)
+		// but there are pending or in_progress todos, nudge it to update them first.
+		// This prevents the common issue where the model completes all work but
+		// forgets to mark todos as completed, leaving the UI showing 0/N.
+		if session.HasIncompleteTodos(currentSession.Todos) && todoCompleteRetries < maxTodoCompleteRetries {
+			todoCompleteRetries++
+			// Build a summary of incomplete todos for the nudge message.
+			var incompleteList []string
+			for _, td := range currentSession.Todos {
+				if td.Status != session.TodoStatusCompleted {
+					incompleteList = append(incompleteList, fmt.Sprintf("- [%s] %s", td.Status, td.Content))
+				}
 			}
-			slog.Info("Agent loop: ending turn",
-				"finish_reason", lastStep.Response.FinishReason,
-				"steps", stepIdx+1, "model", modelID)
-			endTurn = true
+			slog.Warn("Agent loop: model stopping with incomplete todos, nudging to update todo status",
+				"attempt", todoCompleteRetries, "model", modelID, "step", stepIdx+1,
+				"incomplete_count", len(incompleteList))
+			nudges = []llm.Message{{
+				Role:    llm.RoleUser,
+				RawText: fmt.Sprintf("You have incomplete todo items that should be updated before finishing:\n%s\n\nPlease call the todos tool now to mark completed items as 'completed' and any currently-in-progress items appropriately. This ensures the task tracker accurately reflects your work.", strings.Join(incompleteList, "\n")),
+			}}
+			continue
+		}
+		if session.HasIncompleteTodos(currentSession.Todos) {
+			slog.Warn("Agent loop: ending turn with incomplete todos",
+				"model", modelID, "step", stepIdx+1,
+				"total_todos", len(currentSession.Todos))
+		}
+		slog.Info("Agent loop: ending turn",
+			"finish_reason", lastStep.Response.FinishReason,
+			"steps", stepIdx+1, "model", modelID)
+		endTurn = true
 		default:
 			slog.Info("Agent loop: ending turn",
 				"finish_reason", lastStep.Response.FinishReason,
