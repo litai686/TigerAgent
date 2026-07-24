@@ -14,7 +14,7 @@ import (
 )
 
 // DefaultStatusTTL is the default time-to-live for status messages.
-const DefaultStatusTTL = 5 * time.Second
+const DefaultStatusTTL = 3 * time.Second
 
 // Status is the status bar and help model.
 type Status struct {

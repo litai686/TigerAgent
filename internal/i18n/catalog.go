@@ -334,5 +334,10 @@ var catalog = map[Language]map[string]string{
 		"Task":                           "任务",
 		"Prompt":                         "提示",
 		"Configured":                     "已配置",
+
+		// --- Clipboard copy messages ---
+		"Selected text copied to clipboard":                  "已复制选中文本到剪贴板",
+		"Message copied to clipboard":                        "已复制消息到剪贴板",
+		"Tool content copied to clipboard":                   "已复制工具内容到剪贴板",
 	},
 }

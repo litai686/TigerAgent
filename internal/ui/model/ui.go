@@ -4470,7 +4470,7 @@ func (m *UI) copyChatHighlight() tea.Cmd {
 	text := m.chat.HighlightContent()
 	return common.CopyToClipboardWithCallback(
 		text,
-		"Selected text copied to clipboard",
+		i18n.S("Selected text copied to clipboard"),
 		func() tea.Msg {
 			m.chat.ClearMouse()
 			return nil
