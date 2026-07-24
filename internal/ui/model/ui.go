@@ -878,7 +878,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// editor layout area, above the textarea.
 		if msg.Button == 1 && len(m.attachments.List()) > 0 && msg.Y == m.layout.editor.Min.Y {
 			relX := msg.X - m.layout.editor.Min.X
-			if m.attachments.HandleClick(relX) {
+			if removed, ok := m.attachments.HandleClick(relX); ok {
+				m.removeAttachmentPathFromTextarea(removed)
+				prevHeight := m.textarea.Height()
+				cmds = append(cmds, m.handleTextareaHeightChange(prevHeight))
 				return m, tea.Batch(cmds...)
 			}
 		}
@@ -3261,6 +3264,27 @@ func (m *UI) closeCompletions() {
 	m.completionsQuery = ""
 	m.completionsStartIndex = 0
 	m.completions.Close()
+}
+
+// removeAttachmentPathFromTextarea removes the file path text that was
+// inserted into the textarea when the attachment was added via @-completion.
+// Attachments added via the file picker dialog don't have text in the
+// textarea, so this is a no-op when the path is not found.
+func (m *UI) removeAttachmentPathFromTextarea(att message.Attachment) {
+	if att.FilePath == "" {
+		return
+	}
+	value := m.textarea.Value()
+	// The @-completion inserts the full file path followed by a space.
+	// Try to find and remove "path " or "path" (at end of text).
+	for _, sep := range []string{" ", ""} {
+		target := att.FilePath + sep
+		if idx := strings.Index(value, target); idx >= 0 {
+			newValue := value[:idx] + value[idx+len(target):]
+			m.textarea.SetValue(newValue)
+			return
+		}
+	}
 }
 
 // insertCompletionText replaces the @query in the textarea with the given text.

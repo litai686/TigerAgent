@@ -76,18 +76,19 @@ func (m *Attachments) Update(msg tea.Msg) bool {
 
 // HandleClick processes a mouse click at the given x offset within the
 // attachment row. If the click lands on a remove button, the
-// corresponding attachment is removed. It returns true if the click was
-// handled.
-func (m *Attachments) HandleClick(x int) bool {
+// corresponding attachment is removed. It returns the removed attachment
+// and true if the click was handled.
+func (m *Attachments) HandleClick(x int) (message.Attachment, bool) {
 	if m.deleting || len(m.list) == 0 {
-		return false
+		return message.Attachment{}, false
 	}
 	idx := m.renderer.HitTestRemove(x)
 	if idx >= 0 && idx < len(m.list) {
+		removed := m.list[idx]
 		m.list = slices.Delete(m.list, idx, idx+1)
-		return true
+		return removed, true
 	}
-	return false
+	return message.Attachment{}, false
 }
 
 func (m *Attachments) Render(width int) string {
