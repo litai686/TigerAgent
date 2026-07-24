@@ -235,17 +235,17 @@ func initClient(ctx context.Context, cfg *config.ConfigStore, name string, m con
 	// Set initial starting state.
 	updateState(name, StateStarting, nil, nil, Counts{})
 
-	// createSession handles its own timeout internally.
 	session, err := createSession(ctx, name, m, resolver)
 	if err != nil {
+		clearMCPData(name)
 		return err
 	}
 
-	tools, err := getTools(ctx, session)
+	toolCount, err := registerSessionTools(ctx, cfg, name, session)
 	if err != nil {
 		slog.Error("Error listing tools", "error", err)
 		updateState(name, StateError, err, nil, Counts{})
-		session.Close()
+		closeSession(name, session)
 		return err
 	}
 
@@ -253,11 +253,10 @@ func initClient(ctx context.Context, cfg *config.ConfigStore, name string, m con
 	if err != nil {
 		slog.Error("Error listing prompts", "error", err)
 		updateState(name, StateError, err, nil, Counts{})
-		session.Close()
+		closeSession(name, session)
 		return err
 	}
 
-	toolCount := updateTools(cfg, name, tools)
 	updatePrompts(name, prompts)
 	sessions.Set(name, session)
 
@@ -271,20 +270,19 @@ func initClient(ctx context.Context, cfg *config.ConfigStore, name string, m con
 
 // DisableSingle disables and closes a single MCP client by name.
 func DisableSingle(cfg *config.ConfigStore, name string) error {
-	session, ok := sessions.Get(name)
-	if ok {
-		if err := session.Close(); err != nil &&
-			!errors.Is(err, io.EOF) &&
-			!errors.Is(err, context.Canceled) &&
-			err.Error() != "signal: killed" {
-			slog.Warn("Error closing MCP session", "name", name, "error", err)
-		}
-		sessions.Del(name)
+	// Serialize with getOrRenewClient to prevent a race where a
+	// concurrent renewal rebuilds and re-registers the session after
+	// we've torn it down.
+	mu := renewLock(name)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if session, ok := sessions.Take(name); ok {
+		closeSession(name, session)
 	}
 
-	// Clear tools and prompts for this MCP.
-	updateTools(cfg, name, nil)
-	updatePrompts(name, nil)
+	// Clear tools, prompts, and resources for this MCP.
+	clearMCPData(name)
 
 	// Update state to disabled.
 	updateState(name, StateDisabled, nil, nil, Counts{})
@@ -294,34 +292,78 @@ func DisableSingle(cfg *config.ConfigStore, name string) error {
 }
 
 func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string) (*ClientSession, error) {
+	m := cfg.Config().MCP[name]
+	timeout := mcpTimeout(m)
+
+	// Fast path: reuse a healthy session without taking the renewal lock.
+	if sess, ok := sessions.Get(name); ok {
+		if err := pingSession(ctx, sess, timeout); err == nil {
+			return sess, nil
+		}
+	}
+
+	// Serialize renewals per server to prevent race conditions.
+	mu := renewLock(name)
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Under the lock the map is stable.
 	sess, ok := sessions.Get(name)
 	if !ok {
 		return nil, fmt.Errorf("mcp '%s' not available", name)
 	}
 
-	m := cfg.Config().MCP[name]
-	state, _ := states.Get(name)
-
-	timeout := mcpTimeout(m)
-	pingCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	err := sess.Ping(pingCtx, nil)
-	if err == nil {
+	// A concurrent goroutine may have already renewed the session.
+	pingErr := pingSession(ctx, sess, timeout)
+	if pingErr == nil {
 		return sess, nil
 	}
-	updateState(name, StateError, maybeTimeoutErr(err, timeout), nil, state.Counts)
 
-	sess, err = createSession(ctx, name, m, cfg.Resolver())
+	state, _ := states.Get(name)
+	// StateError closes the dead session and clears its tools, prompts,
+	// and resources from the registry.
+	updateState(name, StateError, maybeTimeoutErr(pingErr, timeout), nil, state.Counts)
+
+	sess, err := createSession(ctx, name, m, cfg.Resolver())
 	if err != nil {
+		clearMCPData(name)
 		return nil, err
 	}
 
-	updateState(name, StateConnected, nil, sess, state.Counts)
+	// Re-list and re-register tools, prompts, and resources on the fresh session.
+	var counts Counts
+	counts.Tools, err = registerSessionTools(ctx, cfg, name, sess)
+	if err != nil {
+		updateState(name, StateError, err, nil, Counts{})
+		closeSession(name, sess)
+		return nil, err
+	}
+
+	prompts, err := getPrompts(ctx, sess)
+	if err != nil {
+		updateState(name, StateError, err, nil, Counts{})
+		closeSession(name, sess)
+		return nil, err
+	}
+	updatePrompts(name, prompts)
+	counts.Prompts = len(prompts)
+
+	resources, err := getResources(ctx, sess)
+	if err != nil {
+		updateState(name, StateError, err, nil, Counts{})
+		closeSession(name, sess)
+		return nil, err
+	}
+	counts.Resources = updateResources(name, resources)
+
 	sessions.Set(name, sess)
+	updateState(name, StateConnected, nil, sess, counts)
 	return sess, nil
 }
 
-// updateState updates the state of an MCP client and publishes an event
+// updateState updates the state of an MCP client and publishes an event.
+// When transitioning to StateError, it atomically removes and closes the session,
+// and clears all registry entries to prevent stale tool advertisements.
 func updateState(name string, state State, err error, client *ClientSession, counts Counts) {
 	info := ClientInfo{
 		Name:   name,
@@ -334,7 +376,17 @@ func updateState(name string, state State, err error, client *ClientSession, cou
 	case StateConnected:
 		info.ConnectedAt = time.Now()
 	case StateError:
-		sessions.Del(name)
+		// A session that has errored is dead to us. Atomically remove it and
+		// close it so the child process and its stdio pipes are released.
+		// Clearing the tool registry keeps the agent from advertising tools
+		// it can no longer call.
+		if old, ok := sessions.Take(name); ok {
+			closeSession(name, old)
+		}
+		// Drop every registry entry for the dead server.
+		allTools.Del(name)
+		allPrompts.Del(name)
+		allResources.Del(name)
 	}
 	states.Set(name, info)
 
@@ -532,4 +584,53 @@ func stdioCheck(old *exec.Cmd) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", err, string(out))
+}
+
+// closeSession closes an MCP session, logging only unexpected errors. EOF,
+// context cancellation, and a killed child are the ordinary result of tearing
+// a session down and are not worth surfacing.
+func closeSession(name string, s *ClientSession) {
+	if err := s.Close(); err != nil &&
+		!errors.Is(err, io.EOF) &&
+		!errors.Is(err, context.Canceled) &&
+		err.Error() != "signal: killed" {
+		slog.Warn("Error closing MCP session", "name", name, "error", err)
+	}
+}
+
+// clearMCPData drops every registry entry for the named server.
+func clearMCPData(name string) {
+	allTools.Del(name)
+	allPrompts.Del(name)
+	allResources.Del(name)
+}
+
+// registerSessionTools lists tools from the session and registers them
+// in the global tool registry. Returns the number of tools registered.
+func registerSessionTools(ctx context.Context, cfg *config.ConfigStore, name string, session *ClientSession) (int, error) {
+	tools, err := getTools(ctx, session)
+	if err != nil {
+		return 0, err
+	}
+	return updateTools(cfg, name, tools), nil
+}
+
+// pingSession pings a session with the server's configured timeout.
+func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) error {
+	pingCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return s.Ping(pingCtx, nil)
+}
+
+// renewLock returns a per-server mutex to serialize session renewals.
+// Two concurrent tool calls can both observe a dead session and race to
+// rebuild it: one may close the session the other just registered, or
+// overwrite and leak a live replacement. Under this lock only the first
+// arrival rebuilds; later arrivals re-check and reuse the healthy result.
+var renewLocks = csync.NewMap[string, *sync.Mutex]()
+
+func renewLock(name string) *sync.Mutex {
+	return renewLocks.GetOrSet(name, func() *sync.Mutex {
+		return &sync.Mutex{}
+	})
 }

@@ -1,0 +1,3 @@
+git commit 用中文描述
+admAgent是基于crush二次开发的
+crush源码目录在根目录，可以参考crush源码新增功能或者相关bug进行代码合并，但你不能对crush源码目录任何文件做修改删除动作，只能读取分析

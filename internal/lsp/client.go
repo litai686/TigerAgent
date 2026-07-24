@@ -669,3 +669,47 @@ func (c *Client) FindReferences(ctx context.Context, filepath string, line, char
 	// See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#position
 	return c.client.FindReferences(ctx, filepath, line-1, character-1, includeDeclaration)
 }
+
+// GetOffsetEncoding returns the negotiated offset encoding.
+func (c *Client) GetOffsetEncoding() powernap.OffsetEncoding {
+	if c.client == nil {
+		return powernap.UTF8
+	}
+	return c.client.GetOffsetEncoding()
+}
+
+// Rename renames the symbol at the given position across all files.
+func (c *Client) Rename(ctx context.Context, filepath string, line, character int, newName string) (*protocol.WorkspaceEdit, error) {
+	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	return c.client.RequestRename(ctx, filepath, line-1, character-1, newName) //nolint:wrapcheck
+}
+
+// DocumentSymbols returns the document symbols for the given file.
+func (c *Client) DocumentSymbols(ctx context.Context, filepath string) ([]protocol.DocumentSymbolResult, error) {
+	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	return c.client.RequestDocumentSymbols(ctx, filepath) //nolint:wrapcheck
+}
+
+// Definition finds the definition of the symbol at the given position.
+func (c *Client) Definition(ctx context.Context, filepath string, line, character int) ([]protocol.Location, error) {
+	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	return c.client.RequestDefinition(ctx, filepath, line-1, character-1) //nolint:wrapcheck
+}

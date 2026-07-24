@@ -168,7 +168,7 @@ func (m *UserMessageItem) renderAttachments(width int) string {
 			MimeType: at.MIMEType,
 		})
 	}
-	return m.attachments.Render(attachments, false, width)
+	return m.attachments.Render(attachments, false, false, width)
 }
 
 // HandleKeyEvent implements KeyEventHandler.
