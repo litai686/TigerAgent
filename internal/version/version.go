@@ -23,9 +23,17 @@ var (
 
 func init() {
 	if Version == "" {
-		Version = "0.1.4"
-		if out, err := exec.Command("git", "rev-parse", "--short=6", "HEAD").Output(); err == nil {
-			hash := strings.TrimSpace(string(out))
+		Version = "0.1.5"
+		hash := ""
+		if Commit != "" && Commit != "unknown" {
+			hash = Commit
+		} else if out, err := exec.Command("git", "rev-parse", "--short=6", "HEAD").Output(); err == nil {
+			hash = strings.TrimSpace(string(out))
+		}
+		if hash != "" {
+			if len(hash) > 6 {
+				hash = hash[:6]
+			}
 			Version += "-" + hash
 		}
 	} else if Commit != "" && Commit != "unknown" && !strings.Contains(Version, "-") {

@@ -663,6 +663,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// value.
 		if m.session.ContextTokens == 0 {
 			m.session.ContextTokens = agent.EstimateContextTokens(msgs)
+			m.session.EstimatedUsage = true
 		}
 		if cmd := m.setSessionMessages(msgs); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -691,6 +692,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case sessionFilesUpdatesMsg:
 		m.sessionFiles = msg.sessionFiles
+		m.updateSidebarScrollState()
 		var paths []string
 		for _, f := range msg.sessionFiles {
 			paths = append(paths, f.LatestVersion.Path)
@@ -714,6 +716,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case mcpStateChangedMsg:
 		m.mcpStates = msg.states
+		m.updateSidebarScrollState()
 	case mcpPromptsLoadedMsg:
 		m.mcpPrompts = msg.Prompts
 		dia := m.dialog.Dialog(dialog.CommandsID)
@@ -746,7 +749,28 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.session != nil && msg.Payload.ID == m.session.ID {
 			prevHasInProgress := hasInProgressTodo(m.session.Todos)
 			prevPillsHeight := m.pillsAreaHeight()
+			// ContextTokens is a runtime-only signal that survives the
+			// client-server round-trip only when the server's in-memory
+			// contextTokens map has a value (set by UpdateRuntimeUsage
+			// during an active agent run). When the server has no recorded
+			// value (e.g. after a restart, or for sessions loaded from DB
+			// that never had an active run in this process), the incoming
+			// ContextTokens is 0. Preserve any existing non-zero value
+			// (e.g. from EstimateContextTokens at load time) so the TUI
+			// sidebar doesn't flicker to "0 / 25.6K".
+			// Note: This preservation only applies to the same session
+			// (msg.Payload.ID == m.session.ID), not when switching sessions.
+			prevContextTokens := m.session.ContextTokens
+			prevEstimatedUsage := m.session.EstimatedUsage
 			m.session = &msg.Payload
+			// Preserve client-estimated ContextTokens when server sends 0.
+			// This happens when Save() is called without a real ContextTokens
+			// value (e.g., when saving todos), which publishes UpdatedEvent
+			// with ContextTokens=0, overwriting our client-side estimate.
+			if m.session.ContextTokens == 0 && prevContextTokens > 0 {
+				m.session.ContextTokens = prevContextTokens
+				m.session.EstimatedUsage = prevEstimatedUsage
+			}
 			if !prevHasInProgress && hasInProgressTodo(m.session.Todos) {
 				m.todoIsSpinning = true
 				cmds = append(cmds, m.todoSpinner.Tick)
@@ -761,6 +785,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.pillsAreaHeight() != prevPillsHeight {
 				m.updateLayoutAndSize()
 			} else {
+				// Session data (ContextTokens, EstimatedUsage, etc.)
+				// changed; refresh the cached sidebar content so the
+				// sidebar displays the latest values.
+				m.updateSidebarScrollState()
 				m.renderPills()
 			}
 			m.autoExpandPillsIfReasonable()
@@ -780,6 +808,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.Type {
 		case pubsub.CreatedEvent:
 			cmds = append(cmds, m.appendSessionMessage(msg.Payload))
+			// Avoid overwriting the real provider-reported ContextTokens
+			// (set by the agent loop's StepFinish) with a less accurate
+			// estimate. Only fall back to estimation when no value has
+			// ever been recorded (ContextTokens == 0), so the sidebar
+			// doesn't display "~0" during an active agent run.
+			if m.session.ContextTokens == 0 {
+				if msgs, err := m.com.Workspace.ListMessages(context.Background(), m.session.ID); err == nil {
+					m.session.ContextTokens = agent.EstimateContextTokens(msgs)
+					m.session.EstimatedUsage = true
+				}
+			}
 		case pubsub.UpdatedEvent:
 			cmds = append(cmds, m.updateSessionMessage(msg.Payload))
 		case pubsub.DeletedEvent:
@@ -804,10 +843,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.handleFileEvent(msg.Payload))
 	case pubsub.Event[app.LSPEvent]:
 		m.lspStates = m.com.Workspace.LSPGetStates()
+		m.updateSidebarScrollState()
 	case pubsub.Event[workspace.LSPEvent]:
 		m.lspStates = m.com.Workspace.LSPGetStates()
+		m.updateSidebarScrollState()
 	case pubsub.Event[skills.Event]:
 		m.skillStates = msg.Payload.States
+		m.updateSidebarScrollState()
 	case pubsub.Event[mcp.Event]:
 		switch msg.Payload.Type {
 		case mcp.EventStateChanged:
@@ -1694,6 +1736,14 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		}
 		if cmd := m.setSessionMessages(msg.Messages); cmd != nil {
 			cmds = append(cmds, cmd)
+		}
+		// Re-estimate ContextTokens from the rolled-back conversation.
+		// Undo removes messages so the previous context size is stale;
+		// re-estimating keeps the sidebar display accurate until the
+		// next agent run overwrites it with the real value.
+		if m.session != nil {
+			m.session.ContextTokens = agent.EstimateContextTokens(msg.Messages)
+			m.session.EstimatedUsage = true
 		}
 	case dialog.ActionToggleHelp:
 		m.status.ToggleHelp()

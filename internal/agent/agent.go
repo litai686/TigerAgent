@@ -2252,9 +2252,7 @@ func (a *sessionAgent) openrouterCost(_ fantasy.ProviderMetadata) *float64 {
 }
 
 func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session, usage fantasy.Usage, overrideCost *float64, estimated bool) {
-	if !usageIsZero(usage) {
-		session.EstimatedUsage = estimated
-	}
+	session.EstimatedUsage = estimated
 
 	modelConfig := model.ModelInfo
 	cost := modelConfig.CostPer1MInCached/1e6*float64(usage.CacheCreationTokens) +

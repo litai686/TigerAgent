@@ -6,7 +6,8 @@ Push-Location $ROOT
 
 $env:CGO_ENABLED = "0"
 $env:GOEXPERIMENT = "greenteagc"
-go build -o admAgent.exe .
+$COMMIT = git rev-parse --short=6 HEAD
+go build -ldflags "-X github.com/admAgent/admAgent/internal/version.Commit=$COMMIT" -o admAgent.exe .
 Write-Host "Built ./admAgent.exe"
 
 Pop-Location

@@ -137,7 +137,8 @@ func renderHeaderDetails(
 	model := com.Config().ActiveModelInfo()
 	if model != nil && model.ContextWindow > 0 {
 		// Display the current request's context size (ContextTokens) against
-		// the model window, not the cumulative session total.
+		// the model window. ContextTokens represents the most recent request's
+		// input token count, which is the live context window usage.
 		percentage := (float64(session.ContextTokens) / float64(model.ContextWindow)) * 100
 		percentageText := fmt.Sprintf("%d%%", int(percentage))
 		if session.EstimatedUsage {
