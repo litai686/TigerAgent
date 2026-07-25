@@ -2,8 +2,10 @@ package chat
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/admAgent/admAgent/internal/ui/common"
 	"github.com/admAgent/admAgent/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -56,4 +58,70 @@ func TestCompletedShellItemRendersOutput(t *testing.T) {
 	item.Complete("hi\n", 0)
 
 	require.Contains(t, ansi.Strip(item.Render(80)), "hi")
+}
+
+func TestShellItemPreservesOutputAcrossChunks(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewPendingShellItem(&sty, "printf")
+	item.AppendOutput("first\n\x1b[")
+	item.AppendOutput("31msecond\x1b[0m\n")
+
+	require.Equal(t, "first\n\x1b[31msecond\x1b[0m\n", item.output.String())
+	require.Contains(t, ansi.Strip(item.RawRender(80)), "second")
+}
+
+func TestShellItemCompleteReplacesPartialOutputAndIgnoresLateChunks(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewPendingShellItem(&sty, "printf")
+	item.AppendOutput("partial\n")
+	item.Complete("complete\nresult\n", 0)
+	item.AppendOutput("late duplicate\n")
+
+	require.Equal(t, "complete\nresult\n", item.output.String())
+	require.NotContains(t, ansi.Strip(item.RawRender(80)), "late duplicate")
+}
+
+func TestPendingShellItemPreservesANSIBoundaryInCollapsedTail(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewPendingShellItem(&sty, "seq 12")
+	item.AppendOutput("1\n2\n\x1b[")
+	item.AppendOutput("31m3\x1b[0m\n4\n5\n6\n7\n8\n9\n10\n11\n12\n")
+
+	rendered := item.RawRender(80)
+	require.Contains(t, ansi.Strip(rendered), "3")
+	require.Contains(t, rendered, common.RemapANSI16("\x1b[31m3\x1b[0m", sty.ANSI))
+	require.Contains(t, ansi.Strip(rendered), "2 earlier lines")
+}
+
+func TestCompletedShellItemShowsHeadAndAccurateCount(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewPendingShellItem(&sty, "seq 12")
+	item.Complete("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n\x1b[0m\n", 0)
+
+	rendered := ansi.Strip(item.RawRender(80))
+	lines := strings.Split(rendered, "\n")
+	require.Len(t, lines, 12)
+	require.Equal(t, "$ seq 12", lines[0])
+	require.Equal(t, []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}, lines[1:11])
+	require.Equal(t, "… 2 more lines", lines[11])
+}
+
+func TestShellOutputWindows(t *testing.T) {
+	t.Parallel()
+
+	const output = "1\n2\n3\n4\n5"
+	require.Equal(t, "1\n2", firstLines(output, 2))
+	require.Equal(t, "4\n5", lastLines(output, 2))
+	require.Equal(t, output, firstLines(output, 10))
+	require.Equal(t, output, lastLines(output, 10))
+	require.Empty(t, firstLines(output, 0))
+	require.Empty(t, lastLines(output, 0))
 }
