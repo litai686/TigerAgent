@@ -97,7 +97,10 @@ func NewReplaceSymbolTool(
 				return fantasy.ToolResponse{}, fmt.Errorf("failed to read file: %w", err)
 			}
 
-			lines := strings.Split(string(content), "\n")
+			// Normalize line endings to LF for consistent processing.
+			hasCRLF := strings.Contains(string(content), "\r\n")
+			contentStr := strings.ReplaceAll(string(content), "\r\n", "\n")
+			lines := strings.Split(contentStr, "\n")
 			startLine := int(rng.Start.Line)
 			endLine := int(rng.End.Line)
 			if startLine >= len(lines) || endLine >= len(lines) {
@@ -129,6 +132,10 @@ func NewReplaceSymbolTool(
 			}
 
 			newContent := strings.Join(newLines, "\n")
+			// Restore original line endings if the file used CRLF.
+			if hasCRLF {
+				newContent = strings.ReplaceAll(newContent, "\n", "\r\n")
+			}
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID != "" && permissions != nil {
