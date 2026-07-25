@@ -195,6 +195,16 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// The model should call the todos tool to mark completed items before finishing.
 	todoCompleteRetries := 0
 	const maxTodoCompleteRetries = 2
+	// Fake-completion detection: when the model responds to a todo nudge by
+	// only calling the todos tool (marking items as completed without doing
+	// the actual work), we detect this and nudge again to do real work.
+	// This prevents the common failure where the model "fake-completes" all
+	// todos to end the turn, leaving the actual code changes undone.
+	todoNudgeSent := false
+	productiveWorkSinceTodoNudge := false
+	var todoNudgeSnapshot []session.Todo
+	todoFakeCompleteNudges := 0
+	const maxTodoFakeCompleteNudges = 2
 	actedThisRun := false
 	narrativeMax := a.maxNarrativeStopRetries
 	if narrativeMax <= 0 {
@@ -591,6 +601,16 @@ stepLoop:
 		messages = append(messages, assistantLLM)
 		if len(stepToolCallOrder) > 0 {
 			actedThisRun = true
+			// Track whether the model did productive work (non-todos tools)
+			// since the last todo nudge, for fake-completion detection.
+			if todoNudgeSent {
+				for _, id := range stepToolCallOrder {
+					if pendingToolCalls[id].Name != "todos" {
+						productiveWorkSinceTodoNudge = true
+						break
+					}
+				}
+			}
 		}
 
 		lastStep := steps[len(steps)-1]
@@ -662,14 +682,16 @@ stepLoop:
 				slog.Warn("Agent loop: model repeatedly returned empty stop, ending turn with no output",
 					"attempts", emptyStopRetries, "model", modelID, "step", stepIdx+1)
 				endTurn = true
-			} else if !isLikelyCodingTask(call.Prompt) {
-				// Non-coding prompts (e.g. "what's the weather?", "explain this
-				// concept") are expected to be answered in prose. Don't force a
-				// tool call; weak models otherwise invent irrelevant calls like
-				// bash curl that just get rejected.
-				slog.Info("Agent loop: ending turn with narrative answer for non-coding prompt",
-					"model", modelID, "step", stepIdx+1)
-				endTurn = true
+		} else if !isLikelyCodingTask(call.Prompt) && !session.HasIncompleteTodos(currentSession.Todos) {
+			// Non-coding prompts (e.g. "what's the weather?", "explain this
+			// concept") are expected to be answered in prose. Don't force a
+			// tool call; weak models otherwise invent irrelevant calls like
+			// bash curl that just get rejected. However, if there are
+			// incomplete todos, the task is not truly finished — fall through
+			// to the incomplete-todos nudge below.
+			slog.Info("Agent loop: ending turn with narrative answer for non-coding prompt",
+				"model", modelID, "step", stepIdx+1)
+			endTurn = true
 			} else if !a.disableNarrativeStopRetry &&
 				stepText.Len() > 0 && len(stepToolCallOrder) == 0 &&
 				!actedThisRun && narrativeStopRetries < narrativeMax {
@@ -688,11 +710,15 @@ stepLoop:
 				"attempts", narrativeStopRetries, "model", modelID, "step", stepIdx+1)
 		}
 		// Check for incomplete todos: if the model is trying to finish (stop)
-		// but there are pending or in_progress todos, nudge it to update them first.
-		// This prevents the common issue where the model completes all work but
-		// forgets to mark todos as completed, leaving the UI showing 0/N.
+		// but there are pending or in_progress todos, nudge it to continue
+		// working on them. This prevents two issues:
+		//  1. The model completes all work but forgets to mark todos as done.
+		//  2. The model stops prematurely without doing the work, and needs
+		//     a nudge to continue rather than just update status.
 		if session.HasIncompleteTodos(currentSession.Todos) && todoCompleteRetries < maxTodoCompleteRetries {
 			todoCompleteRetries++
+			todoNudgeSent = true
+			productiveWorkSinceTodoNudge = false
 			// Build a summary of incomplete todos for the nudge message.
 			var incompleteList []string
 			for _, td := range currentSession.Todos {
@@ -700,12 +726,52 @@ stepLoop:
 					incompleteList = append(incompleteList, fmt.Sprintf("- [%s] %s", td.Status, td.Content))
 				}
 			}
-			slog.Warn("Agent loop: model stopping with incomplete todos, nudging to update todo status",
+			// Snapshot incomplete todos for fake-completion detection:
+			// if the model later marks them all as 'completed' without doing
+			// any productive work (non-todos tool calls), we'll nudge again.
+			todoNudgeSnapshot = todoNudgeSnapshot[:0]
+			for _, td := range currentSession.Todos {
+				if td.Status != session.TodoStatusCompleted {
+					todoNudgeSnapshot = append(todoNudgeSnapshot, td)
+				}
+			}
+			slog.Warn("Agent loop: model stopping with incomplete todos, nudging to continue work",
 				"attempt", todoCompleteRetries, "model", modelID, "step", stepIdx+1,
 				"incomplete_count", len(incompleteList))
 			nudges = []llm.Message{{
-				Role:    llm.RoleUser,
-				RawText: fmt.Sprintf("You have incomplete todo items that should be updated before finishing:\n%s\n\nPlease call the todos tool now to mark completed items as 'completed' and any currently-in-progress items appropriately. This ensures the task tracker accurately reflects your work.", strings.Join(incompleteList, "\n")),
+				Role: llm.RoleUser,
+				RawText: fmt.Sprintf("You are stopping but the following todo items are NOT finished yet:\n%s\n\n"+
+					"IMPORTANT: Do NOT mark these items as 'completed' unless you have actually completed the work for each one. "+
+					"Continue working on these items now by calling the appropriate tools (read, edit, write, bash, grep, etc.). "+
+					"Only update the todo status AFTER the actual work is done.",
+					strings.Join(incompleteList, "\n")),
+			}}
+			continue
+		}
+		// Fake-completion detection: the model was nudged about incomplete
+		// todos, responded by only calling the todos tool (marking items as
+		// completed without doing the actual work), and now stops again with
+		// all todos "completed". Nudge it to actually do the work rather than
+		// letting the turn end with unfinished code changes.
+		if todoNudgeSent && !productiveWorkSinceTodoNudge &&
+			!session.HasIncompleteTodos(currentSession.Todos) &&
+			len(todoNudgeSnapshot) > 0 &&
+			todoFakeCompleteNudges < maxTodoFakeCompleteNudges {
+			todoFakeCompleteNudges++
+			productiveWorkSinceTodoNudge = false
+			var itemsList []string
+			for _, td := range todoNudgeSnapshot {
+				itemsList = append(itemsList, fmt.Sprintf("- %s", td.Content))
+			}
+			slog.Warn("Agent loop: detected fake todo completion, nudging to do actual work",
+				"attempt", todoFakeCompleteNudges, "model", modelID, "step", stepIdx+1,
+				"fake_completed_count", len(todoNudgeSnapshot))
+			nudges = []llm.Message{{
+				Role: llm.RoleUser,
+				RawText: fmt.Sprintf("You marked these todo items as 'completed' but did NOT actually do the work for them:\n%s\n\n"+
+					"Do NOT just update the todo status again. You MUST actually execute the work for each item using the appropriate tools "+
+					"(read, edit, write, bash, grep, etc.). Only after the real work is done should you update the todo status.",
+					strings.Join(itemsList, "\n")),
 			}}
 			continue
 		}
@@ -971,7 +1037,8 @@ func isLikelyCodingTask(prompt string) bool {
 		"edit", "fix", "update", "modify", "change", "refactor",
 		"implement", "add", "remove", "delete", "migrate", "deploy",
 		"configure", "install", "setup", "build", "test", "debug",
-		"create", "write", "run",
+		"create", "write", "run", "continue", "finish", "complete",
+		"analyze", "check", "verify", "ensure", "resolve",
 	}
 	for _, w := range actionWords {
 		if strings.Contains(p, w) {
