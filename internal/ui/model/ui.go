@@ -1774,12 +1774,17 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 				return util.ReportError(errors.New("configuration not found"))()
 			}
 
-			currentModel := cfg.ActiveModel
-			currentModel.Think = !currentModel.Think
-			if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, currentModel); err != nil {
-				return util.ReportError(err)()
-			}
-			m.com.Workspace.UpdateAgentModel(context.TODO())
+		currentModel := cfg.ActiveModel
+		currentModel.Think = !currentModel.Think
+		if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, currentModel); err != nil {
+			return util.ReportError(err)()
+		}
+		if err := m.com.Workspace.UpdateAgentModel(context.TODO()); err != nil {
+			return util.ReportError(err)()
+		}
+		// Refresh sidebar after the agent model has been updated on the
+		// server so GetAgentInfo returns the latest thinking state.
+		m.updateSidebarScrollState()
 			status := i18n.S("disabled")
 			if currentModel.Think {
 				status = i18n.S("enabled")
@@ -1848,7 +1853,12 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		}
 
 		cmds = append(cmds, func() tea.Msg {
-			m.com.Workspace.UpdateAgentModel(context.TODO())
+			if err := m.com.Workspace.UpdateAgentModel(context.TODO()); err != nil {
+				return util.ReportError(err)
+			}
+			// Refresh sidebar after the agent model has been updated on the
+			// server so GetAgentInfo returns the latest reasoning effort.
+			m.updateSidebarScrollState()
 			return util.NewInfoMsg(i18n.S("Reasoning effort set to ") + msg.Effort)
 		})
 		m.dialog.CloseDialog(dialog.ReasoningID)
@@ -1975,6 +1985,9 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		if err := m.com.Workspace.UpdateAgentModel(context.TODO()); err != nil {
 			return util.ReportError(err)
 		}
+		// Refresh sidebar after the agent model has been updated on the
+		// server so GetAgentInfo returns the newly selected model.
+		m.updateSidebarScrollState()
 
 		modelName := msg.Model.Model
 		if catwalkModel := cfg.GetModel(msg.Model.Provider, msg.Model.Model); catwalkModel != nil && catwalkModel.Name != "" {
