@@ -57,12 +57,18 @@ func CustomProviders() map[string]ProviderConfig {
 					Name:            "deepseek-v4-flash",
 					ContextWindow:   256000,
 					MaxOutputTokens: 65536,
+					CanReason:       true,
+					ReasoningLevels: []string{"low", "medium", "high"},
+					DefaultReasoningEffort: "medium",
 				},
 				{
 					ID:              "sensenova-6.7-flash-lite",
 					Name:            "sensenova-6.7-flash-lite",
 					ContextWindow:   256000,
 					MaxOutputTokens: 65536,
+					CanReason:       true,
+					ReasoningLevels: []string{"low", "medium", "high"},
+					DefaultReasoningEffort: "medium",
 				},
 				// Add or remove models here. Any text model you list shows up
 				// in the model menu after a rebuild. Discovery (above) also
