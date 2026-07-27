@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/admAgent/admAgent/internal/agent/notify"
 	"github.com/admAgent/admAgent/internal/agent/prompt"
@@ -39,8 +40,8 @@ import (
 
 // Coordinator errors.
 var (
-	errCoderAgentNotConfigured         = errors.New("coder agent not configured")
-	errModelProviderNotConfigured      = errors.New("model provider not configured")
+	errCoderAgentNotConfigured          = errors.New("coder agent not configured")
+	errModelProviderNotConfigured       = errors.New("model provider not configured")
 	errActiveModelNotSelected           = errors.New("active model not selected")
 	errActiveModelProviderNotConfigured = errors.New("active model provider not configured")
 	errActiveModelNotFound              = errors.New("active model not found in provider config")
@@ -111,6 +112,11 @@ type coordinator struct {
 	allSkills    []*skills.Skill // Pre-filter: all discovered after dedup.
 	activeSkills []*skills.Skill // Post-filter: active skills only.
 	skillTracker *skills.Tracker
+
+	// apiKeyRefreshMu serializes refreshApiKeyTemplate's read-modify-write
+	// of the shared provider config so concurrent 401 retries cannot lose
+	// each other's update.
+	apiKeyRefreshMu sync.Mutex
 
 	readyWg errgroup.Group
 }
@@ -259,12 +265,18 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 	// a momentarily-full subscriber buffer can't silently drop the
 	// terminal event.
 	var (
-		latest    notify.RunComplete
-		hasLatest bool
+		completeMu sync.Mutex
+		latest     notify.RunComplete
+		hasLatest  bool
 	)
+	// onComplete may be invoked on a different goroutine than the one that
+	// reads latest/hasLatest below, so guard the shared state with a mutex
+	// rather than relying on the (unspecified) callback threading contract.
 	onComplete := func(rc notify.RunComplete) {
+		completeMu.Lock()
 		latest = rc
 		hasLatest = true
+		completeMu.Unlock()
 	}
 	// Propagate the caller-supplied RunID (set via agent.WithRunID
 	// at the HTTP boundary in backend.SendMessage) onto the
@@ -299,8 +311,12 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 	})
 	logTurnSkillUsage(sessionID, prompt, c.activeSkills, c.skillTracker, beforeLoaded)
 
-	if hasLatest && c.runComplete != nil {
-		c.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, latest)
+	completeMu.Lock()
+	gotLatest := hasLatest
+	latestComplete := latest
+	completeMu.Unlock()
+	if gotLatest && c.runComplete != nil {
+		c.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, latestComplete)
 		// Signal to the dispatcher (backend.runAgent) that the
 		// authoritative terminal RunComplete for this run was already
 		// emitted, so it does not publish a duplicate fallback for the
@@ -944,8 +960,19 @@ func (c *coordinator) refreshApiKeyTemplate(ctx context.Context, providerCfg con
 		return err
 	}
 
-	providerCfg.APIKey = newAPIKey
-	c.cfg.Config().Providers.Set(providerCfg.ID, providerCfg)
+	// Serialize the read-modify-write against the shared provider map and
+	// re-read the live entry under the lock so a concurrent refresh (or
+	// other mutation) is not clobbered by this stale copy: only the
+	// freshly-resolved APIKey is written back.
+	c.apiKeyRefreshMu.Lock()
+	providers := c.cfg.Config().Providers
+	current, ok := providers.Get(providerCfg.ID)
+	if !ok {
+		current = providerCfg
+	}
+	current.APIKey = newAPIKey
+	providers.Set(providerCfg.ID, current)
+	c.apiKeyRefreshMu.Unlock()
 
 	if err := c.UpdateModels(ctx); err != nil {
 		return err

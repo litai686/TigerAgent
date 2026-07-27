@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	md "github.com/JohannesKaufmann/html-to-markdown"
@@ -20,6 +22,28 @@ import (
 const BrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 var multipleNewlinesRe = regexp.MustCompile(`\n{3,}`)
+
+var (
+	sharedHTTPTransportOnce sync.Once
+	sharedHTTPTransport     *http.Transport
+)
+
+// SharedHTTPTransport returns a process-wide *http.Transport whose connection
+// pool is reused across all HTTP tools. The tool set is rebuilt before every
+// run, and building a fresh Transport each time creates a new idle-connection
+// pool while the previous pool's connections linger until GC, so long sessions
+// accumulate idle connections. Sharing one Transport avoids that churn.
+// Callers wrap it in an http.Client with their own timeout.
+func SharedHTTPTransport() *http.Transport {
+	sharedHTTPTransportOnce.Do(func() {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.MaxIdleConns = 100
+		t.MaxIdleConnsPerHost = 10
+		t.IdleConnTimeout = 90 * time.Second
+		sharedHTTPTransport = t
+	})
+	return sharedHTTPTransport
+}
 
 // FetchURLAndConvert fetches a URL and converts HTML content to markdown.
 func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (string, error) {
