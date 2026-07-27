@@ -58,8 +58,8 @@ func kindSalience(k Kind) float64 {
 // Anchors form Rail 0. The same Key merges on Upsert.
 type Anchor struct {
 	Kind      Kind    `json:"kind"`
-	Key       string  `json:"key"`       // dedupe key; same key merges
-	Value     string  `json:"value"`     // the durable statement
+	Key       string  `json:"key"`              // dedupe key; same key merges
+	Value     string  `json:"value"`            // the durable statement
 	Why       string  `json:"why,omitempty"`    // rationale, kept when present
 	Source    string  `json:"source,omitempty"` // originating message id
 	Salience  float64 `json:"salience,omitempty"`
@@ -288,4 +288,25 @@ func ParseAnchorsFromText(text string) *AnchorStore {
 		store.Upsert(Anchor{Kind: kind, Value: val, Why: why, Salience: kindSalience(kind)})
 	}
 	return store
+}
+
+// StripAnchorBlock removes a previously rendered anchor block — including the
+// surrounding "---" fences added when the block was pinned onto a summary
+// message — from text, returning the remaining content. The parsed anchors
+// live in the AnchorStore and are re-rendered onto the next summary, so the
+// stale in-text copy must not be carried forward or archived twice. Text
+// without a block is returned unchanged.
+func StripAnchorBlock(text string) string {
+	idx := strings.Index(text, anchorHeader)
+	if idx < 0 {
+		return text
+	}
+	head := strings.TrimSuffix(text[:idx], "---\n")
+	rest := text[idx:]
+	if end := strings.Index(rest, "\n---\n"); end >= 0 {
+		rest = rest[end+len("\n---\n"):]
+	} else {
+		rest = ""
+	}
+	return head + rest
 }

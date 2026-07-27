@@ -82,6 +82,10 @@ type Coordinator interface {
 	Model() Model
 	UpdateModels(ctx context.Context) error
 	GenerateTitle(ctx context.Context, sessionID, prompt string)
+	// Close releases resources owned by the coordinator's agents (today the
+	// durable Rail 3 archive stores). Call once at teardown, after CancelAll
+	// and after in-flight runs have drained.
+	Close()
 }
 
 // Undo errors.
@@ -107,6 +111,16 @@ type coordinator struct {
 
 	currentAgent SessionAgent
 	agents       map[string]SessionAgent
+
+	// builtAgents tracks every SessionAgent this coordinator constructed
+	// (the coder agent and task sub-agents), so Close can release each
+	// agent's rail3.db handle. closed marks that Close already ran: agents
+	// built after that (buildTools runs async in readyWg and can outlive a
+	// fast workspace teardown) are closed immediately on registration
+	// instead of leaking their store. Both guarded by builtAgentsMu.
+	builtAgents   []SessionAgent
+	builtAgentsMu sync.Mutex
+	closed        bool
 
 	// Skills discovery results (session-start snapshot).
 	allSkills    []*skills.Skill // Pre-filter: all discovered after dedup.
@@ -445,6 +459,21 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 		RunComplete: c.runComplete,
 	})
 
+	// Register for teardown: Close releases each built agent's rail3.db
+	// handle (the store is opened in NewSessionAgent via the context
+	// manager). If Close already ran — the async buildTools path can build
+	// the task sub-agent after a fast workspace teardown — release the
+	// store right now instead of leaking it; the agent itself keeps working
+	// in-memory for the (already dead) coordinator.
+	c.builtAgentsMu.Lock()
+	if c.closed {
+		c.builtAgentsMu.Unlock()
+		result.Close()
+	} else {
+		c.builtAgents = append(c.builtAgents, result)
+		c.builtAgentsMu.Unlock()
+	}
+
 	c.readyWg.Go(func() error {
 		systemPrompt, err := prompt.Build(ctx, model.ModelCfg.Provider, model.ModelCfg.Model, c.cfg)
 		if err != nil {
@@ -700,6 +729,21 @@ func (c *coordinator) Cancel(sessionID string) {
 
 func (c *coordinator) CancelAll() {
 	c.currentAgent.CancelAll()
+}
+
+// Close releases the rail3.db store of every agent this coordinator built.
+// Agents still being built asynchronously (readyWg) self-close on
+// registration once the closed flag is set. Idempotent per agent
+// (Manager.Close tolerates repeat calls).
+func (c *coordinator) Close() {
+	c.builtAgentsMu.Lock()
+	c.closed = true
+	agents := slices.Clone(c.builtAgents)
+	c.builtAgents = nil
+	c.builtAgentsMu.Unlock()
+	for _, ag := range agents {
+		ag.Close()
+	}
 }
 
 func (c *coordinator) ClearQueue(sessionID string) {

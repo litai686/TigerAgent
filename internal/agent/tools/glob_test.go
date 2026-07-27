@@ -27,7 +27,10 @@ func TestGlobFilesScopedPrefixMatchesUnscoped(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	for _, p := range got {
-		require.Contains(t, p, filepath.ToSlash(filepath.Join("a", "b")))
+		// globFiles returns OS-native paths (the tool layer slash-normalizes
+		// them later via normalizeFilePaths), so normalize before comparing
+		// or the assertion breaks on Windows backslashes.
+		require.Contains(t, filepath.ToSlash(p), "a/b")
 	}
 }
 

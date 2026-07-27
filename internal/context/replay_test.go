@@ -71,7 +71,7 @@ func genSyntheticCorpus(seed int64) []Entry {
 }
 
 func newManagerA(entries []Entry) *Manager {
-	m := &Manager{Anchors: NewAnchorStore(), Index: NewNgramIndex(), States: NewStateStore(), Extractor: RuleExtractor{}}
+	m := &Manager{Index: NewNgramIndex(), States: NewStateStore(), Extractor: RuleExtractor{}}
 	for _, e := range entries {
 		m.Index.Add(e)
 	}
@@ -80,7 +80,6 @@ func newManagerA(entries []Entry) *Manager {
 
 func newManagerB(entries []Entry) *Manager {
 	m := &Manager{
-		Anchors:     NewAnchorStore(),
 		Index:       NewNgramIndex(),
 		EntityIndex: NewEntityNgramIndex(),
 		States:      NewStateStore(),

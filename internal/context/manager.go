@@ -3,6 +3,7 @@ package context
 import (
 	"context"
 	"strings"
+	"sync"
 
 	"github.com/admAgent/admAgent/internal/message"
 )
@@ -13,7 +14,13 @@ import (
 // (retrieval index) and Rail 4 (externalized state), plus the Salience Gate
 // that promotes content from the compressible rails into Rail 0.
 type Manager struct {
-	Anchors   *AnchorStore
+	// anchors holds the Rail 0 store PER SESSION. A single Manager serves
+	// every session of a sessionAgent, so a shared store would leak one
+	// session's constraints/decisions into another session's anchor block
+	// and make all sessions compete for one token budget. Access via
+	// AnchorsFor; guarded by anchorsMu.
+	anchorsMu sync.Mutex
+	anchors   map[string]*AnchorStore
 	Index     Index
 	States    *StateStore
 	Extractor Extractor
@@ -39,7 +46,7 @@ type Manager struct {
 // without an embedding model.
 func NewManagerWithStore(store EntryStore) *Manager {
 	m := &Manager{
-		Anchors:     NewAnchorStore(),
+		anchors:     make(map[string]*AnchorStore),
 		Index:       NewNgramIndex(),
 		EntityIndex: NewEntityNgramIndex(),
 		States:      NewStateStore(),
@@ -63,27 +70,63 @@ func NewManager() *Manager {
 	return NewManagerWithStore(nil)
 }
 
+// AnchorsFor returns the Rail 0 anchor store for sessionID, creating it on
+// first use. Each session has its own store and its own token budget so
+// anchors never leak across sessions.
+func (m *Manager) AnchorsFor(sessionID string) *AnchorStore {
+	m.anchorsMu.Lock()
+	defer m.anchorsMu.Unlock()
+	if m.anchors == nil {
+		m.anchors = make(map[string]*AnchorStore)
+	}
+	s, ok := m.anchors[sessionID]
+	if !ok {
+		s = NewAnchorStore()
+		m.anchors[sessionID] = s
+	}
+	return s
+}
+
 // Compact runs the Salience Gate over the messages about to be compressed:
 //
 //   - Rail 0: extracts protected anchors (constraints/goals/decisions/facts)
-//     via the configured Extractor and merges them into the never-compress
-//     store, then trims to budget so anchors never grow unbounded.
+//     via the configured Extractor and merges them into the session's
+//     never-compress store, then trims to budget so anchors never grow
+//     unbounded. Prior summary messages are not re-extracted: their rendered
+//     anchor block is parsed back verbatim instead, so anchors survive
+//     re-summarization (and process restarts) without regex-mangled
+//     duplicates.
 //   - Rail 3: archives the full text of those messages into the retrieval index
-//     so "lost" detail becomes "recallable".
+//     so "lost" detail becomes "recallable". Summary messages are archived
+//     with their anchor block stripped (the live block is re-pinned onto the
+//     new summary separately).
 //
 // It returns the rendered anchor block to inject into the surviving context.
 func (m *Manager) Compact(sessionID string, msgs []message.Message) string {
-	if m.Extractor != nil {
-		m.Anchors.Merge(m.Extractor.Extract(msgs))
-	}
-	// Prevent unbounded anchor accumulation across many summarizations.
-	// 512 tokens (~2KB of stored anchors) is generous for any realistic
-	// session; the lowest-salience facts drop first while constraints and
-	// goals survive.
-	const anchorTokenBudget = 512
-	m.Anchors.CompactToBudget(anchorTokenBudget)
+	anchors := m.AnchorsFor(sessionID)
+	texts := make([]string, len(msgs))
+	regular := make([]message.Message, 0, len(msgs))
 	for i, msg := range msgs {
 		text := msg.Content().Text
+		if msg.IsSummaryMessage {
+			anchors.Merge(ParseAnchorsFromText(text))
+			text = StripAnchorBlock(text)
+		} else {
+			regular = append(regular, msg)
+		}
+		texts[i] = text
+	}
+	if m.Extractor != nil {
+		anchors.Merge(m.Extractor.Extract(regular))
+	}
+	// Prevent unbounded anchor accumulation across many summarizations.
+	// 512 tokens (~2KB of stored anchors) per session is generous for any
+	// realistic session; the lowest-salience facts drop first while
+	// constraints and goals survive.
+	const anchorTokenBudget = 512
+	anchors.CompactToBudget(anchorTokenBudget)
+	for i, msg := range msgs {
+		text := texts[i]
 		if text == "" {
 			continue
 		}
@@ -105,7 +148,7 @@ func (m *Manager) Compact(sessionID string, msgs []message.Message) string {
 			m.Store.Save(e, nil)
 		}
 	}
-	return m.Anchors.Render()
+	return anchors.Render()
 }
 
 // Recall retrieves the most relevant archived history for a query.
@@ -189,6 +232,8 @@ func (m *Manager) expandQueries(ctx context.Context, query string) []string {
 // RecallRankedWithin returns RRF-fused recalled history capped at tokenBudget
 // (approx tokens). At least one entry is always returned when anything matches,
 // so a recall is never silently dropped just because the first hit is long.
+// This is the LENIENT path, used by the model-driven recall tool: the model
+// asked explicitly, so returning a best-effort match beats returning nothing.
 func (m *Manager) RecallRankedWithin(ctx context.Context, sessionID, query string, n int, tokenBudget int64) []Entry {
 	ranked := m.RecallRanked(ctx, sessionID, query, n)
 	if len(ranked) == 0 {
@@ -205,6 +250,206 @@ func (m *Manager) RecallRankedWithin(ctx context.Context, sessionID, query strin
 		used += t
 	}
 	return out
+}
+
+// Strict-recall thresholds (the passive auto-injection path).
+const (
+	// strictRelativeScoreFloor drops fused entries scoring below this
+	// fraction of the top passing entry, cutting the long RRF tail: RRF
+	// always produces a ranking, even over irrelevant candidates.
+	strictRelativeScoreFloor = 0.3
+	// strictMinTokenOverlap is the minimum number of DISTINCT query tokens an
+	// entry must share with the query set to count as relevant when it has no
+	// entity-level match. One shared common word is noise, not relevance.
+	strictMinTokenOverlap = 2
+	// strictDefaultMaxEntries bounds how many entries auto-injection may
+	// carry; beyond the first handful the RRF signal is too weak to justify
+	// the tokens.
+	strictDefaultMaxEntries = 6
+)
+
+// StrictRecallParams bundles the inputs of RecallStrict.
+type StrictRecallParams struct {
+	SessionID string
+	// Queries are the distinct query sources (deduped by the caller or
+	// here). Index 0 is the PRIMARY query (the user's request): it is the
+	// only one run through the LLM expander and its ranked lists are fused
+	// with double weight.
+	Queries []string
+	// N is the per-list candidate window (default 12).
+	N int
+	// TokenBudget caps the total approx tokens of returned entry text.
+	// Unlike RecallRankedWithin there is NO at-least-one guarantee: an empty
+	// result is a valid, common outcome of the strict path.
+	TokenBudget int64
+	// MaxEntries caps the number of returned entries (default
+	// strictDefaultMaxEntries).
+	MaxEntries int
+	// MaxEntryTokens truncates a single oversized entry (0 = no cap).
+	MaxEntryTokens int64
+	// Exclude, when non-nil, drops entries already represented in the live
+	// context (e.g. carried-forward summary text), so recall never re-injects
+	// what the model already sees.
+	Exclude func(Entry) bool
+}
+
+// RecallStrict is the STRICT recall path used by passive per-step
+// auto-injection. Where RecallRankedWithin fills whatever budget it is given
+// and guarantees at least one hit, this path is gated so that "nothing
+// relevant" produces an EMPTY result instead of the least-irrelevant entry:
+//
+//  1. Relevance floor: an entry must share an extracted code entity with the
+//     query set, or overlap it in >= strictMinTokenOverlap distinct tokens.
+//     (Both offline retrievers share the n-gram signal, so list-membership
+//     consensus alone is vacuous; direct overlap is the honest gate.)
+//  2. Relative threshold: entries scoring below strictRelativeScoreFloor of
+//     the top passing entry are dropped.
+//  3. Hard caps: MaxEntries, per-entry truncation, and TokenBudget.
+func (m *Manager) RecallStrict(ctx context.Context, p StrictRecallParams) []Entry {
+	if p.TokenBudget <= 0 {
+		return nil
+	}
+	queries := dedupeNonEmpty(p.Queries)
+	if len(queries) == 0 {
+		return nil
+	}
+	n := p.N
+	if n <= 0 {
+		n = 12
+	}
+	maxEntries := p.MaxEntries
+	if maxEntries <= 0 {
+		maxEntries = strictDefaultMaxEntries
+	}
+
+	// Expand only the primary query (bounded LLM cost); secondary sources
+	// (assistant focus, tool calls) are used verbatim.
+	allQueries := m.expandQueries(ctx, queries[0])
+	for _, q := range queries[1:] {
+		allQueries = append(allQueries, q)
+	}
+	allQueries = dedupeNonEmpty(allQueries)
+
+	var lists [][]RankedEntry
+	for qi, q := range allQueries {
+		base := m.baseRanked(p.SessionID, q, n)
+		lists = append(lists, base...)
+		if qi == 0 {
+			// Double weight for the primary query's lists.
+			lists = append(lists, base...)
+		}
+	}
+	if len(lists) == 0 {
+		return nil
+	}
+	fused := rrfFuse(lists...)
+	if len(fused) == 0 {
+		return nil
+	}
+
+	// Precompute the query-side token and entity sets for the relevance floor.
+	joined := strings.Join(queries, " ")
+	qTokens := make(map[string]bool)
+	for _, t := range tokenizeNgram(joined) {
+		qTokens[t] = true
+	}
+	qEnts := make(map[string]bool)
+	for _, e := range extractEntities(joined) {
+		qEnts[e] = true
+	}
+
+	passing := make([]RankedEntry, 0, len(fused))
+	for _, re := range fused {
+		if p.Exclude != nil && p.Exclude(re.Entry) {
+			continue
+		}
+		if !entryRelevant(re.Entry.Text, qTokens, qEnts) {
+			continue
+		}
+		passing = append(passing, re)
+	}
+	if len(passing) == 0 {
+		return nil
+	}
+
+	top := passing[0].Score
+	out := make([]Entry, 0, maxEntries)
+	var used int64
+	for _, re := range passing {
+		if re.Score < top*strictRelativeScoreFloor {
+			break // fused list is sorted; everything after is weaker
+		}
+		e := re.Entry
+		if p.MaxEntryTokens > 0 {
+			e.Text = truncateRunesToTokens(e.Text, p.MaxEntryTokens)
+		}
+		t := approxTokens(e.Text)
+		if used+t > p.TokenBudget {
+			break // no at-least-one guarantee on the strict path
+		}
+		out = append(out, e)
+		used += t
+		if len(out) >= maxEntries {
+			break
+		}
+	}
+	return out
+}
+
+// entryRelevant is the strict-path relevance floor: an entity-level match with
+// the query set, or at least strictMinTokenOverlap distinct shared tokens.
+func entryRelevant(text string, qTokens, qEnts map[string]bool) bool {
+	if len(qEnts) > 0 {
+		for _, e := range extractEntities(text) {
+			if qEnts[e] {
+				return true
+			}
+		}
+	}
+	overlap := 0
+	seen := make(map[string]bool)
+	for _, t := range tokenizeNgram(text) {
+		if seen[t] || !qTokens[t] {
+			continue
+		}
+		seen[t] = true
+		overlap++
+		if overlap >= strictMinTokenOverlap {
+			return true
+		}
+	}
+	return false
+}
+
+// dedupeNonEmpty returns the input strings with blanks and duplicates removed,
+// order preserved.
+func dedupeNonEmpty(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+// truncateRunesToTokens returns a rune-safe prefix of s fitting maxTokens
+// (approxTokens semantics: ~4 runes/token), with a truncation marker appended
+// when anything was cut.
+func truncateRunesToTokens(s string, maxTokens int64) string {
+	if maxTokens <= 0 {
+		return s
+	}
+	r := []rune(s)
+	limit := int(maxTokens * 4)
+	if len(r) <= limit {
+		return s
+	}
+	return string(r[:limit]) + "\n… [entry truncated]"
 }
 
 // SetEntityIndex swaps the entity-weighted retriever (or disables it with
@@ -232,6 +477,9 @@ func (m *Manager) SetExpander(e QueryExpander) {
 // Best-effort: a nil store (in-memory mode) or store error is returned for the
 // caller to log, never fatal to the conversation deletion.
 func (m *Manager) DeleteSession(sessionID string) error {
+	m.anchorsMu.Lock()
+	delete(m.anchors, sessionID)
+	m.anchorsMu.Unlock()
 	if m.Store == nil {
 		return nil
 	}
@@ -247,4 +495,21 @@ func (m *Manager) Reconcile(validSessionIDs []string) (int64, error) {
 		return 0, nil
 	}
 	return m.Store.PruneOrphans(validSessionIDs)
+}
+
+// Close releases the durable Rail 3 store (rail3.db). Without it the SQLite
+// handle leaks for the process lifetime — on Windows that also keeps the file
+// locked, so the data directory cannot be removed. Safe to call multiple
+// times and on in-memory managers (nil store).
+//
+// Store is intentionally NOT set to nil here: slow-cancel shutdowns can leave
+// a Compact/Save still running on another goroutine, and an unsynchronized
+// write to the interface field would race with those reads. sql.DB.Close is
+// idempotent and post-Close Save/Delete calls fail safely (best-effort, logged
+// by their callers), so the field stays write-once from construction.
+func (m *Manager) Close() error {
+	if m.Store == nil {
+		return nil
+	}
+	return m.Store.Close()
 }

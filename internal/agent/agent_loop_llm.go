@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/admAgent/admAgent/internal/agent/tools"
+	railctx "github.com/admAgent/admAgent/internal/context"
 	"github.com/admAgent/admAgent/internal/llm"
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/message"
@@ -232,6 +233,17 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	sentMsgLen := len(messages)
 	var prevRecall int64
 
+	// Rail 3 passive-recall memoization state. The recall block is expensive
+	// to recompute (retrieval + possible LLM query expansion) and every byte
+	// of change invalidates provider prompt cache from its position onward,
+	// so it is recomputed only at turn start, when a new user prompt is
+	// folded in, or when the query focus drifted after
+	// recallRecomputeInterval steps. Between recomputes the cached block is
+	// reused byte-for-byte.
+	var recallBlock string
+	recallComputedStep := -1
+	recallSig := ""
+
 stepLoop:
 	for stepIdx := 0; stepIdx < maxAgentSteps; stepIdx++ {
 		// ---- PrepareStep equivalent ----
@@ -246,9 +258,9 @@ stepLoop:
 		}
 
 		// Compose the request: a SINGLE leading system message (optional
-		// prompt prefix + system prompt + Rail-3 recalled context folded
-		// together), then the running conversation. Provider options / cache
-		// control are ignored for the OpenAI-compatible transport.
+		// prompt prefix + system prompt folded together), then the running
+		// conversation. Provider options / cache control are ignored for the
+		// OpenAI-compatible transport.
 		//
 		// Some providers' chat templates (notably llama.cpp-served models such
 		// as CoPaw-Flash) accept ONLY ONE system message and reject any request
@@ -270,13 +282,16 @@ stepLoop:
 		appendSys(promptPrefix)
 		appendSys(systemPrompt)
 
-		// ---- Rail 3 auto-recall (always on) ----
-		// Re-surface compressed-away history relevant to the current user
-		// request so the Salience Gate's archived detail is not lost. The query
-		// is the latest user message; the recall is recomputed every step and
-		// folded into the single leading system message (never persisted),
-		// keeping working memory lean while still giving the model its lost
-		// context. Recall tokens count toward the 70% context limit.
+		// ---- Rail 3 auto-recall (strict, memoized) ----
+		// Re-surface compressed-away history relevant to the CURRENT subtask
+		// (composite query: user request + assistant focus + recent tool
+		// calls). The strict path may legitimately return nothing. The block
+		// is injected as an EPHEMERAL user message near the END of the wire
+		// request (never persisted) instead of being folded into the leading
+		// system message: a changing system prefix invalidates the provider's
+		// prompt cache for the whole request, while a tail message only
+		// invalidates the tail — and sits closer to the generation point.
+		// Recall tokens count toward the 70% context limit.
 		var committedTokens int64
 		committedTokens += approxTokenCount(promptPrefix)
 		committedTokens += approxTokenCount(systemPrompt)
@@ -286,19 +301,27 @@ stepLoop:
 		for _, n := range nudges {
 			committedTokens += approxTokenCount(n.RawText) + approxTokenCount(contentText(n.Content))
 		}
-		var recalledTokens int64
-		if recalled := a.recallContextForStep(genCtx, call.SessionID, messages, largeModel, committedTokens); recalled != "" {
-			appendSys(recalled)
-			recalledTokens = approxTokenCount(recalled)
-			committedTokens += recalledTokens
-		}
 		// Every wire request also carries the tool catalogue's JSON schemas,
 		// but the per-message estimate above never counted them. For a typical
 		// 21-tool catalogue that is tens of thousands of tokens of fixed
-		// overhead the overflow guard must see. (The anchored estimate below
-		// uses the REAL input the provider reported, which already embeds the
-		// tool schemas, so this addition applies to the fresh recompute only.)
+		// overhead the overflow guard must see. Added BEFORE recall so the
+		// recall budget is computed against the true remaining gap. (The
+		// anchored estimate below uses the REAL input the provider reported,
+		// which already embeds the tool schemas, so this addition applies to
+		// the fresh recompute only.)
 		committedTokens += toolSchemaTokens(llmTools)
+		recallQueries := recallQuerySources(messages)
+		sig := strings.Join(recallQueries, "\x00")
+		if stepIdx == 0 || len(fold) > 0 ||
+			(sig != recallSig && stepIdx-recallComputedStep >= recallRecomputeInterval) {
+			recallBlock = a.recallContextForStep(genCtx, call.SessionID, messages, largeModel, committedTokens)
+			recallComputedStep, recallSig = stepIdx, sig
+		}
+		var recalledTokens int64
+		if recallBlock != "" {
+			recalledTokens = approxTokenCount(recallBlock)
+			committedTokens += recalledTokens
+		}
 		// Anchor the estimate to a ground-truth input token count (the previous
 		// step's real usage, or — at step 1 — the session's last persisted real
 		// context size) plus only the tokens appended since. The lossy char/4
@@ -322,11 +345,14 @@ stepLoop:
 		// message). It is what ctx_tokens logs — the real "本次提交上下文总量".
 		submittedTokens := committedTokens
 
-		stepMessages := make([]llm.Message, 0, len(messages)+1+len(nudges))
+		stepMessages := make([]llm.Message, 0, len(messages)+2+len(nudges))
 		if sysBuilder.Len() > 0 {
 			stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: sysBuilder.String()})
 		}
 		stepMessages = append(stepMessages, normalizeMessagesForWire(messages)...)
+		if recallBlock != "" {
+			stepMessages = append(stepMessages, llm.Message{Role: llm.RoleUser, RawText: recallBlock})
+		}
 		stepMessages = append(stepMessages, nudges...)
 
 		// ---- Pre-send context guard (70% rule) ----
@@ -499,6 +525,7 @@ stepLoop:
 			"step", stepIdx+1, "model", modelID,
 			"est_input_tokens", submittedTokens,
 			"recall_tokens", recalledTokens,
+			"recall_computed_step", recallComputedStep+1,
 			"messages", len(stepMessages),
 			"tools", len(llmTools),
 			"max_output_tokens", derefMaxTokens(maxOutputTokens),
@@ -1114,21 +1141,23 @@ func fakeCompletionNudge(itemsList []string) []llm.Message {
 	}}
 }
 
-// recallContextForStep returns a formatted system-message body containing the
-// most relevant archived history for the current user request, or "" when
-// recall is disabled, no manager is wired, or nothing has been archived yet.
+// recallContextForStep returns a formatted recall block containing the most
+// relevant archived history for the CURRENT subtask, or "" when recall is
+// disabled, no manager is wired, nothing has been archived, or — the common
+// strict-path outcome — nothing archived is relevant enough.
 //
-// It implements the three-layer submit-time assembly agreed for Rail 3:
+// It implements the strict passive-injection track:
 //
-//   - Layer A (always-on): the system prompt, protected anchors and the recent
-//     conversation are already in the wire request (committedTokens estimates
-//     their size), so this step never duplicates them.
-//   - Layer B (RRF-fused ngram/entity): retrieved history is fused by
-//     reciprocal rank so a fact that ranks well in BOTH the n-gram and entity
-//     lists surfaces even when one retriever misses. It is capped so total
-//     context reaches the 70% target.
-//   - Layer C (output reserve): the remaining ~30% of the context window is
-//     left for generation, so recall never crowds out the model's answer.
+//   - Composite query: latest user request (primary, double weight) plus the
+//     model's current focus (last assistant text tail, recent tool calls), so
+//     recall follows the subtask instead of staying anchored to the opening
+//     prompt for the whole run.
+//   - Relevance floor + relative threshold (see railctx.RecallStrict): an
+//     empty result is preferred over injecting the least-irrelevant entry.
+//   - Hard quota: min(gap to the 70%% limit, recallBudgetRatio of the context
+//     window), at most strict-path max entries, each entry truncated and
+//     stamped with its archive turn/date so the model treats it as a
+//     possibly-stale snapshot.
 func (a *sessionAgent) recallContextForStep(
 	ctx context.Context,
 	sessionID string,
@@ -1139,33 +1168,156 @@ func (a *sessionAgent) recallContextForStep(
 	if a.ctxMgr == nil {
 		return ""
 	}
-	q := latestUserQuery(messages)
-	if q == "" {
+	queries := recallQuerySources(messages)
+	if len(queries) == 0 {
 		return ""
 	}
 
-	// Context budget: 70% of the window for all input (including recall).
-	// Recall fills the gap between what is already committed and that limit.
+	// Quota: recall may fill the gap to the 70%% input limit, but never more
+	// than recallBudgetRatio of the window — recall is a supporting signal,
+	// not the payload.
 	cw := int64(largeModel.ModelInfo.ContextWindow)
 	limit := contextLimit(cw)
 	budget := limit - committedTokens
+	if cap := int64(float64(cw) * recallBudgetRatio); cw > 0 && budget > cap {
+		budget = cap
+	}
 	if budget <= 0 {
 		return ""
 	}
 
-	n := 12 // wider candidate window so RRF has material to fuse
-	entries := a.ctxMgr.RecallRankedWithin(ctx, sessionID, q, n, budget)
+	// Exclusion: the first user-role message carries the summary (with any
+	// carried-forward prior summaries) after compression; entries whose text
+	// already lives there verbatim must not be injected twice.
+	firstUserText := ""
+	for _, m := range messages {
+		if m.Role == llm.RoleUser {
+			firstUserText = m.RawText
+			if firstUserText == "" {
+				firstUserText = contentText(m.Content)
+			}
+			break
+		}
+	}
+
+	entries := a.ctxMgr.RecallStrict(ctx, railctx.StrictRecallParams{
+		SessionID:      sessionID,
+		Queries:        queries,
+		TokenBudget:    budget,
+		MaxEntryTokens: int64(float64(cw) * recallMaxEntryRatio),
+		Exclude: func(e railctx.Entry) bool {
+			return len(e.Text) >= 40 && strings.Contains(firstUserText, e.Text)
+		},
+	})
 	if len(entries) == 0 {
 		return ""
 	}
 	var sb strings.Builder
 	sb.WriteString("## Recalled archived history (Rail 3)\n")
-	sb.WriteString("The following context was compressed earlier in this session. It may be relevant to the current request; use it verbatim if helpful:\n\n")
+	sb.WriteString("The following snippets were compressed out of this session earlier and are ARCHIVED SNAPSHOTS. " +
+		"They may be outdated: if they conflict with the current conversation, code state, or newer decisions, trust the current context.\n\n")
 	for _, e := range entries {
+		sb.WriteString(formatRecallHeader(e.Turn, e.CreatedAt))
+		sb.WriteString("\n")
 		sb.WriteString(e.Text)
 		sb.WriteString("\n\n")
 	}
 	return sb.String()
+}
+
+// Passive-recall tuning constants.
+const (
+	// recallBudgetRatio caps auto-injected recall at this share of the
+	// context window regardless of how much gap remains under the 70%% input
+	// limit. The old behaviour (fill the whole gap) flooded early-session
+	// requests with weakly-related history.
+	recallBudgetRatio = 0.08
+	// recallMaxEntryRatio truncates a single recalled entry so one giant
+	// archived dump cannot consume the whole recall quota.
+	recallMaxEntryRatio = 0.015
+	// recallRecomputeInterval is the minimum number of steps between recall
+	// recomputes triggered by query-focus drift (turn start and new folded
+	// user prompts always recompute). Keeping the block byte-stable between
+	// recomputes preserves the provider prompt cache.
+	recallRecomputeInterval = 4
+	// recallAssistantTailChars bounds how much of the last assistant text is
+	// used as a query source.
+	recallAssistantTailChars = 800
+	// recallToolCallArgChars bounds how much of a tool call's raw input is
+	// used as a query source.
+	recallToolCallArgChars = 300
+)
+
+// formatRecallHeader renders the freshness stamp of a recalled entry.
+func formatRecallHeader(turn int, createdAt int64) string {
+	if createdAt > 0 {
+		return fmt.Sprintf("[archived · turn %d · %s]", turn, time.Unix(createdAt, 0).Format("2006-01-02"))
+	}
+	return fmt.Sprintf("[archived · turn %d]", turn)
+}
+
+// recallQuerySources assembles the composite recall query for the current
+// step: the latest user request first (primary), then the model's current
+// focus — the tail of the last assistant text and the most recent tool calls
+// (name + truncated arguments). Empty sources are dropped.
+func recallQuerySources(messages []llm.Message) []string {
+	var queries []string
+	if q := latestUserQuery(messages); q != "" {
+		queries = append(queries, q)
+	}
+	if tail := lastAssistantTail(messages); tail != "" {
+		queries = append(queries, tail)
+	}
+	if tc := recentToolCallsQuery(messages); tc != "" {
+		queries = append(queries, tc)
+	}
+	return queries
+}
+
+// lastAssistantTail returns the trailing portion of the most recent assistant
+// text — the best cheap proxy for what the model is working on right now.
+func lastAssistantTail(messages []llm.Message) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		if m.Role != llm.RoleAssistant {
+			continue
+		}
+		text := m.RawText
+		if text == "" {
+			text = contentText(m.Content)
+		}
+		if text == "" {
+			continue
+		}
+		r := []rune(text)
+		if len(r) > recallAssistantTailChars {
+			r = r[len(r)-recallAssistantTailChars:]
+		}
+		return string(r)
+	}
+	return ""
+}
+
+// recentToolCallsQuery joins the most recent (up to two) tool calls into one
+// query source: the tool names plus truncated raw arguments carry the exact
+// entities (paths, symbols, patterns) the model is operating on.
+func recentToolCallsQuery(messages []llm.Message) string {
+	var parts []string
+	for i := len(messages) - 1; i >= 0 && len(parts) < 2; i-- {
+		m := messages[i]
+		if m.Role != llm.RoleAssistant || len(m.ToolCalls) == 0 {
+			continue
+		}
+		for j := len(m.ToolCalls) - 1; j >= 0 && len(parts) < 2; j-- {
+			tc := m.ToolCalls[j]
+			arg := string(tc.Input)
+			if r := []rune(arg); len(r) > recallToolCallArgChars {
+				arg = string(r[:recallToolCallArgChars])
+			}
+			parts = append(parts, tc.Name+" "+arg)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // latestUserQuery returns the text of the most recent user-role message in the

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -58,8 +59,48 @@ func TestRecallContextForStep(t *testing.T) {
 	got := a.recallContextForStep(stdctx.Background(), "s",
 		[]llm.Message{{Role: llm.RoleUser, RawText: "rail 0 anchor safety"}}, model, 0)
 	require.True(t, strings.Contains(got, "Recalled archived history"),
-		"recall should inject a labeled system block")
+		"recall should inject a labeled block")
 	require.Contains(t, got, "Rail 0 anchor layer")
+	require.Contains(t, got, "[archived · turn",
+		"recalled entries must carry a freshness stamp")
+	require.Contains(t, got, "may be outdated",
+		"the preamble must mark recall as possibly stale")
+}
+
+// TestRecallContextForStepStrictEmpty: with only a single common word shared
+// with the archive, the strict path injects NOTHING instead of the
+// least-irrelevant entry.
+func TestRecallContextForStepStrictEmpty(t *testing.T) {
+	a := &sessionAgent{ctxMgr: context.NewManager()}
+	model := recallTestModel()
+	a.ctxMgr.Compact("s", []message.Message{{
+		ID:   "u1",
+		Role: message.User,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "We decided to keep the Rail 0 anchor layer for safety"},
+		},
+	}})
+	got := a.recallContextForStep(stdctx.Background(), "s",
+		[]llm.Message{{Role: llm.RoleUser, RawText: "the weather report"}}, model, 0)
+	require.Equal(t, "", got, "strict recall must prefer empty over irrelevant")
+}
+
+// TestRecallQuerySourcesComposite verifies the composite query follows the
+// current subtask: user request first, then assistant focus and tool calls.
+func TestRecallQuerySourcesComposite(t *testing.T) {
+	msgs := []llm.Message{
+		{Role: llm.RoleUser, RawText: "fix the login bug"},
+		{Role: llm.RoleAssistant, RawText: "I will inspect the auth middleware now"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "t1", Name: "grep", Input: json.RawMessage(`{"pattern":"AuthMiddleware"}`)},
+		}},
+	}
+	got := recallQuerySources(msgs)
+	require.Len(t, got, 3)
+	require.Equal(t, "fix the login bug", got[0])
+	require.Contains(t, got[1], "auth middleware")
+	require.Contains(t, got[2], "grep")
+	require.Contains(t, got[2], "AuthMiddleware")
 }
 
 func TestRecallContextForStepNilManager(t *testing.T) {

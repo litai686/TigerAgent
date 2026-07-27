@@ -54,6 +54,10 @@ func newRealCoordinator(t *testing.T) (*gatedCoordinator, session.Service, messa
 
 	coord, err := agenttest.NewCoordinator(t.Context(), t.TempDir(), sessions, messages)
 	require.NoError(t, err)
+	// Release the coordinator's rail3.db handle: this test bypasses the
+	// workspace/App teardown that normally calls Close, and Windows cannot
+	// remove the TempDir while the SQLite file is still open.
+	t.Cleanup(coord.Close)
 
 	return &gatedCoordinator{
 		Coordinator: coord,

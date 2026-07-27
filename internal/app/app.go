@@ -597,6 +597,11 @@ func (app *App) Shutdown() {
 	// before closing the DB so agents can finish writing their state.
 	if app.AgentCoordinator != nil {
 		app.AgentCoordinator.CancelAll()
+		// Release agent-owned resources (rail3.db handles). Must follow
+		// CancelAll so no run is still archiving into the store; without this
+		// the leaked SQLite handle keeps rail3.db locked on Windows and the
+		// data directory cannot be removed.
+		app.AgentCoordinator.Close()
 	}
 
 	// Shared shutdown context for all timeout-bounded cleanup.

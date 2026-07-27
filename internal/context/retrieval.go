@@ -24,6 +24,10 @@ type Entry struct {
 type RankedEntry struct {
 	Entry
 	Score float64
+	// Hits counts how many ranked lists contributed this entry during RRF
+	// fusion. It is a cross-retriever/cross-query consensus signal used for
+	// diagnostics and thresholding by the strict recall path.
+	Hits int
 }
 
 // Index is the retrieval interface for archived (compressed-away) history. A
@@ -369,9 +373,10 @@ func rrfFuse(lists ...[]RankedEntry) []RankedEntry {
 			add := 1.0 / float64(rank+1+rrfK)
 			if cur, ok := fused[id]; ok {
 				cur.Score += add
+				cur.Hits++
 				fused[id] = cur
 			} else {
-				fused[id] = RankedEntry{Entry: re.Entry, Score: add}
+				fused[id] = RankedEntry{Entry: re.Entry, Score: add, Hits: 1}
 			}
 		}
 	}

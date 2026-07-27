@@ -250,6 +250,10 @@ type SessionAgent interface {
 	Summarize(context.Context, string, fantasy.ProviderOptions) error
 	Model() Model
 	GenerateTitle(ctx context.Context, sessionID, userPrompt string)
+	// Close releases resources the agent owns beyond canceled runs — today
+	// the durable Rail 3 archive store (rail3.db). Call it exactly once at
+	// teardown, after CancelAll and after in-flight runs have drained.
+	Close()
 }
 
 type Model struct {
@@ -398,8 +402,12 @@ func buildContextManager(opts SessionAgentOptions) *railctx.Manager {
 func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
+	// The context manager is built first so the recall tool (the model's
+	// active Rail 3 retrieval channel) can be injected into the tool list
+	// alongside the coordinator-provided catalogue.
+	ctxMgr := buildContextManager(opts)
 	return &sessionAgent{
-		model:                      csync.NewValue(opts.Model),
+		model:                     csync.NewValue(opts.Model),
 		systemPromptPrefix:        csync.NewValue(opts.SystemPromptPrefix),
 		systemPrompt:              csync.NewValue(opts.SystemPrompt),
 		isSubAgent:                opts.IsSubAgent,
@@ -408,11 +416,11 @@ func NewSessionAgent(
 		disableNarrativeStopRetry: opts.DisableNarrativeStopRetry,
 		maxNarrativeStopRetries:   opts.MaxNarrativeStopRetries,
 		maxToolCallsPerStep:       opts.MaxToolCallsPerStep,
-		tools:                     csync.NewSliceFrom(opts.Tools),
+		tools:                     csync.NewSliceFrom(withRecallTool(opts.Tools, ctxMgr)),
 		isYolo:                    opts.IsYolo,
 		notify:                    opts.Notify,
 		runComplete:               opts.RunComplete,
-		ctxMgr:                    buildContextManager(opts),
+		ctxMgr:                    ctxMgr,
 		messageQueue:              csync.NewMap[string, []SessionAgentCall](),
 		activeRequests:            csync.NewMap[string, context.CancelFunc](),
 		dispatchMu:                csync.NewMap[string, *sync.Mutex](),
@@ -1335,6 +1343,24 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	// index so compressed-away detail stays recallable.
 	anchorBlock := a.ctxMgr.Compact(sessionID, oldMsgs)
 
+	// Prior summary messages are already once-compressed distillate. Feeding
+	// them through the LLM tiers again re-abstracts them on every cycle, so
+	// early information decays compounding round after round
+	// (summary-of-summary loss). Separate them out: their text is carried
+	// into the new summary VERBATIM (bounded below), while only regular
+	// history goes through abstractive compression. Compact above already
+	// re-parsed their anchor block and archived their text into Rail 3, and
+	// the MarkCompressed loop below still retires them from the working
+	// context.
+	var prevSummaries, compressibles []message.Message
+	for _, m := range oldMsgs {
+		if m.IsSummaryMessage {
+			prevSummaries = append(prevSummaries, m)
+		} else {
+			compressibles = append(compressibles, m)
+		}
+	}
+
 	// Verbatim tail = original task goal + trailing recent window.
 	recentMsgs := make([]message.Message, 0, recentCount+1)
 	recentMsgs = append(recentMsgs, msgs[firstUserIdx])
@@ -1379,18 +1405,32 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 
 	// Split the compressible history into a light (recent-old) tier and a heavy
 	// (ancient) tier. With a single small history we take one light pass.
-	midCount := len(oldMsgs) / 2
+	midCount := len(compressibles) / 2
 	var ancientMsgs, midMsgs []message.Message
 	if midCount > 0 {
-		ancientMsgs = oldMsgs[:len(oldMsgs)-midCount]
-		midMsgs = oldMsgs[len(oldMsgs)-midCount:]
+		ancientMsgs = compressibles[:len(compressibles)-midCount]
+		midMsgs = compressibles[len(compressibles)-midCount:]
 	} else {
-		midMsgs = oldMsgs
+		midMsgs = compressibles
 	}
 
 	tierRecentRatio := tierRatioRecent
 	tierOldRatio := tierRatioOld
 	summaryMax := deriveSummaryMaxTokens(largeModel.ModelInfo.ContextWindow)
+
+	// Carry prior summaries forward verbatim (oldest first), bounded so the
+	// chain cannot grow without bound across many summarize cycles. On
+	// overflow the OLDEST content is trimmed first: it has been through the
+	// most compressions already and stays recallable via the Rail 3 archive.
+	if carried := carryForwardSummaries(prevSummaries, int64(summaryMax)*2); carried != "" {
+		summaryMessage.AppendContent(carried)
+		if len(compressibles) > 0 {
+			summaryMessage.AppendContent("\n\n---\n\n")
+		}
+		if uErr := a.messages.Update(genCtx, summaryMessage); uErr != nil {
+			return uErr
+		}
+	}
 
 	var totalUsage fantasy.Usage
 	basePrompt := buildSummaryPrompt(currentSession.Todos)
@@ -1498,6 +1538,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			"session", sessionID,
 			"recent_kept", len(recentMsgs),
 			"old_compressed", len(oldMsgs),
+			"prev_summaries_carried", len(prevSummaries),
 			"ancient_tier", len(ancientMsgs),
 			"mid_tier", len(midMsgs),
 			"recent_tokens", recentTokens,
@@ -1853,6 +1894,30 @@ func matchesAnyMarker(s string, markers []string) bool {
 	return false
 }
 
+// carryForwardSummaries concatenates prior summary messages' text (anchor
+// blocks stripped — the live block is re-rendered from the AnchorStore and
+// pinned onto the new summary separately) so an existing summary is never
+// re-abstracted by the LLM. The result is bounded to maxTokens by dropping
+// the OLDEST content first: the newest summary content is the most relevant
+// to the ongoing task, and everything trimmed remains recallable via Rail 3.
+func carryForwardSummaries(prevSummaries []message.Message, maxTokens int64) string {
+	parts := make([]string, 0, len(prevSummaries))
+	for _, m := range prevSummaries {
+		if t := strings.TrimSpace(railctx.StripAnchorBlock(m.Content().Text)); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	joined := strings.Join(parts, "\n\n---\n\n")
+	if approxTokenCount(joined) <= maxTokens {
+		return joined
+	}
+	return "…[earliest summary content trimmed; the full text remains recallable from archived history]…\n" +
+		truncateToTokensKeepTail(joined, maxTokens)
+}
+
 // truncateToTokens returns a rune-safe prefix of s estimated to fit within
 // maxTokens tokens (~4 bytes/token), so multi-byte characters are never split.
 func truncateToTokens(s string, maxTokens int64) string {
@@ -1860,12 +1925,32 @@ func truncateToTokens(s string, maxTokens int64) string {
 	if int64(len(s)) <= limit {
 		return s
 	}
-	runes := []rune(s)
+	runeList := []rune(s)
 	total := 0
-	for i, r := range runes {
+	for i, r := range runeList {
 		total += len(string(r))
 		if int64(total) > limit {
-			return string(runes[:i])
+			return string(runeList[:i])
+		}
+	}
+	return s
+}
+
+// truncateToTokensKeepTail is the suffix-keeping counterpart of
+// truncateToTokens: it returns a rune-safe SUFFIX of s estimated to fit within
+// maxTokens tokens (~4 bytes/token). Used when the NEWEST content matters most
+// (e.g. carried-forward summaries, where age already implies heavier loss).
+func truncateToTokensKeepTail(s string, maxTokens int64) string {
+	limit := maxTokens * 4
+	if int64(len(s)) <= limit {
+		return s
+	}
+	runes := []rune(s)
+	total := 0
+	for i := len(runes) - 1; i >= 0; i-- {
+		total += len(string(runes[i]))
+		if int64(total) > limit {
+			return string(runes[i+1:])
 		}
 	}
 	return s
@@ -2104,7 +2189,7 @@ func (a *sessionAgent) getSessionMessages(ctx context.Context, session session.S
 			// Rail 0: repopulate protected anchors from the persisted anchor
 			// block so they survive process restarts and accumulate across
 			// multiple summarizations. Idempotent (dedupe by key).
-			a.ctxMgr.Anchors.Merge(railctx.ParseAnchorsFromText(msgs[0].Content().Text))
+			a.ctxMgr.AnchorsFor(session.ID).Merge(railctx.ParseAnchorsFromText(msgs[0].Content().Text))
 			msgs[0].Role = message.User
 		}
 	}
@@ -2461,7 +2546,10 @@ func (a *sessionAgent) SetModel(model Model) {
 }
 
 func (a *sessionAgent) SetTools(tools []fantasy.AgentTool) {
-	a.tools.SetSlice(tools)
+	// Always re-inject the agent-owned recall tool: SetTools replaces the
+	// whole catalogue (e.g. on model/config changes) and the coordinator
+	// doesn't know about agent-internal tools.
+	a.tools.SetSlice(withRecallTool(tools, a.ctxMgr))
 }
 
 func (a *sessionAgent) SetSystemPrompt(systemPrompt string) {
@@ -2470,6 +2558,18 @@ func (a *sessionAgent) SetSystemPrompt(systemPrompt string) {
 
 func (a *sessionAgent) Model() Model {
 	return a.model.Get()
+}
+
+// Close releases the durable Rail 3 store. Without it the rail3.db SQLite
+// handle leaks for the process lifetime; on Windows the leaked handle also
+// keeps the file locked so the data directory cannot be deleted.
+func (a *sessionAgent) Close() {
+	if a.ctxMgr == nil {
+		return
+	}
+	if err := a.ctxMgr.Close(); err != nil {
+		slog.Error("Agent: failed to close rail3 store", "error", err)
+	}
 }
 
 // convertToToolResult converts a fantasy tool result to a message tool result.

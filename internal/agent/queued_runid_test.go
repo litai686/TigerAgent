@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,11 +16,17 @@ import (
 )
 
 // gatedStreamModel streams a single text part followed by a clean finish,
-// but blocks the very first Stream call until its gate is released. That
-// lets a test hold a run "active" (past PrepareStep, inside Stream) just
-// long enough to enqueue a follow-up prompt behind the busy session.
-// Subsequent Stream calls (e.g. the recursive run draining the queue)
-// proceed immediately.
+// but blocks the very first MAIN-LOOP Stream call until its gate is
+// released. That lets a test hold a run "active" (past PrepareStep, inside
+// Stream) just long enough to enqueue a follow-up prompt behind the busy
+// session. Subsequent Stream calls (e.g. the recursive run draining the
+// queue) proceed immediately.
+//
+// Title-generation requests are exempt from the gate: Run fires
+// GenerateTitle on a goroutine BEFORE the main loop reaches Stream, and both
+// share this same client. Gating whichever call arrives first used to let
+// the title request win the gate, so the main turn streamed ungated and
+// finished before the test could observe the session as busy.
 type gatedStreamModel struct {
 	text    string
 	gate    chan struct{}
@@ -27,8 +34,19 @@ type gatedStreamModel struct {
 	calls   atomic.Int64
 }
 
+// isTitleRequest identifies the GenerateTitle request by its fixed user
+// prompt prefix (see sessionAgent.GenerateTitle).
+func isTitleRequest(req *llm.Request) bool {
+	for _, m := range req.Messages {
+		if m.Role == llm.RoleUser && strings.HasPrefix(m.RawText, "Generate a concise title") {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *gatedStreamModel) Stream(ctx context.Context, req *llm.Request, h llm.Handlers) error {
-	if m.calls.Add(1) == 1 {
+	if !isTitleRequest(req) && m.calls.Add(1) == 1 {
 		close(m.entered)
 		select {
 		case <-m.gate:
