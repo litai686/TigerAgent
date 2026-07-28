@@ -657,27 +657,64 @@ stepLoop:
 			}
 		}
 
+		if len(steps) == stepsBefore && len(stepToolCallOrder) > 0 && *currentAssistant != nil {
+			// Some providers finish the HTTP/SSE stream after delivering complete
+			// tool calls but omit the terminal finish_reason chunk. Preserve and
+			// execute calls that reached ToolCall (Finished=true); discard only
+			// partial ToolInputStart fragments, which are not safe to run.
+			finished := make(map[string]struct{}, len(stepToolCallOrder))
+			for _, tc := range (*currentAssistant).ToolCalls() {
+				if tc.Finished {
+					finished[tc.ID] = struct{}{}
+				}
+			}
+			kept := stepToolCallOrder[:0]
+			keptCalls := make([]message.ToolCall, 0, len(finished))
+			for _, id := range stepToolCallOrder {
+				if _, ok := finished[id]; ok {
+					kept = append(kept, id)
+					for _, tc := range (*currentAssistant).ToolCalls() {
+						if tc.ID == id {
+							keptCalls = append(keptCalls, tc)
+							break
+						}
+					}
+					continue
+				}
+				delete(pendingToolCalls, id)
+				delete(sanitizedToolCalls, id)
+			}
+			stepToolCallOrder = kept
+			(*currentAssistant).SetToolCalls(keptCalls)
+			if len(stepToolCallOrder) > 0 {
+				(*currentAssistant).AddFinish(message.FinishReasonToolUse, "", "")
+				steps = append(steps, fantasy.StepResult{Response: fantasy.Response{FinishReason: fantasy.FinishReasonToolCalls}})
+				slog.Warn("Agent loop: stream omitted StepFinish; executing complete tool calls",
+					"step", stepIdx+1, "model", modelID, "tool_calls", len(stepToolCallOrder))
+			}
+			if updErr := a.messages.Update(genCtx, **currentAssistant); updErr != nil {
+				return nil, shouldSummarize, updErr
+			}
+		}
+
 		if len(steps) == stepsBefore {
-			// The provider's stream completed without emitting a StepFinish
-			// for this step (e.g. an empty response). There is no finish
-			// reason to act on, and indexing steps below would panic on the
-			// first step or read a stale prior step later. End the turn
-			// instead of crashing the run.
+			// The provider's stream completed without emitting a StepFinish and
+			// without any complete tool call we can safely execute. End the turn
+			// instead of indexing a stale step or leaving partial tool calls.
 			slog.Warn("Agent loop: stream produced no step result, ending turn",
 				"step", stepIdx+1, "model", modelID,
 				"text_bytes", stepText.Len(), "tool_calls", len(stepToolCallOrder))
 			if *currentAssistant != nil {
 				if stepText.Len() == 0 && len(stepToolCallOrder) == 0 {
-					// Nothing was produced: drop the empty assistant message so
-					// the session doesn't keep a blank bubble.
+					// Nothing usable was produced: drop the empty assistant message
+					// so the session doesn't keep a blank bubble.
 					if delErr := a.messages.Delete(genCtx, (*currentAssistant).ID); delErr != nil {
 						slog.Warn("Agent loop: failed to delete empty assistant message", "error", delErr)
 					}
 					*currentAssistant = nil
 				} else {
-					// The stream produced content but no finish marker; keep the
-					// message and stamp a terminal finish reason so the persisted
-					// record stays well-formed (its text is already in the result).
+					// Narrative text without a finish marker is still useful. Keep it
+					// and stamp a terminal reason after partial calls were removed.
 					(*currentAssistant).AddFinish(message.FinishReasonUnknown, "", "")
 					if updErr := a.messages.Update(genCtx, **currentAssistant); updErr != nil {
 						slog.Warn("Agent loop: failed to finalize assistant message", "error", updErr)

@@ -7,14 +7,14 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	mcp "github.com/admAgent/admAgent/internal/agent/tools/mcp"
+	"github.com/admAgent/admAgent/internal/config"
 	"github.com/admAgent/admAgent/internal/i18n"
 	"github.com/admAgent/admAgent/internal/ui/common"
 	"github.com/admAgent/admAgent/internal/ui/logo"
 	"github.com/admAgent/admAgent/internal/version"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/layout"
-	mcp "github.com/admAgent/admAgent/internal/agent/tools/mcp"
-	"github.com/admAgent/admAgent/internal/config"
 )
 
 // modelInfo renders the current model information including reasoning
@@ -66,7 +66,7 @@ func (m *UI) modelInfo(width int) string {
 // state (scrollability, max offset, clamp) before drawing. This keeps all
 // state mutation in the update path rather than in the draw function.
 func (m *UI) updateSidebarScrollState() {
-	if m.session == nil {
+	if m.session == nil || m.com == nil || m.com.Workspace == nil || m.com.Config() == nil {
 		return
 	}
 

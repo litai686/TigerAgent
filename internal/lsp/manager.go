@@ -238,9 +238,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	} else {
 		client.SetServerState(StateReady)
 	}
-	// Notify the state change (Starting → Ready/Error) so the UI can update.
-	s.callback(name, client)
-
+	// The deferred callback above publishes the final Ready/Error state once.
 	slog.Debug("LSP client started", "name", name)
 }
 

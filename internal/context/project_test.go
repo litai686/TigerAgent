@@ -3,6 +3,7 @@ package context
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/admAgent/admAgent/internal/message"
@@ -15,6 +16,38 @@ func TestProjectStoreNilSafe(t *testing.T) {
 	require.Equal(t, "", p.Render())
 	require.Equal(t, 0, p.Len())
 	require.Nil(t, NewProjectStore(""))
+}
+
+func TestProjectStoreConcurrentSyncPreservesAllAnchors(t *testing.T) {
+	dir := t.TempDir()
+	shared := NewProjectStore(dir)
+	stores := []*ProjectStore{shared, shared}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, len(stores))
+	for i, store := range stores {
+		i, store := i, store
+		wg.Go(func() {
+			errs <- store.Sync([]Anchor{{
+				Kind:     KindConstraint,
+				Value:    "constraint from worker " + string(rune('A'+i)),
+				Salience: 1,
+			}})
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	fresh := NewProjectStore(dir)
+	block := fresh.Render()
+	require.Contains(t, block, "constraint from worker A")
+	require.Contains(t, block, "constraint from worker B")
+	entries, err := filepath.Glob(filepath.Join(dir, projectMemoryFile+".*.tmp"))
+	require.NoError(t, err)
+	require.Empty(t, entries)
 }
 
 // TestProjectStoreSyncFiltersAndPersists verifies that only durable kinds

@@ -366,6 +366,10 @@ type SessionAgentOptions struct {
 	// the default (maxToolCallsPerStepDefault).
 	MaxToolCallsPerStep int
 	ContextDataDir      string
+	// ProjectStore is shared by every agent built by one coordinator. Sharing
+	// keeps project-memory syncs in one read-modify-write domain; nil creates a
+	// standalone store for direct/test SessionAgent construction.
+	ProjectStore *railctx.ProjectStore
 	// Expander, when non-nil, enables LLM query expansion for Rail 3 recall
 	// (the no-embedding answer to paraphrase recall). Nil keeps the single
 	// query recall path and is the default.
@@ -381,7 +385,7 @@ type SessionAgentOptions struct {
 // SQLite store (rail3.db beside admAgent.db) when a data directory is
 // configured so Rail 3 recall survives restarts. A missing or unwritable store
 // degrades to in-memory recall rather than failing the session.
-func newContextManager(dataDir string) *railctx.Manager {
+func newContextManager(dataDir string, projectStore *railctx.ProjectStore) *railctx.Manager {
 	var store railctx.EntryStore
 	if dataDir != "" {
 		if st, err := railctx.NewSQLiteStore(dataDir); err == nil {
@@ -393,16 +397,19 @@ func newContextManager(dataDir string) *railctx.Manager {
 	}
 	mgr := railctx.NewManagerWithStore(store)
 	// Cross-session project memory tier: durable constraints/decisions that
-	// survive session boundaries. NewProjectStore returns nil for an empty
-	// dataDir, which disables the tier cleanly.
-	mgr.Project = railctx.NewProjectStore(dataDir)
+	// survive session boundaries. Coordinators pass one shared store to every
+	// agent; direct callers fall back to a standalone store.
+	if projectStore == nil {
+		projectStore = railctx.NewProjectStore(dataDir)
+	}
+	mgr.Project = projectStore
 	return mgr
 }
 
 // buildContextManager constructs the context manager and runs a best-effort
 // reconcile so orphaned Rail 3 archives (from any past accident) self-heal.
 func buildContextManager(opts SessionAgentOptions) *railctx.Manager {
-	mgr := newContextManager(opts.ContextDataDir)
+	mgr := newContextManager(opts.ContextDataDir, opts.ProjectStore)
 	if opts.Expander != nil {
 		mgr.SetExpander(opts.Expander)
 	}

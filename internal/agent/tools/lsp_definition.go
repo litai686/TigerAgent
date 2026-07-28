@@ -31,7 +31,7 @@ type DefinitionResponseMetadata struct {
 	Content  string `json:"content"`
 }
 
-func NewDefinitionTool(lspManager *lsp.Manager) fantasy.AgentTool {
+func NewDefinitionTool(lspManager *lsp.Manager, workspaceDir string) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
 		DefinitionToolName,
 		definitionDescription,
@@ -39,7 +39,10 @@ func NewDefinitionTool(lspManager *lsp.Manager) fantasy.AgentTool {
 			if params.Symbol == "" {
 				return fantasy.NewTextErrorResponse("symbol is required"), nil
 			}
-			workingDir := cmp.Or(params.Path, ".")
+			workingDir, err := resolveLSPPath(workspaceDir, cmp.Or(params.Path, "."))
+			if err != nil {
+				return fantasy.NewTextErrorResponse(err.Error()), nil
+			}
 			resolved, err := resolveSymbol(ctx, lspManager, params.Symbol, workingDir)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Symbol '%s' not found", params.Symbol)), nil

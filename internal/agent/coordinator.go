@@ -108,6 +108,9 @@ type coordinator struct {
 	notify      pubsub.Publisher[notify.Notification]
 	runComplete pubsub.Publisher[notify.RunComplete]
 	snapshotter *undo.Snapshotter
+	// projectStore is shared by the top-level and task agents so concurrent
+	// compactions cannot overwrite each other's project_memory.json updates.
+	projectStore *railctx.ProjectStore
 
 	currentAgent SessionAgent
 	agents       map[string]SessionAgent
@@ -171,6 +174,7 @@ func NewCoordinator(
 		lspManager:   lspManager,
 		notify:       notify,
 		runComplete:  runComplete,
+		projectStore: railctx.NewProjectStore(cfg.Config().Options.DataDirectory),
 		agents:       make(map[string]SessionAgent),
 		allSkills:    allSkills,
 		activeSkills: activeSkills,
@@ -444,6 +448,7 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 		DisableNarrativeStopRetry: opts.DisableNarrativeStopRetry,
 		MaxNarrativeStopRetries:   opts.MaxNarrativeStopRetries,
 		ContextDataDir:            opts.DataDirectory,
+		ProjectStore:              c.projectStore,
 		// LLM query expansion (no-embedding recall) is wired on
 		// unconditionally: this is a local-model agent with no per-call
 		// cost, and the goal is to keep recall accurate as history grows
@@ -584,9 +589,9 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 			tools.NewDiagnosticsTool(c.lspManager),
 			tools.NewReferencesTool(c.lspManager),
 			tools.NewLSPRestartTool(c.lspManager),
-			tools.NewSymbolsTool(c.lspManager),
-			tools.NewDefinitionTool(c.lspManager),
-			tools.NewCallHierarchyTool(c.lspManager),
+			tools.NewSymbolsTool(c.lspManager, c.cfg.WorkingDir()),
+			tools.NewDefinitionTool(c.lspManager, c.cfg.WorkingDir()),
+			tools.NewCallHierarchyTool(c.lspManager, c.cfg.WorkingDir()),
 			tools.NewRenameTool(c.lspManager, c.permissions, c.history, c.filetracker),
 			tools.NewReplaceSymbolTool(c.lspManager, c.permissions, c.history, c.filetracker),
 		)

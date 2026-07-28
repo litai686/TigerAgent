@@ -142,6 +142,11 @@ type (
 	mcpStateChangedMsg struct {
 		states map[string]mcp.ClientInfo
 	}
+	// agentModelUpdatedMsg moves the UI refresh back onto Bubble Tea's main
+	// update goroutine after the background workspace call completes.
+	agentModelUpdatedMsg struct {
+		info string
+	}
 	// sendMessageMsg is sent to send a message.
 	// currently only used for mcp prompts.
 	sendMessageMsg struct {
@@ -268,7 +273,7 @@ type UI struct {
 	skillStates []*skills.SkillState
 
 	// Sidebar scroll state
-	sidebarLogo              string
+	sidebarLogo             string
 	sidebarOffset           int  // current scroll offset in lines
 	sidebarScrollable       bool // true when sidebar content exceeds available height
 	sidebarScrollbarVisible bool
@@ -717,6 +722,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case mcpStateChangedMsg:
 		m.mcpStates = msg.states
 		m.updateSidebarScrollState()
+	case agentModelUpdatedMsg:
+		m.updateSidebarScrollState()
+		cmds = append(cmds, util.ReportInfo(msg.info))
 	case mcpPromptsLoadedMsg:
 		m.mcpPrompts = msg.Prompts
 		dia := m.dialog.Dialog(dialog.CommandsID)
@@ -1774,22 +1782,19 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 				return util.ReportError(errors.New("configuration not found"))()
 			}
 
-		currentModel := cfg.ActiveModel
-		currentModel.Think = !currentModel.Think
-		if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, currentModel); err != nil {
-			return util.ReportError(err)()
-		}
-		if err := m.com.Workspace.UpdateAgentModel(context.TODO()); err != nil {
-			return util.ReportError(err)()
-		}
-		// Refresh sidebar after the agent model has been updated on the
-		// server so GetAgentInfo returns the latest thinking state.
-		m.updateSidebarScrollState()
+			currentModel := cfg.ActiveModel
+			currentModel.Think = !currentModel.Think
+			if err := m.com.Workspace.UpdatePreferredModel(config.ScopeGlobal, currentModel); err != nil {
+				return util.ReportError(err)()
+			}
+			if err := m.com.Workspace.UpdateAgentModel(context.TODO()); err != nil {
+				return util.ReportError(err)()
+			}
 			status := i18n.S("disabled")
 			if currentModel.Think {
 				status = i18n.S("enabled")
 			}
-			return util.NewInfoMsg(i18n.S("Thinking mode ") + status)
+			return agentModelUpdatedMsg{info: i18n.S("Thinking mode ") + status}
 		})
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleTransparentBackground:
@@ -1856,10 +1861,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			if err := m.com.Workspace.UpdateAgentModel(context.TODO()); err != nil {
 				return util.ReportError(err)
 			}
-			// Refresh sidebar after the agent model has been updated on the
-			// server so GetAgentInfo returns the latest reasoning effort.
-			m.updateSidebarScrollState()
-			return util.NewInfoMsg(i18n.S("Reasoning effort set to ") + msg.Effort)
+			return agentModelUpdatedMsg{info: i18n.S("Reasoning effort set to ") + msg.Effort}
 		})
 		m.dialog.CloseDialog(dialog.ReasoningID)
 	case dialog.ActionPermissionResponse:
@@ -1985,9 +1987,6 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		if err := m.com.Workspace.UpdateAgentModel(context.TODO()); err != nil {
 			return util.ReportError(err)
 		}
-		// Refresh sidebar after the agent model has been updated on the
-		// server so GetAgentInfo returns the newly selected model.
-		m.updateSidebarScrollState()
 
 		modelName := msg.Model.Model
 		if catwalkModel := cfg.GetModel(msg.Model.Provider, msg.Model.Model); catwalkModel != nil && catwalkModel.Name != "" {
@@ -1995,7 +1994,7 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		}
 		modelMsg := fmt.Sprintf("Model changed to %s", modelName)
 
-		return util.NewInfoMsg(modelMsg)
+		return agentModelUpdatedMsg{info: modelMsg}
 	})
 
 	m.dialog.CloseDialog(dialog.APIKeyInputID)

@@ -43,8 +43,12 @@ func NewProjectStore(dir string) *ProjectStore {
 	if dir == "" {
 		return nil
 	}
+	path, err := filepath.Abs(filepath.Join(dir, projectMemoryFile))
+	if err != nil {
+		path = filepath.Clean(filepath.Join(dir, projectMemoryFile))
+	}
 	p := &ProjectStore{
-		path:  filepath.Join(dir, projectMemoryFile),
+		path:  path,
 		store: NewAnchorStore(),
 	}
 	if data, err := os.ReadFile(p.path); err == nil {
@@ -91,11 +95,32 @@ func (p *ProjectStore) Sync(anchors []Anchor) error {
 	if err != nil {
 		return err
 	}
-	tmp := p.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(p.path), filepath.Base(p.path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, p.path)
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, p.path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // projectMemoryHeader labels the injected block; distinct from anchorHeader

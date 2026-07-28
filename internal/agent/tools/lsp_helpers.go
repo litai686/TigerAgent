@@ -11,6 +11,29 @@ import (
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
+// resolveLSPPath resolves model-provided file/directory paths against the
+// workspace root and rejects traversal outside it. LSP startup requires an
+// absolute in-workspace path; accepting "." verbatim makes lazy startup a
+// no-op, while accepting "../" would let read-only navigation escape the
+// workspace boundary.
+func resolveLSPPath(workingDir, input string) (string, error) {
+	if input == "" || input == "." {
+		input = workingDir
+	} else if !filepath.IsAbs(input) {
+		input = filepath.Join(workingDir, input)
+	}
+	abs, err := filepath.Abs(input)
+	if err != nil {
+		return "", fmt.Errorf("resolve LSP path: %w", err)
+	}
+	abs = filepath.Clean(abs)
+	rel, err := filepath.Rel(workingDir, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path is outside the working directory: %s", input)
+	}
+	return abs, nil
+}
+
 // resolvedSymbol holds the result of resolving a symbol name to an LSP position.
 type resolvedSymbol struct {
 	client *lsp.Client
