@@ -169,43 +169,51 @@ func renderAnchors(all []Anchor) string {
 	var sb strings.Builder
 	sb.WriteString(anchorHeader + "\n")
 	for _, a := range all {
-		switch a.Kind {
-		case KindConstraint:
-			sb.WriteString("- [constraint] " + a.Value + "\n")
-		case KindGoal:
-			sb.WriteString("- [goal] " + a.Value + "\n")
-		case KindDecision:
-			if a.Why != "" {
-				sb.WriteString("- [decision] " + a.Value + " (why: " + a.Why + ")\n")
-			} else {
-				sb.WriteString("- [decision] " + a.Value + "\n")
-			}
-		case KindPreference:
-			sb.WriteString("- [preference] " + a.Value + "\n")
-		case KindFact:
-			sb.WriteString("- [fact] " + a.Value + "\n")
-		case KindOpenState:
-			sb.WriteString("- [open] " + a.Value + "\n")
-		default:
-			sb.WriteString("- " + a.Value + "\n")
-		}
+		sb.WriteString(anchorLine(a))
+		sb.WriteString("\n")
 	}
 	return sb.String()
 }
 
+// anchorLine renders one anchor as its canonical "- [kind] value" list line.
+// It is also the text form used when an evicted anchor is downgraded into the
+// Rail 3 archive, so the kind tag survives into recall results.
+func anchorLine(a Anchor) string {
+	switch a.Kind {
+	case KindConstraint:
+		return "- [constraint] " + a.Value
+	case KindGoal:
+		return "- [goal] " + a.Value
+	case KindDecision:
+		if a.Why != "" {
+			return "- [decision] " + a.Value + " (why: " + a.Why + ")"
+		}
+		return "- [decision] " + a.Value
+	case KindPreference:
+		return "- [preference] " + a.Value
+	case KindFact:
+		return "- [fact] " + a.Value
+	case KindOpenState:
+		return "- [open] " + a.Value
+	default:
+		return "- " + a.Value
+	}
+}
+
 // CompactToBudget drops the lowest-salience anchors until the rendered block
-// fits within maxTokens (approximate byte/4 estimate). Anchors are only
-// trimmed as a last resort; the critical ones (constraints, goals) survive
-// longest because they carry the highest salience. If even the single most
-// important anchor cannot fit, it is still kept so Rail 0 is never emptied of
-// something critical.
-func (s *AnchorStore) CompactToBudget(maxTokens int) {
+// fits within maxTokens (approximate byte/4 estimate) and returns the evicted
+// anchors so the caller can downgrade them into the Rail 3 archive instead of
+// losing them outright. Anchors are only trimmed as a last resort; the
+// critical ones (constraints, goals) survive longest because they carry the
+// highest salience. If even the single most important anchor cannot fit, it
+// is still kept so Rail 0 is never emptied of something critical.
+func (s *AnchorStore) CompactToBudget(maxTokens int) []Anchor {
 	if maxTokens <= 0 {
-		return
+		return nil
 	}
 	all := s.All()
 	if len(all) <= 1 {
-		return
+		return nil
 	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].Salience != all[j].Salience {
@@ -226,12 +234,23 @@ func (s *AnchorStore) CompactToBudget(maxTokens int) {
 		}
 		break
 	}
+	keptKeys := make(map[string]bool, len(kept))
+	for _, a := range kept {
+		keptKeys[a.Key] = true
+	}
+	var evicted []Anchor
+	for _, a := range all {
+		if !keptKeys[a.Key] {
+			evicted = append(evicted, a)
+		}
+	}
 	s.mu.Lock()
 	s.items = make(map[string]Anchor, len(kept))
 	for _, a := range kept {
 		s.items[a.Key] = a
 	}
 	s.mu.Unlock()
+	return evicted
 }
 
 // ToJSON serializes the store for external persistence.

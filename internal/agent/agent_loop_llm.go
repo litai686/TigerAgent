@@ -244,6 +244,16 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	recallComputedStep := -1
 	recallSig := ""
 
+	// Project memory (cross-session tier): durable constraints/decisions
+	// accumulated across this project's earlier sessions. Read ONCE per turn
+	// and folded into the leading system message so the block stays
+	// byte-stable across steps (prompt-cache friendly); it only changes when
+	// a compaction synced new durable anchors.
+	projectBlock := ""
+	if a.ctxMgr != nil {
+		projectBlock = a.ctxMgr.ProjectRender()
+	}
+
 stepLoop:
 	for stepIdx := 0; stepIdx < maxAgentSteps; stepIdx++ {
 		// ---- PrepareStep equivalent ----
@@ -281,6 +291,7 @@ stepLoop:
 		}
 		appendSys(promptPrefix)
 		appendSys(systemPrompt)
+		appendSys(projectBlock)
 
 		// ---- Rail 3 auto-recall (strict, memoized) ----
 		// Re-surface compressed-away history relevant to the CURRENT subtask
@@ -295,6 +306,7 @@ stepLoop:
 		var committedTokens int64
 		committedTokens += approxTokenCount(promptPrefix)
 		committedTokens += approxTokenCount(systemPrompt)
+		committedTokens += approxTokenCount(projectBlock)
 		for _, m := range messages {
 			committedTokens += approxTokenCount(m.RawText) + approxTokenCount(contentText(m.Content))
 		}

@@ -8,6 +8,10 @@ import (
 	"github.com/admAgent/admAgent/internal/message"
 )
 
+// defaultAnchorTokenBudget is the per-session Rail 0 budget used when the
+// caller does not scale it with the model's context window.
+const defaultAnchorTokenBudget = 512
+
 // Manager owns all five rails for a single session and is the single entry
 // point the agent uses. Rails 1 (working memory) and 2 (episodic summary) are
 // owned by the caller; this manager provides Rail 0 (anchors), Rail 3
@@ -37,6 +41,14 @@ type Manager struct {
 	// so recall survives process restarts. A nil store makes the Manager
 	// operate in-memory only; recall still works within a single session.
 	Store EntryStore
+	// Project is the cross-session project memory tier: durable
+	// constraints/decisions synced at every compaction and injected into
+	// every session's turns. Nil disables the tier (in-memory mode).
+	Project *ProjectStore
+	// AnchorBudget overrides the per-session Rail 0 token budget. 0 uses
+	// defaultAnchorTokenBudget; the agent scales it with the model's context
+	// window so large-window models keep more anchors.
+	AnchorBudget int
 }
 
 // NewManagerWithStore returns a manager wired with the default offline
@@ -119,12 +131,36 @@ func (m *Manager) Compact(sessionID string, msgs []message.Message) string {
 	if m.Extractor != nil {
 		anchors.Merge(m.Extractor.Extract(regular))
 	}
+	// Cross-session tier: sync durable anchors (constraints/decisions) into
+	// the project memory BEFORE budget trimming, so a constraint evicted
+	// from the session store still persists at the project level.
+	// Best-effort: a failed persist must never break a summarization step.
+	_ = m.Project.Sync(anchors.All())
 	// Prevent unbounded anchor accumulation across many summarizations.
-	// 512 tokens (~2KB of stored anchors) per session is generous for any
-	// realistic session; the lowest-salience facts drop first while
-	// constraints and goals survive.
-	const anchorTokenBudget = 512
-	anchors.CompactToBudget(anchorTokenBudget)
+	// The default 512 tokens (~2KB of stored anchors) per session is
+	// generous for any realistic session; the lowest-salience facts drop
+	// first while constraints and goals survive. Evicted anchors are
+	// DOWNGRADED into the Rail 3 archive below — recallable, not lost.
+	budget := m.AnchorBudget
+	if budget <= 0 {
+		budget = defaultAnchorTokenBudget
+	}
+	evicted := anchors.CompactToBudget(budget)
+	for _, a := range evicted {
+		e := Entry{
+			ID:        "anchor:" + a.Key,
+			SessionID: sessionID,
+			Text:      anchorLine(a),
+			CreatedAt: a.UpdatedAt,
+		}
+		m.Index.Add(e)
+		if m.EntityIndex != nil {
+			m.EntityIndex.Add(e)
+		}
+		if m.Store != nil {
+			m.Store.Save(e, nil)
+		}
+	}
 	for i, msg := range msgs {
 		text := texts[i]
 		if text == "" {
@@ -154,6 +190,12 @@ func (m *Manager) Compact(sessionID string, msgs []message.Message) string {
 // Recall retrieves the most relevant archived history for a query.
 func (m *Manager) Recall(sessionID, query string, k int) []Entry {
 	return m.Index.Search(sessionID, query, k)
+}
+
+// ProjectRender returns the injectable cross-session project memory block
+// ("" when the tier is disabled or empty).
+func (m *Manager) ProjectRender() string {
+	return m.Project.Render()
 }
 
 // RecallText is a convenience wrapper returning the concatenated recalled text.

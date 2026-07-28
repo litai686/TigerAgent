@@ -155,6 +155,24 @@ func deriveToolResultCompressThreshold(cw int64) int {
 	return t
 }
 
+// deriveAnchorTokenBudget scales the per-session Rail 0 anchor budget with
+// the context window: ~0.5% of cw, clamped to [512, 2048]. Large-window
+// models can afford more protected anchors; small windows keep the original
+// floor so anchors never crowd out working context.
+func deriveAnchorTokenBudget(cw int64) int {
+	if cw <= 0 {
+		return 512
+	}
+	b := int(float64(cw) * 0.005)
+	if b < 512 {
+		b = 512
+	}
+	if b > 2048 {
+		b = 2048
+	}
+	return b
+}
+
 // contextLimit returns the 70% input ceiling for the given context window.
 func contextLimit(cw int64) int64 {
 	if cw <= 0 {
@@ -373,7 +391,12 @@ func newContextManager(dataDir string) *railctx.Manager {
 				"dir", dataDir, "error", err)
 		}
 	}
-	return railctx.NewManagerWithStore(store)
+	mgr := railctx.NewManagerWithStore(store)
+	// Cross-session project memory tier: durable constraints/decisions that
+	// survive session boundaries. NewProjectStore returns nil for an empty
+	// dataDir, which disables the tier cleanly.
+	mgr.Project = railctx.NewProjectStore(dataDir)
+	return mgr
 }
 
 // buildContextManager constructs the context manager and runs a best-effort
@@ -1340,7 +1363,10 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	// Rail 0 + Rail 3: run the Salience Gate before compressing oldMsgs.
 	// Protected anchors (constraints/goals/decisions/facts) are promoted into
 	// the never-compress store; the full text is archived into the retrieval
-	// index so compressed-away detail stays recallable.
+	// index so compressed-away detail stays recallable. The anchor budget
+	// scales with the model's window; overflow is downgraded into Rail 3 and
+	// durable anchors are synced to the cross-session project memory.
+	a.ctxMgr.AnchorBudget = deriveAnchorTokenBudget(largeModel.ModelInfo.ContextWindow)
 	anchorBlock := a.ctxMgr.Compact(sessionID, oldMsgs)
 
 	// Prior summary messages are already once-compressed distillate. Feeding
@@ -2410,17 +2436,29 @@ func (a *sessionAgent) estimatePostSummarizePromptTokens(postHistoryTokens, tool
 	return postHistoryTokens +
 		toolSchemaTok +
 		approxTokenCount(a.systemPrompt.Get()) +
-		approxTokenCount(a.systemPromptPrefix.Get())
+		approxTokenCount(a.systemPromptPrefix.Get()) +
+		a.projectMemoryTokens()
+}
+
+// projectMemoryTokens estimates the cross-session project memory block every
+// main-loop request now carries. Nil-safe for tests without a manager.
+func (a *sessionAgent) projectMemoryTokens() int64 {
+	if a.ctxMgr == nil {
+		return 0
+	}
+	return approxTokenCount(a.ctxMgr.ProjectRender())
 }
 
 // fixedRequestOverhead estimates the token cost every main-loop wire request
 // carries regardless of conversation content: the tool-catalogue JSON schemas
-// plus the fixed system prompt and prompt prefix. This is the floor the
-// context budget must reserve before any conversation history can fit.
+// plus the fixed system prompt, prompt prefix, and cross-session project
+// memory block. This is the floor the context budget must reserve before any
+// conversation history can fit.
 func (a *sessionAgent) fixedRequestOverhead() int64 {
 	return toolSchemaTokens(buildLLMTools(a.tools.Copy())) +
 		approxTokenCount(a.systemPrompt.Get()) +
-		approxTokenCount(a.systemPromptPrefix.Get())
+		approxTokenCount(a.systemPromptPrefix.Get()) +
+		a.projectMemoryTokens()
 }
 
 func (a *sessionAgent) Cancel(sessionID string) {
