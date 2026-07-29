@@ -52,6 +52,7 @@ type Index interface {
 type KeywordIndex struct {
 	mu   sync.RWMutex
 	docs []indexedDoc
+	seen map[string]int
 }
 
 type indexedDoc struct {
@@ -77,8 +78,25 @@ func (ix *KeywordIndex) Add(e Entry) {
 		terms[t]++
 	}
 	ix.mu.Lock()
-	ix.docs = append(ix.docs, indexedDoc{Entry: e, Terms: terms})
+	if ix.seen == nil {
+		ix.seen = make(map[string]int)
+	}
+	ix.docs = upsertDoc(ix.docs, ix.seen, indexedDoc{Entry: e, Terms: terms})
 	ix.mu.Unlock()
+}
+
+// upsertDoc replaces an existing doc carrying the same entry ID (per session)
+// or appends a new one. Keeping Add idempotent means a summarize retry (or an
+// old summary being re-compacted) cannot inflate document frequencies and
+// scores with duplicate documents.
+func upsertDoc(docs []indexedDoc, seen map[string]int, d indexedDoc) []indexedDoc {
+	key := d.Entry.ID + "\x00" + d.Entry.SessionID
+	if i, ok := seen[key]; ok {
+		docs[i] = d
+		return docs
+	}
+	seen[key] = len(docs)
+	return append(docs, d)
 }
 
 // countDocsWith returns how many documents contain term t.
@@ -95,42 +113,49 @@ func countDocsWith(docs []indexedDoc, t string) int {
 	return n
 }
 
+// rankDocs scores docs against the tokenized query with the BM25-lite TF×IDF
+// shared by both sparse indexes. Each query token's IDF is precomputed once so
+// ranking is O(docs × tokens) instead of rescanning the corpus per document.
+func rankDocs(docs []indexedDoc, q []string, sessionID string, limit int) []RankedEntry {
+	nDocs := len(docs)
+	idf := make(map[string]float64, len(q))
+	for _, qt := range q {
+		if _, ok := idf[qt]; !ok {
+			idf[qt] = math.Log(1 + float64(nDocs)/float64(countDocsWith(docs, qt)))
+		}
+	}
+	res := make([]RankedEntry, 0, len(q))
+	for _, d := range docs {
+		if sessionID != "" && d.Entry.SessionID != sessionID {
+			continue
+		}
+		var score float64
+		for _, qt := range q {
+			if c, ok := d.Terms[qt]; ok {
+				score += float64(c) * idf[qt]
+			}
+		}
+		if score > 0 {
+			res = append(res, RankedEntry{Entry: d.Entry, Score: score})
+		}
+	}
+	sort.Slice(res, func(i, j int) bool { return res[i].Score > res[j].Score })
+	if limit > 0 && len(res) > limit {
+		res = res[:limit]
+	}
+	return res
+}
+
 // Search returns the top-k entries for query within sessionID (empty sessionID
 // matches across sessions).
 func (ix *KeywordIndex) Search(sessionID, query string, k int) []Entry {
 	q := tokenize(query)
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	n := len(ix.docs)
-	type scored struct {
-		e     Entry
-		score float64
-	}
-	res := make([]scored, 0, len(q))
-	for _, d := range ix.docs {
-		if sessionID != "" && d.Entry.SessionID != sessionID {
-			continue
-		}
-		var score float64
-		for _, qt := range q {
-			c, ok := d.Terms[qt]
-			if !ok {
-				continue
-			}
-			idf := math.Log(1 + float64(n)/float64(countDocsWith(ix.docs, qt)))
-			score += float64(c) * idf
-		}
-		if score > 0 {
-			res = append(res, scored{d.Entry, score})
-		}
-	}
-	sort.Slice(res, func(i, j int) bool { return res[i].score > res[j].score })
-	if k > 0 && len(res) > k {
-		res = res[:k]
-	}
-	out := make([]Entry, len(res))
-	for i, r := range res {
-		out[i] = r.e
+	ranked := rankDocs(ix.docs, q, sessionID, k)
+	out := make([]Entry, len(ranked))
+	for i, r := range ranked {
+		out[i] = r.Entry
 	}
 	return out
 }
@@ -142,38 +167,7 @@ func (ix *KeywordIndex) RankedSearch(sessionID, query string, n int) []RankedEnt
 	q := tokenize(query)
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	nDocs := len(ix.docs)
-	type scored struct {
-		e     Entry
-		score float64
-	}
-	res := make([]scored, 0, len(q))
-	for _, d := range ix.docs {
-		if sessionID != "" && d.Entry.SessionID != sessionID {
-			continue
-		}
-		var score float64
-		for _, qt := range q {
-			c, ok := d.Terms[qt]
-			if !ok {
-				continue
-			}
-			idf := math.Log(1 + float64(nDocs)/float64(countDocsWith(ix.docs, qt)))
-			score += float64(c) * idf
-		}
-		if score > 0 {
-			res = append(res, scored{d.Entry, score})
-		}
-	}
-	sort.Slice(res, func(i, j int) bool { return res[i].score > res[j].score })
-	if n > 0 && len(res) > n {
-		res = res[:n]
-	}
-	out := make([]RankedEntry, len(res))
-	for i, r := range res {
-		out[i] = RankedEntry{Entry: r.e, Score: r.score}
-	}
-	return out
+	return rankDocs(ix.docs, q, sessionID, n)
 }
 
 // AddPrecomputed is a no-op variant for the keyword index: it keeps no vectors.
@@ -253,6 +247,7 @@ func tokenizeNgram(s string) []string {
 type NgramIndex struct {
 	mu   sync.RWMutex
 	docs []indexedDoc
+	seen map[string]int
 }
 
 // NewNgramIndex returns an empty n-gram index.
@@ -266,7 +261,10 @@ func (ix *NgramIndex) Add(e Entry) {
 		terms[t]++
 	}
 	ix.mu.Lock()
-	ix.docs = append(ix.docs, indexedDoc{Entry: e, Terms: terms})
+	if ix.seen == nil {
+		ix.seen = make(map[string]int)
+	}
+	ix.docs = upsertDoc(ix.docs, ix.seen, indexedDoc{Entry: e, Terms: terms})
 	ix.mu.Unlock()
 }
 
@@ -276,36 +274,10 @@ func (ix *NgramIndex) Search(sessionID, query string, k int) []Entry {
 	q := tokenizeNgram(query)
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	n := len(ix.docs)
-	type scored struct {
-		e     Entry
-		score float64
-	}
-	res := make([]scored, 0, len(q))
-	for _, d := range ix.docs {
-		if sessionID != "" && d.Entry.SessionID != sessionID {
-			continue
-		}
-		var score float64
-		for _, qt := range q {
-			c, ok := d.Terms[qt]
-			if !ok {
-				continue
-			}
-			idf := math.Log(1 + float64(n)/float64(countDocsWith(ix.docs, qt)))
-			score += float64(c) * idf
-		}
-		if score > 0 {
-			res = append(res, scored{d.Entry, score})
-		}
-	}
-	sort.Slice(res, func(i, j int) bool { return res[i].score > res[j].score })
-	if k > 0 && len(res) > k {
-		res = res[:k]
-	}
-	out := make([]Entry, len(res))
-	for i, r := range res {
-		out[i] = r.e
+	ranked := rankDocs(ix.docs, q, sessionID, k)
+	out := make([]Entry, len(ranked))
+	for i, r := range ranked {
+		out[i] = r.Entry
 	}
 	return out
 }
@@ -317,38 +289,7 @@ func (ix *NgramIndex) RankedSearch(sessionID, query string, n int) []RankedEntry
 	q := tokenizeNgram(query)
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	nDocs := len(ix.docs)
-	type scored struct {
-		e     Entry
-		score float64
-	}
-	res := make([]scored, 0, len(q))
-	for _, d := range ix.docs {
-		if sessionID != "" && d.Entry.SessionID != sessionID {
-			continue
-		}
-		var score float64
-		for _, qt := range q {
-			c, ok := d.Terms[qt]
-			if !ok {
-				continue
-			}
-			idf := math.Log(1 + float64(nDocs)/float64(countDocsWith(ix.docs, qt)))
-			score += float64(c) * idf
-		}
-		if score > 0 {
-			res = append(res, scored{d.Entry, score})
-		}
-	}
-	sort.Slice(res, func(i, j int) bool { return res[i].score > res[j].score })
-	if n > 0 && len(res) > n {
-		res = res[:n]
-	}
-	out := make([]RankedEntry, len(res))
-	for i, r := range res {
-		out[i] = RankedEntry{Entry: r.e, Score: r.score}
-	}
-	return out
+	return rankDocs(ix.docs, q, sessionID, n)
 }
 
 // AddPrecomputed is a no-op variant for the n-gram index: it keeps no vectors.

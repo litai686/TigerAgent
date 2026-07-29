@@ -22,6 +22,9 @@ type Schema struct {
 	Maximum     *float64
 	MinLength   *int
 	MaxLength   *int
+	// AdditionalProperties describes the value schema for map types
+	// (JSON Schema "additionalProperties").
+	AdditionalProperties *Schema
 }
 
 // Generate generates a JSON schema from a reflect.Type. It recursively
@@ -63,10 +66,8 @@ func generateSchemaRecursive(t reflect.Type, visited map[reflect.Type]bool) Sche
 		if t.Key().Kind() == reflect.String {
 			valueSchema := generateSchemaRecursive(t.Elem(), visited)
 			return Schema{
-				Type: "object",
-				Properties: map[string]*Schema{
-					"*": &valueSchema,
-				},
+				Type:                 "object",
+				AdditionalProperties: &valueSchema,
 			}
 		}
 		return Schema{Type: "object"}
@@ -192,6 +193,10 @@ func ToMap(schema Schema) map[string]any {
 			props[name] = ToMap(*propSchema)
 		}
 		result["properties"] = props
+	}
+
+	if schema.AdditionalProperties != nil {
+		result["additionalProperties"] = ToMap(*schema.AdditionalProperties)
 	}
 
 	if len(schema.Required) > 0 {

@@ -28,6 +28,10 @@ func BuildProjectTree(root string, maxDepth, maxFiles int) (string, error) {
 	for _, f := range files {
 		rel := strings.TrimPrefix(filepath.ToSlash(f), filepath.ToSlash(root)+"/")
 		rel = strings.TrimPrefix(rel, "/")
+		// Detect the directory marker on the slash-normalized path:
+		// ListDirectory appends the OS separator ("\\" on Windows), which
+		// ToSlash above has already converted to "/".
+		isDir := strings.HasSuffix(rel, "/")
 		rel = strings.TrimSuffix(rel, "/")
 		if rel == "" {
 			continue
@@ -42,7 +46,7 @@ func BuildProjectTree(root string, maxDepth, maxFiles int) (string, error) {
 				cur.children[part] = child
 			}
 			if last {
-				child.isDir = strings.HasSuffix(f, "/")
+				child.isDir = isDir
 			}
 			cur = child
 		}

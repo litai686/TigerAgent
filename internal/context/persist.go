@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	_ "modernc.org/sqlite"
@@ -84,18 +84,22 @@ func NewSQLiteStore(dir string) (*SQLiteStore, error) {
 }
 
 // Save upserts one archived entry. It is best-effort and never blocks the
-// caller: a persistence failure is logged by the caller, not returned, so a
-// flaky disk can never break a summarization step.
+// caller: a persistence failure is logged here (the EntryStore interface
+// returns nothing), so a flaky disk can never break a summarization step but
+// is still observable in the logs.
 func (s *SQLiteStore) Save(e Entry, vec []float32) {
 	var emb string
 	if len(vec) > 0 {
 		if b, err := json.Marshal(vec); err == nil {
 			emb = string(b)
+		} else {
+			slog.Warn("rail3: failed to encode embedding; saving entry without vector",
+				"entry", e.ID, "session", e.SessionID, "error", err)
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _ = s.db.ExecContext(
+	if _, err := s.db.ExecContext(
 		context.Background(),
 		`INSERT INTO rail3_entries (id, session_id, text, turn, created_at, embedding)
 		 VALUES (?, ?, ?, ?, ?, ?)
@@ -103,7 +107,10 @@ func (s *SQLiteStore) Save(e Entry, vec []float32) {
 		   text=excluded.text, turn=excluded.turn,
 		   created_at=excluded.created_at, embedding=excluded.embedding`,
 		e.ID, e.SessionID, e.Text, e.Turn, e.CreatedAt, emb,
-	)
+	); err != nil {
+		slog.Warn("rail3: failed to persist archived entry",
+			"entry", e.ID, "session", e.SessionID, "error", err)
+	}
 }
 
 // LoadAll returns every persisted entry for a session, in chronological
@@ -123,6 +130,7 @@ func (s *SQLiteStore) LoadAll(sessionID string) []StoredEntry {
 			 FROM rail3_entries WHERE session_id = ? ORDER BY turn ASC`, sessionID)
 	}
 	if err != nil {
+		slog.Warn("rail3: failed to query archived entries", "session", sessionID, "error", err)
 		return nil
 	}
 	defer rows.Close()
@@ -137,6 +145,11 @@ func (s *SQLiteStore) LoadAll(sessionID string) []StoredEntry {
 			_ = json.Unmarshal([]byte(emb.String), &e.Vec)
 		}
 		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		// Best-effort: return what was read, but leave a trace so a
+		// mid-iteration failure (truncated rehydrate) is not invisible.
+		slog.Warn("rail3: archived entry iteration ended early", "session", sessionID, "error", err)
 	}
 	return out
 }
@@ -169,24 +182,50 @@ func (s *SQLiteStore) PruneOrphans(validSessionIDs []string) (int64, error) {
 	if len(validSessionIDs) == 0 {
 		return 0, nil
 	}
-	placeholders := make([]string, len(validSessionIDs))
-	args := make([]any, len(validSessionIDs))
-	for i, id := range validSessionIDs {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	query := fmt.Sprintf(
-		`DELETE FROM rail3_entries WHERE session_id NOT IN (%s)`,
-		strings.Join(placeholders, ","),
-	)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.ExecContext(context.Background(), query, args...)
+
+	// Collect the distinct session ids present in the archive, then delete
+	// per orphaned session. This keeps every statement's bind-variable count
+	// tiny regardless of how many sessions exist (a NOT IN (...) expansion
+	// would hit SQLite's variable limit for very large session counts).
+	rows, err := s.db.QueryContext(context.Background(),
+		`SELECT DISTINCT session_id FROM rail3_entries`)
 	if err != nil {
-		return 0, fmt.Errorf("context: prune orphaned rail3 entries: %w", err)
+		return 0, fmt.Errorf("context: list rail3 sessions: %w", err)
 	}
-	n, _ := res.RowsAffected()
-	return n, nil
+	stored := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			continue
+		}
+		stored = append(stored, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("context: list rail3 sessions: %w", err)
+	}
+	rows.Close()
+
+	valid := make(map[string]bool, len(validSessionIDs))
+	for _, id := range validSessionIDs {
+		valid[id] = true
+	}
+	var total int64
+	for _, id := range stored {
+		if valid[id] {
+			continue
+		}
+		res, err := s.db.ExecContext(context.Background(),
+			`DELETE FROM rail3_entries WHERE session_id = ?`, id)
+		if err != nil {
+			return total, fmt.Errorf("context: prune orphaned rail3 entries: %w", err)
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+	return total, nil
 }
 
 // PurgeSessionArchive deletes a session's Rail 3 archive straight from

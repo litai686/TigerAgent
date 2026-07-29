@@ -44,15 +44,29 @@ func DetectDefault() Language {
 		os.Getenv("LANG"),
 		os.Getenv("LANGUAGE"),
 	} {
-		lower := strings.ToLower(e)
-		if strings.Contains(lower, "en") || strings.Contains(lower, "english") {
-			return LangEN
-		}
-		if strings.Contains(lower, "zh") || strings.Contains(lower, "chinese") {
-			return LangZH
+		// LANGUAGE can carry a priority list ("zh_CN:en"); honour the order
+		// instead of matching "en" anywhere in the raw string, which would
+		// also mis-fire on locales like ben_BD or ven_ZA.
+		for _, entry := range strings.Split(strings.ToLower(e), ":") {
+			switch localeLangCode(entry) {
+			case "en", "english":
+				return LangEN
+			case "zh", "chinese":
+				return LangZH
+			}
 		}
 	}
 	return LangZH
+}
+
+// localeLangCode extracts the primary language code from a locale entry,
+// e.g. "zh_CN.UTF-8" -> "zh", "en-US" -> "en".
+func localeLangCode(entry string) string {
+	entry = strings.TrimSpace(entry)
+	if i := strings.IndexAny(entry, "_-.@"); i >= 0 {
+		entry = entry[:i]
+	}
+	return entry
 }
 
 // Set updates the active language and returns the value that was set. An empty

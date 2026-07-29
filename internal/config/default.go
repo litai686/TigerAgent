@@ -25,7 +25,7 @@ const defaultLocalConfigJSON = `{
           "id": "localModel",
           "name": "Local Model",
           "context_window": 128000,
-          "default_max_tokens": 35535
+          "default_max_tokens": 32768
         }
       ]
     }

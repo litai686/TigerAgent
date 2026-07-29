@@ -48,11 +48,11 @@ func NewUndo(com *common.Common, sessionID string) *Undo {
 	)
 	u.keyMap.Yes = key.NewBinding(
 		key.WithKeys("y", "Y"),
-		key.WithHelp("y/Y", i18n.S("undo")),
+		key.WithHelp("y/Y", i18n.S("Undo")),
 	)
 	u.keyMap.No = key.NewBinding(
 		key.WithKeys("n", "N"),
-		key.WithHelp("n/N", i18n.S("keep")),
+		key.WithHelp("n/N", i18n.S("Keep")),
 	)
 	u.keyMap.Tab = key.NewBinding(
 		key.WithKeys("tab"),
@@ -94,7 +94,7 @@ func (u *Undo) HandleMsg(msg tea.Msg) Action {
 // Draw implements [Dialog].
 func (u *Undo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	question := i18n.S("Undo the last turn?")
-	detail := i18n.S("This will discard your last message and the assistant's response, including any files or tool calls made in that turn.")
+	detail := i18n.S("This will restore the working tree to the state before your last message: the assistant's file changes AND any manual edits you made since then will be discarded, along with the turn's messages and tool calls.")
 	baseStyle := u.com.Styles.Dialog.Quit.Content
 	buttonOpts := []common.ButtonOpts{
 		{Text: i18n.S("Undo"), Selected: !u.selectedNo, Padding: 3},

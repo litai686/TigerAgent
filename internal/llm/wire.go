@@ -16,6 +16,7 @@ type wireRequest struct {
 	Tools           []wireTool      `json:"tools,omitempty"`
 	Temperature     *float64        `json:"temperature,omitempty"`
 	TopP            *float64        `json:"top_p,omitempty"`
+	TopK            *int64          `json:"top_k,omitempty"`
 	MaxTokens       *int64          `json:"max_tokens,omitempty"`
 	FrequencyPenalty *float64       `json:"frequency_penalty,omitempty"`
 	PresencePenalty  *float64        `json:"presence_penalty,omitempty"`
@@ -70,6 +71,7 @@ func (c *Client) toWire(req *Request) *wireRequest {
 		Model:            req.Model,
 		Temperature:      req.Temperature,
 		TopP:             req.TopP,
+		TopK:             req.TopK,
 		MaxTokens:        req.MaxTokens,
 		FrequencyPenalty: req.FrequencyPenalty,
 		PresencePenalty:  req.PresencePenalty,
@@ -107,28 +109,44 @@ func (c *Client) toWireMessage(m Message) wireMessage {
 	} else if len(m.Content) == 1 && m.Content[0].Type == PartText {
 		wm.Content = m.Content[0].Text
 	} else if len(m.Content) > 0 {
-		parts := make([]wireContentPart, 0, len(m.Content))
-		var sb strings.Builder
-		hasNonText := false
+		hasImage := false
 		for _, p := range m.Content {
-			switch p.Type {
-			case PartText:
-				sb.WriteString(p.Text)
-			case PartImage:
-				hasNonText = true
-				parts = append(parts, wireContentPart{
-					Type:     "image_url",
-					ImageURL: &wireImage{URL: p.ImageURL},
-				})
+			if p.Type == PartImage {
+				hasImage = true
+				break
 			}
 		}
-		if hasNonText {
-			// Prepend accumulated text as a leading text part.
-			if sb.Len() > 0 {
-				parts = append([]wireContentPart{{Type: "text", Text: sb.String()}}, parts...)
+		if hasImage {
+			// Preserve the original text/image interleaving so multimodal
+			// messages keep their semantic order (e.g. caption, image, question).
+			parts := make([]wireContentPart, 0, len(m.Content))
+			for _, p := range m.Content {
+				switch p.Type {
+				case PartText:
+					if p.Text != "" {
+						parts = append(parts, wireContentPart{Type: "text", Text: p.Text})
+					}
+				case PartImage:
+					parts = append(parts, wireContentPart{
+						Type:     "image_url",
+						ImageURL: &wireImage{URL: p.ImageURL},
+					})
+				}
 			}
 			wm.Content = parts
 		} else {
+			// Text-only: join parts with a newline so adjacent segments do
+			// not run together into a single word.
+			var sb strings.Builder
+			for _, p := range m.Content {
+				if p.Type != PartText {
+					continue
+				}
+				if sb.Len() > 0 {
+					sb.WriteString("\n")
+				}
+				sb.WriteString(p.Text)
+			}
 			wm.Content = sb.String()
 		}
 	} else {

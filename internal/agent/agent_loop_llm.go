@@ -500,6 +500,20 @@ stepLoop:
 					return getErr
 				}
 				usage, estimated := fallbackStepUsage(nil, stepResult)
+				if usageIsZero(usage) {
+					// Some OpenAI-compatible servers (notably local llama.cpp
+					// style backends) ignore stream_options and report no usage.
+					// Estimate locally so ContextTokens is never overwritten with
+					// zero and the 70% guard keeps a usable anchor: the request
+					// size was already computed before sending (committedTokens)
+					// and the output size from the streamed step text.
+					usage = fantasy.Usage{
+						InputTokens:  submittedTokens,
+						OutputTokens: approxTokenCount(stepText.String()),
+					}
+					usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+					estimated = true
+				}
 				// Record the current request's context size. Each main-loop
 				// step resends the full conversation, so this input token count
 				// is the live context window usage the TUI should display
@@ -634,34 +648,14 @@ stepLoop:
 			}
 		}
 
-		// Append the assistant turn to the running conversation for the next step.
-		assistantLLM := llm.Message{Role: llm.RoleAssistant}
-		if stepText.Len() > 0 {
-			assistantLLM.RawText = stepText.String()
-		}
-		for _, id := range stepToolCallOrder {
-			assistantLLM.ToolCalls = append(assistantLLM.ToolCalls, pendingToolCalls[id])
-		}
-		messages = append(messages, assistantLLM)
-		if len(stepToolCallOrder) > 0 {
-			actedThisRun = true
-			// Track whether the model did productive work (non-todos tools)
-			// since the last todo nudge, for fake-completion detection.
-			if todoNudgeSent {
-				for _, id := range stepToolCallOrder {
-					if pendingToolCalls[id].Name != "todos" {
-						productiveWorkSinceTodoNudge = true
-						break
-					}
-				}
-			}
-		}
-
 		if len(steps) == stepsBefore && len(stepToolCallOrder) > 0 && *currentAssistant != nil {
 			// Some providers finish the HTTP/SSE stream after delivering complete
 			// tool calls but omit the terminal finish_reason chunk. Preserve and
 			// execute calls that reached ToolCall (Finished=true); discard only
-			// partial ToolInputStart fragments, which are not safe to run.
+			// partial ToolInputStart fragments, which are not safe to run. This
+			// repair runs BEFORE the assistant turn is appended to the running
+			// conversation so the wire message and the persisted message carry
+			// the same (filtered) tool-call set.
 			finished := make(map[string]struct{}, len(stepToolCallOrder))
 			for _, tc := range (*currentAssistant).ToolCalls() {
 				if tc.Finished {
@@ -694,6 +688,29 @@ stepLoop:
 			}
 			if updErr := a.messages.Update(genCtx, **currentAssistant); updErr != nil {
 				return nil, shouldSummarize, updErr
+			}
+		}
+
+		// Append the assistant turn to the running conversation for the next step.
+		assistantLLM := llm.Message{Role: llm.RoleAssistant}
+		if stepText.Len() > 0 {
+			assistantLLM.RawText = stepText.String()
+		}
+		for _, id := range stepToolCallOrder {
+			assistantLLM.ToolCalls = append(assistantLLM.ToolCalls, pendingToolCalls[id])
+		}
+		messages = append(messages, assistantLLM)
+		if len(stepToolCallOrder) > 0 {
+			actedThisRun = true
+			// Track whether the model did productive work (non-todos tools)
+			// since the last todo nudge, for fake-completion detection.
+			if todoNudgeSent {
+				for _, id := range stepToolCallOrder {
+					if pendingToolCalls[id].Name != "todos" {
+						productiveWorkSinceTodoNudge = true
+						break
+					}
+				}
 			}
 		}
 
@@ -934,12 +951,6 @@ stepLoop:
 						Result: fantasy.ToolResultOutputContentError{Error: errors.New(content)},
 					},
 				)
-				// Tool results become the NEXT request's input, but the last
-				// request's usage was measured before they were appended, so the
-				// session token estimate undercounts. Fold their size in now so
-				// the pre-send guard sees the true next-request size and triggers
-				// summarization before overflow.
-				currentSession.PromptTokens += outTokens
 				continue
 			}
 
@@ -1021,13 +1032,9 @@ stepLoop:
 				return nil, shouldSummarize, createErr
 			}
 			messages = append(messages, llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, RawText: resp.Content})
-			// Tool results become the NEXT request's input, but the last request's
-			// usage was measured before they were appended, so the session token
-			// estimate undercounts. Fold their size in now so the pre-send guard
-			// sees the true next-request size and triggers summarization before
-			// overflow. (resp.Content is already the final stored form, including
-			// any ingress compression, so this matches what the next request sends.)
-			currentSession.PromptTokens += outTokens
+			// Tool results become the NEXT request's input; the pre-send guard
+			// accounts for them via messagesDeltaTokens over the appended
+			// messages, so no session counter needs adjusting here.
 		}
 
 		// Step-level tool summary: total context all tools in this step added

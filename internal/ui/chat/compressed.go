@@ -105,8 +105,8 @@ func (c *CompressedHistoryItem) RawRender(width int) string {
 // folded.
 func (c *CompressedHistoryItem) renderCollapsed(width int) string {
 	arrow := "▸"
-	label := i18n.S("条已压缩的历史记录")
-	hint := i18n.S("空格展开查看原文")
+	label := i18n.S("compressed history messages")
+	hint := i18n.S("press space to expand")
 	text := fmt.Sprintf("%s %d %s · %s", arrow, len(c.msgs), label, hint)
 	return c.sty.Messages.SectionHeader.Render(text)
 }

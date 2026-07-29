@@ -196,7 +196,12 @@ func anchorLine(a Anchor) string {
 	case KindOpenState:
 		return "- [open] " + a.Value
 	default:
-		return "- " + a.Value
+		if a.Kind == "" {
+			return "- " + a.Value
+		}
+		// Tag unknown kinds too so any Kind round-trips through
+		// render -> ParseAnchorsFromText without being dropped.
+		return "- [" + string(a.Kind) + "] " + a.Value
 	}
 }
 
@@ -211,7 +216,14 @@ func (s *AnchorStore) CompactToBudget(maxTokens int) []Anchor {
 	if maxTokens <= 0 {
 		return nil
 	}
-	all := s.All()
+	// Hold the lock for the whole compact cycle so a concurrent Upsert cannot
+	// land between the snapshot and the rebuild and be silently overwritten.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all := make([]Anchor, 0, len(s.items))
+	for _, a := range s.items {
+		all = append(all, a)
+	}
 	if len(all) <= 1 {
 		return nil
 	}
@@ -244,12 +256,10 @@ func (s *AnchorStore) CompactToBudget(maxTokens int) []Anchor {
 			evicted = append(evicted, a)
 		}
 	}
-	s.mu.Lock()
 	s.items = make(map[string]Anchor, len(kept))
 	for _, a := range kept {
 		s.items[a.Key] = a
 	}
-	s.mu.Unlock()
 	return evicted
 }
 
@@ -298,6 +308,11 @@ func ParseAnchorsFromText(text string) *AnchorStore {
 			continue
 		}
 		kind := Kind(m[1])
+		if kind == "open" {
+			// anchorLine renders KindOpenState as "[open]"; map it back so
+			// the kind (and its salience) survives repeated compressions.
+			kind = KindOpenState
+		}
 		val := m[2]
 		why := ""
 		if w := reAnchorWhy.FindStringSubmatch(val); w != nil {

@@ -15,6 +15,7 @@ package undo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -43,6 +44,12 @@ var (
 	// not a git repository.
 	ErrNotGit = fmt.Errorf("undo is unavailable: the working directory is not a git repository")
 )
+
+// maxCheckpointsPerSession bounds how many undo checkpoints (and keep-alive
+// refs) a session retains. Undo only ever restores the latest checkpoint, so
+// older full-tree snapshot commits would otherwise stay pinned forever and
+// make .git grow without bound in long sessions.
+const maxCheckpointsPerSession = 3
 
 // Record is a single undo checkpoint for one agent turn.
 type Record struct {
@@ -225,6 +232,14 @@ func (s *Snapshotter) MaybeSnapshot(ctx context.Context) {
 		CreatedAt:       time.Now().Unix(),
 	}
 	recs = append(recs, rec)
+	// Prune checkpoints beyond the retention window and drop their keep-alive
+	// refs so git gc can reclaim the old snapshot commits.
+	if len(recs) > maxCheckpointsPerSession {
+		for _, old := range recs[:len(recs)-maxCheckpointsPerSession] {
+			_, _ = s.runGit(ctx, "", "update-ref", "-d", path.Join(RefNamespace, sessionID, old.Anchor))
+		}
+		recs = append([]Record(nil), recs[len(recs)-maxCheckpointsPerSession:]...)
+	}
 	s.saveLocked(sessionID, recs)
 	slog.Info("Undo checkpoint created",
 		"session", sessionID, "anchor", anchor.ID, "pre_head", preHead, "unborn", preHead == "")
@@ -253,14 +268,32 @@ func (s *Snapshotter) Restore(ctx context.Context, sessionID, anchor string) err
 		return ErrNotGit
 	}
 
+	// Hold the lock across the whole restore so a concurrent MaybeSnapshot
+	// (which also runs git against the same working tree) cannot interleave
+	// destructive commands with the staging below.
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	rec, ok := s.lookupLocked(sessionID, anchor)
-	s.mu.Unlock()
 	if !ok {
 		return ErrNothingToUndo
 	}
 
-	// 1. Rewind HEAD and reset tracked files to the pre-turn state. This
+	// 1. Prepare everything fallible that does NOT touch the working tree
+	//    first: load the snapshot tree into a throwaway index (a fresh file
+	//    git creates itself, so the lock never races). Only after this
+	//    succeeds do the destructive steps start, which narrows the
+	//    non-atomic window to checkout-index/clean.
+	dir, idx, err := s.newTempIndex(ctx)
+	if err != nil {
+		return fmt.Errorf("undo: temp index: %w", err)
+	}
+	defer os.RemoveAll(dir)
+
+	if _, err := s.runGit(ctx, idx, "read-tree", rec.Tree); err != nil {
+		return fmt.Errorf("undo: git read-tree failed: %w", err)
+	}
+
+	// 2. Rewind HEAD and reset tracked files to the pre-turn state. This
 	// also reverts any commits the turn created. When the checkpoint was
 	// taken on an unborn HEAD (no commits yet) PreHead is empty: there is
 	// no commit to rewind to, so the working-tree restore below is enough
@@ -272,25 +305,14 @@ func (s *Snapshotter) Restore(ctx context.Context, sessionID, anchor string) err
 		}
 	}
 
-	// 2. Load the snapshot tree into a throwaway index (a fresh file git
-	//    creates itself, so the lock never races) and write every entry
-	//    back into the working tree (overwriting modified files and
-	//    recreating deleted/untracked pre-turn files). The temp index
-	//    lives under .admAgent/undo so the working-tree root stays clean.
-	dir, idx, err := s.newTempIndex(ctx)
-	if err != nil {
-		return fmt.Errorf("undo: temp index: %w", err)
-	}
-	defer os.RemoveAll(dir)
-
-	if _, err := s.runGit(ctx, idx, "read-tree", rec.Tree); err != nil {
-		return fmt.Errorf("undo: git read-tree failed: %w", err)
-	}
+	// 3. Write every entry of the snapshot tree back into the working tree
+	//    (overwriting modified files and recreating deleted/untracked
+	//    pre-turn files).
 	if _, err := s.runGit(ctx, idx, "checkout-index", "-fa"); err != nil {
 		return fmt.Errorf("undo: git checkout-index failed: %w", err)
 	}
 
-	// 3. Remove files in the working tree that are not part of the
+	// 4. Remove files in the working tree that are not part of the
 	//    snapshot (i.e. files created during the turn). The temp index is
 	//    the source of truth for "cleanable", so only extras are removed.
 	//    Exclude our own throwaway dir so clean never races its lock file.
@@ -298,7 +320,7 @@ func (s *Snapshotter) Restore(ctx context.Context, sessionID, anchor string) err
 		return fmt.Errorf("undo: git clean failed: %w", err)
 	}
 
-	// 4. Drop the keep-alive ref; the tree now survives in the working tree.
+	// 5. Drop the keep-alive ref; the tree now survives in the working tree.
 	ref := path.Join(RefNamespace, sessionID, anchor)
 	_, _ = s.runGit(ctx, "", "update-ref", "-d", ref)
 	return nil
@@ -384,8 +406,18 @@ func (s *Snapshotter) saveLocked(sessionID string, recs []Record) {
 		slog.Warn("Undo index write failed: marshal", "error", err)
 		return
 	}
-	if err := os.WriteFile(s.indexPath(sessionID), data, 0o644); err != nil {
+	// Write atomically (tmp + rename) so a crash mid-write can never leave a
+	// truncated JSON behind — loadLocked treats corrupt indexes as empty,
+	// which would silently discard every checkpoint of the session.
+	final := s.indexPath(sessionID)
+	tmp := final + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		slog.Warn("Undo index write failed", "session", sessionID, "error", err)
+		return
+	}
+	if err := os.Rename(tmp, final); err != nil {
+		_ = os.Remove(tmp)
+		slog.Warn("Undo index write failed: rename", "session", sessionID, "error", err)
 	}
 }
 
@@ -428,6 +460,12 @@ func (s *Snapshotter) runGit(ctx context.Context, indexFile string, args ...stri
 	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {
+		// Surface git's stderr (captured by Output into ExitError.Stderr) so
+		// failures carry the actual reason, not just "exit status N".
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(ee.Stderr)))
+		}
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return strings.TrimSpace(string(out)), nil

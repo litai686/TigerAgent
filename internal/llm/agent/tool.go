@@ -102,6 +102,11 @@ func NewAgentTool[TInput any](
 ) AgentTool {
 	var input TInput
 	schema := Generate(reflect.TypeOf(input))
+	if schema.Required == nil {
+		// Initialise here (not lazily in Info) so the shared wrapper is never
+		// mutated after construction; tools are used concurrently.
+		schema.Required = []string{}
+	}
 
 	return &funcToolWrapper[TInput]{
 		name:        name,
@@ -151,9 +156,6 @@ func (w *funcToolWrapper[TInput]) SetParallel(parallel bool) {
 }
 
 func (w *funcToolWrapper[TInput]) Info() ToolInfo {
-	if w.schema.Required == nil {
-		w.schema.Required = []string{}
-	}
 	return ToolInfo{
 		Name:        w.name,
 		Description: w.description,

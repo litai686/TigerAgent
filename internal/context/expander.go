@@ -43,6 +43,12 @@ type LLMExpander struct {
 	cache map[string][]string
 }
 
+// expanderCacheLimit bounds the per-query result cache. Queries embed the
+// user's full request text and are mostly unique, so without a cap the cache
+// is a slow one-way memory leak in a long-lived process. When the limit is
+// hit the cache is simply reset (hit rate is near zero anyway).
+const expanderCacheLimit = 256
+
 // NewLLMExpander builds an LLM-backed expander around a completion function.
 func NewLLMExpander(fn CompletionFunc) *LLMExpander {
 	return &LLMExpander{Complete: fn, MaxVariants: 5, cache: make(map[string][]string)}
@@ -69,6 +75,9 @@ func (e *LLMExpander) Expand(ctx context.Context, query string) ([]string, error
 	}
 	vars := parseExpandLines(raw, e.MaxVariants)
 	e.mu.Lock()
+	if len(e.cache) >= expanderCacheLimit {
+		e.cache = make(map[string][]string)
+	}
 	e.cache[query] = vars
 	e.mu.Unlock()
 	return vars, nil

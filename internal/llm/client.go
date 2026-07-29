@@ -283,6 +283,31 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 
 	// Accumulators for tool calls streamed across multiple chunks.
 	toolAcc := map[int]*toolCallAcc{}
+	// flushTools dispatches accumulated tool calls in index order. It is
+	// normally triggered by the finish_reason chunk; gotFinish records that.
+	gotFinish := false
+	gotDone := false
+	flushTools := func() error {
+		idxs := make([]int, 0, len(toolAcc))
+		for i := range toolAcc {
+			idxs = append(idxs, i)
+		}
+		sort.Ints(idxs)
+		for _, i := range idxs {
+			acc := toolAcc[i]
+			input := compactJSON(acc.args.String())
+			if h.ToolCall != nil {
+				if e := h.ToolCall(ToolCallContent{
+					ToolCallID: acc.id,
+					ToolName:   acc.name,
+					Input:      input,
+				}); e != nil {
+					return e
+				}
+			}
+		}
+		return nil
+	}
 
 	for {
 		line, err := readSSELine(reader)
@@ -307,12 +332,20 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 			continue
 		}
 		if data == "[DONE]" {
+			gotDone = true
 			break
 		}
 
 		var chunk openAIChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return step, &Error{Message: fmt.Sprintf("failed to parse chunk: %v", err)}
+		}
+
+		// Mid-stream error events (data: {"error": {...}}) are how OpenAI
+		// compatible gateways report failures after the stream started; treat
+		// them as hard errors instead of letting the stream end "cleanly".
+		if chunk.Error != nil {
+			return step, &Error{Title: chunk.Error.Type, Message: chunk.Error.Message}
 		}
 
 		// Usage may arrive on the final chunk.
@@ -379,26 +412,30 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 		// Finish reason (only on the terminal chunk).
 		if choice.FinishReason != "" {
 			step.FinishReason = mapFinishReason(choice.FinishReason)
+			gotFinish = true
 			// Flush accumulated tool calls in index order.
-			idxs := make([]int, 0, len(toolAcc))
-			for i := range toolAcc {
-				idxs = append(idxs, i)
-			}
-			sort.Ints(idxs)
-			for _, i := range idxs {
-				acc := toolAcc[i]
-				input := compactJSON(acc.args.String())
-				if h.ToolCall != nil {
-					if e := h.ToolCall(ToolCallContent{
-						ToolCallID: acc.id,
-						ToolName:   acc.name,
-						Input:      input,
-					}); e != nil {
-						return step, e
-					}
-				}
+			if e := flushTools(); e != nil {
+				return step, e
 			}
 		}
+	}
+
+	if !gotFinish && len(toolAcc) > 0 {
+		if !gotDone {
+			// Bare EOF with tool calls still buffered: the connection died
+			// mid-stream. Surface an error instead of persisting a
+			// half-assembled step as a success. Not retryable at this layer:
+			// handlers already received deltas, and a transport-level retry
+			// would replay them (duplicating content). The agent loop owns
+			// recovery for mid-stream failures.
+			return step, &Error{Message: "stream ended prematurely with incomplete tool calls"}
+		}
+		// [DONE] arrived without a finish_reason chunk (some implementations
+		// omit it): flush what we accumulated so the calls are not lost.
+		if e := flushTools(); e != nil {
+			return step, e
+		}
+		step.FinishReason = FinishReasonToolCalls
 	}
 
 	if step.FinishReason == "" {
