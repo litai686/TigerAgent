@@ -1297,8 +1297,15 @@ const (
 	recallToolCallArgChars = 300
 )
 
-// formatRecallHeader renders the freshness stamp of a recalled entry.
+// formatRecallHeader renders the freshness stamp of a recalled entry. A
+// negative turn marks an anchor evicted from Rail 0 (no message turn).
 func formatRecallHeader(turn int, createdAt int64) string {
+	if turn < 0 {
+		if createdAt > 0 {
+			return fmt.Sprintf("[archived · evicted anchor · %s]", time.Unix(createdAt, 0).Format("2006-01-02"))
+		}
+		return "[archived · evicted anchor]"
+	}
 	if createdAt > 0 {
 		return fmt.Sprintf("[archived · turn %d · %s]", turn, time.Unix(createdAt, 0).Format("2006-01-02"))
 	}

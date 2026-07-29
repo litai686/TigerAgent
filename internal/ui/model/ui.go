@@ -1859,7 +1859,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 		cmds = append(cmds, func() tea.Msg {
 			if err := m.com.Workspace.UpdateAgentModel(context.TODO()); err != nil {
-				return util.ReportError(err)
+				return util.ReportError(err)()
 			}
 			return agentModelUpdatedMsg{info: i18n.S("Reasoning effort set to ") + msg.Effort}
 		})
@@ -1985,7 +1985,7 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 
 	cmds = append(cmds, func() tea.Msg {
 		if err := m.com.Workspace.UpdateAgentModel(context.TODO()); err != nil {
-			return util.ReportError(err)
+			return util.ReportError(err)()
 		}
 
 		modelName := msg.Model.Model

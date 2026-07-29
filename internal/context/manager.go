@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/admAgent/admAgent/internal/message"
 )
@@ -46,8 +47,11 @@ type Manager struct {
 	// every session's turns. Nil disables the tier (in-memory mode).
 	Project *ProjectStore
 	// AnchorBudget overrides the per-session Rail 0 token budget. 0 uses
-	// defaultAnchorTokenBudget; the agent scales it with the model's context
-	// window so large-window models keep more anchors.
+	// defaultAnchorTokenBudget. It is a plain field with no lock: set it only
+	// before concurrent use (tests, construction). Concurrent callers must
+	// pass the budget through CompactWithBudget instead of writing here — the
+	// Manager is shared by every session of an agent, so a per-Summarize
+	// write would be a data race.
 	AnchorBudget int
 }
 
@@ -115,6 +119,14 @@ func (m *Manager) AnchorsFor(sessionID string) *AnchorStore {
 //
 // It returns the rendered anchor block to inject into the surviving context.
 func (m *Manager) Compact(sessionID string, msgs []message.Message) string {
+	return m.CompactWithBudget(sessionID, msgs, m.AnchorBudget)
+}
+
+// CompactWithBudget is Compact with an explicit Rail 0 token budget
+// (<=0 falls back to AnchorBudget, then defaultAnchorTokenBudget). Concurrent
+// callers (one Manager serves every session of an agent) must use this
+// instead of writing AnchorBudget, which is unsynchronized.
+func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, budget int) string {
 	anchors := m.AnchorsFor(sessionID)
 	texts := make([]string, len(msgs))
 	regular := make([]message.Message, 0, len(msgs))
@@ -141,17 +153,27 @@ func (m *Manager) Compact(sessionID string, msgs []message.Message) string {
 	// generous for any realistic session; the lowest-salience facts drop
 	// first while constraints and goals survive. Evicted anchors are
 	// DOWNGRADED into the Rail 3 archive below — recallable, not lost.
-	budget := m.AnchorBudget
+	if budget <= 0 {
+		budget = m.AnchorBudget
+	}
 	if budget <= 0 {
 		budget = defaultAnchorTokenBudget
 	}
 	evicted := anchors.CompactToBudget(budget)
 	for _, a := range evicted {
+		// Anchors have no message turn; -1 keeps the recall header from
+		// mislabeling them as "turn 0". A zero UpdatedAt (never merged) gets
+		// the eviction time so the freshness stamp is never blank.
+		createdAt := a.UpdatedAt
+		if createdAt <= 0 {
+			createdAt = time.Now().Unix()
+		}
 		e := Entry{
 			ID:        "anchor:" + a.Key,
 			SessionID: sessionID,
 			Text:      anchorLine(a),
-			CreatedAt: a.UpdatedAt,
+			Turn:      -1,
+			CreatedAt: createdAt,
 		}
 		m.Index.Add(e)
 		if m.EntityIndex != nil {

@@ -1371,10 +1371,12 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	// Protected anchors (constraints/goals/decisions/facts) are promoted into
 	// the never-compress store; the full text is archived into the retrieval
 	// index so compressed-away detail stays recallable. The anchor budget
-	// scales with the model's window; overflow is downgraded into Rail 3 and
-	// durable anchors are synced to the cross-session project memory.
-	a.ctxMgr.AnchorBudget = deriveAnchorTokenBudget(largeModel.ModelInfo.ContextWindow)
-	anchorBlock := a.ctxMgr.Compact(sessionID, oldMsgs)
+	// scales with the model's window and is passed per call (the shared
+	// Manager field would race across concurrently summarizing sessions);
+	// overflow is downgraded into Rail 3 and durable anchors are synced to
+	// the cross-session project memory.
+	anchorBlock := a.ctxMgr.CompactWithBudget(sessionID, oldMsgs,
+		deriveAnchorTokenBudget(largeModel.ModelInfo.ContextWindow))
 
 	// Prior summary messages are already once-compressed distillate. Feeding
 	// them through the LLM tiers again re-abstracts them on every cycle, so
