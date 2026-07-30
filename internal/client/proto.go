@@ -657,6 +657,36 @@ func (c *Client) GetPermissionsSkipRequests(ctx context.Context, id string) (boo
 	return skip.Skip, nil
 }
 
+// SetAgentPlanMode sets the agent plan (read-only) mode for a workspace.
+func (c *Client) SetAgentPlanMode(ctx context.Context, id string, plan bool) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/mode", id), nil, jsonBody(proto.AgentModeRequest{Plan: plan}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set agent plan mode: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return fmt.Errorf("failed to set agent plan mode: status code %d", rsp.StatusCode)
+	}
+	return nil
+}
+
+// GetAgentPlanMode retrieves the agent plan (read-only) mode for a workspace.
+func (c *Client) GetAgentPlanMode(ctx context.Context, id string) (bool, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/agent/mode", id), nil, nil)
+	if err != nil {
+		return false, fmt.Errorf("failed to get agent plan mode: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("failed to get agent plan mode: status code %d", rsp.StatusCode)
+	}
+	var mode proto.AgentModeRequest
+	if err := json.NewDecoder(rsp.Body).Decode(&mode); err != nil {
+		return false, fmt.Errorf("failed to decode agent plan mode: %w", err)
+	}
+	return mode.Plan, nil
+}
+
 // GetConfig retrieves the workspace-specific configuration.
 func (c *Client) GetConfig(ctx context.Context, id string) (*config.Config, error) {
 	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/config", id), nil, nil)

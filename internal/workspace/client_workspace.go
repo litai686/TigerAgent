@@ -336,6 +336,18 @@ func (w *ClientWorkspace) PermissionSetSkipRequests(skip bool) {
 	_ = w.client.SetPermissionsSkipRequests(context.Background(), w.workspaceID(), skip)
 }
 
+func (w *ClientWorkspace) AgentPlanMode() bool {
+	plan, err := w.client.GetAgentPlanMode(context.Background(), w.workspaceID())
+	if err != nil {
+		return false
+	}
+	return plan
+}
+
+func (w *ClientWorkspace) AgentSetPlanMode(plan bool) {
+	_ = w.client.SetAgentPlanMode(context.Background(), w.workspaceID(), plan)
+}
+
 // -- FileTracker --
 
 func (w *ClientWorkspace) FileTrackerRecordRead(ctx context.Context, sessionID, path string) {

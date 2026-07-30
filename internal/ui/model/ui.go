@@ -1649,6 +1649,15 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		m.com.Workspace.PermissionSetSkipRequests(yolo)
 		m.setEditorPrompt(yolo)
 		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionTogglePlanMode:
+		plan := !m.com.Workspace.AgentPlanMode()
+		m.com.Workspace.AgentSetPlanMode(plan)
+		status := i18n.S("disabled")
+		if plan {
+			status = i18n.S("enabled")
+		}
+		cmds = append(cmds, util.ReportInfo(i18n.S("Plan mode ")+status))
+		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionSelectNotificationStyle:
 		cfg := m.com.Config()
 		if cfg != nil && cfg.Options != nil {
