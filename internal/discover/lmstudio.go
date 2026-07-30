@@ -85,6 +85,7 @@ func (e *lmstudioEnricher) EnrichModels(ctx context.Context, cfg Config, resolve
 			models[i].Name = meta.DisplayName
 		}
 	}
+	deriveLocalDefaultMaxTokens(models)
 
 	return models, nil
 }

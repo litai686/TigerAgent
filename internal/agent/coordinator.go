@@ -250,26 +250,13 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 		return nil, errModelProviderNotConfigured
 	}
 
-	// Max output tokens is always derived from the context window so the
-	// 70%/30% split holds: the pre-send guard caps input at 70% and this caps
-	// output at 30%, so the two never exceed the window. The historical
-	// default_max_tokens config field is intentionally ignored — the local
-	// serving stack otherwise applies its own tiny default (frequently 2048)
-	// which truncates generation mid-reasoning. Cloud providers keep their
-	// existing omit-when-unset behaviour (maxTokens stays 0 -> not sent).
-	var maxTokens int64
-	if providerCfg.Protocol == "" || providerCfg.Protocol == config.ProtocolOpenAICompat {
-		if cw := model.ModelInfo.ContextWindow; cw > 0 {
-			maxTokens = int64(float64(cw) * outputReserveRatio)
-		} else {
-			maxTokens = 8192
-		}
-		// Cap at the model's hard output limit when the 30% derivation
-		// overshoots it (providers reject max_tokens above their ceiling).
-		if limit := model.ModelInfo.MaxOutputTokens; limit > 0 && maxTokens > limit {
-			maxTokens = limit
-		}
-	}
+	// Max output tokens is no longer derived in code: it comes straight from
+	// the model's configured API parameter (default_max_tokens in
+	// admAgent.json or from discovery). When unset it stays 0 and max_tokens
+	// is omitted from the request, letting the provider apply its own
+	// default. effectiveMaxTokens only clamps a misconfigured value to the
+	// provider's hard output ceiling.
+	maxTokens := effectiveMaxTokens(model.ModelInfo)
 
 	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg)
 
@@ -362,6 +349,18 @@ func effectiveReasoningEffort(model Model) string {
 		return model.ModelInfo.ReasoningLevels[0]
 	}
 	return ""
+}
+
+// effectiveMaxTokens returns the model's configured default_max_tokens,
+// clamped to the provider-enforced hard output ceiling (max_output_tokens)
+// so a misconfigured value is never sent to the API. Zero means "omit
+// max_tokens from the request"; no value is ever derived in code.
+func effectiveMaxTokens(info config.ModelInfo) int64 {
+	maxTokens := info.DefaultMaxTokens
+	if limit := info.MaxOutputTokens; limit > 0 && maxTokens > limit {
+		maxTokens = limit
+	}
+	return maxTokens
 }
 
 func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.ProviderOptions {
@@ -1060,7 +1059,7 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 
 	// Get model configuration
 	model := params.Agent.Model()
-	maxTokens := model.ModelInfo.DefaultMaxTokens
+	maxTokens := effectiveMaxTokens(model.ModelInfo)
 
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	if !ok {

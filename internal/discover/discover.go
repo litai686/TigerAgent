@@ -58,6 +58,23 @@ func stripV1Suffix(baseURL string) string {
 	return strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
 }
 
+// deriveLocalDefaultMaxTokens fills default_max_tokens from the discovered
+// context window for locally served models when neither the user nor the
+// stack's API provided one. Local serving stacks (Ollama, LM Studio,
+// llama.cpp) apply their own tiny server-side default (frequently 2048) when
+// a request omits max_tokens, truncating generation mid-reasoning — or, for
+// reasoning models, burning the whole budget on thinking and ending the turn
+// with no output. Deriving 30% of the window keeps the value
+// parameter-driven (the window comes from the stack's own API) and preserves
+// the 70% input / 30% output split enforced by the agent's pre-send guard.
+func deriveLocalDefaultMaxTokens(models []Model) {
+	for i := range models {
+		if models[i].DefaultMaxTokens == 0 && models[i].ContextWindow > 0 {
+			models[i].DefaultMaxTokens = int64(float64(models[i].ContextWindow) * 0.30)
+		}
+	}
+}
+
 // doRequest builds and executes an authenticated HTTP request using the
 // shared client. It resolves variable references in the base URL, API
 // key, and extra headers via the provided Resolver. The path is joined

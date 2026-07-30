@@ -31,6 +31,7 @@ func (e *ollamaEnricher) EnrichModels(ctx context.Context, cfg Config, resolver 
 		}
 	}
 	if len(needEnrichment) == 0 {
+		deriveLocalDefaultMaxTokens(models)
 		return models, nil
 	}
 
@@ -74,6 +75,7 @@ func (e *ollamaEnricher) EnrichModels(ctx context.Context, cfg Config, resolver 
 			models[r.index].ContextWindow = r.contextLength
 		}
 	}
+	deriveLocalDefaultMaxTokens(models)
 
 	return models, nil
 }

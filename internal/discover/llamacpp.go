@@ -76,6 +76,7 @@ func (e *llamacppEnricher) EnrichModels(ctx context.Context, cfg Config, resolve
 			}
 		}
 	}
+	deriveLocalDefaultMaxTokens(models)
 
 	return models, nil
 }

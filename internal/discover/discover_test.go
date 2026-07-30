@@ -213,3 +213,19 @@ func TestStripV1Suffix(t *testing.T) {
 		require.Equal(t, tt.want, got, "stripV1Suffix(%q)", tt.input)
 	}
 }
+
+func TestDeriveLocalDefaultMaxTokens(t *testing.T) {
+	t.Parallel()
+	models := []Model{
+		// Derived: 30% of the discovered window.
+		{ID: "m1", ContextWindow: 128000},
+		// User/API-provided value is preserved.
+		{ID: "m2", ContextWindow: 128000, DefaultMaxTokens: 4096},
+		// No window known: nothing to derive, stays 0 (omit max_tokens).
+		{ID: "m3"},
+	}
+	deriveLocalDefaultMaxTokens(models)
+	require.Equal(t, int64(38400), models[0].DefaultMaxTokens)
+	require.Equal(t, int64(4096), models[1].DefaultMaxTokens)
+	require.Equal(t, int64(0), models[2].DefaultMaxTokens)
+}

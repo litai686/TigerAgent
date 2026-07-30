@@ -19,11 +19,11 @@ type ModelInfo struct {
 	// DefaultMaxTokens caps a single response when the user does not set one.
 	DefaultMaxTokens int64 `json:"default_max_tokens,omitempty"`
 	// MaxOutputTokens is the hard ceiling on a single response's length for
-	// this model, as enforced by the provider. When set (>0) it caps the
-	// max_tokens derived from the context window, so providers whose maximum
-	// output is smaller than 30% of their context window are not sent an
-	// invalid value (e.g. a model advertising a 256k window but rejecting
-	// max_tokens above 65536).
+	// this model, as enforced by the provider. Requests never derive
+	// max_tokens in code — only default_max_tokens (when set) is sent,
+	// clamped to this ceiling so a misconfigured value is not rejected by
+	// the API; when both are unset the parameter is omitted and the
+	// provider's own default applies.
 	MaxOutputTokens int64 `json:"max_output_tokens,omitempty"`
 	// DefaultReasoningEffort is the provider's default reasoning level
 	// (e.g. "low"/"medium"/"high" for OpenAI reasoning models).

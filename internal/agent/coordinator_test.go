@@ -87,6 +87,18 @@ func agentResultWithText(text string) *fantasy.AgentResult {
 	}
 }
 
+func TestEffectiveMaxTokens(t *testing.T) {
+	t.Parallel()
+	// Unset: stays 0 so max_tokens is omitted from the request.
+	require.Equal(t, int64(0), effectiveMaxTokens(config.ModelInfo{}))
+	// Configured value passes through untouched.
+	require.Equal(t, int64(4096), effectiveMaxTokens(config.ModelInfo{DefaultMaxTokens: 4096}))
+	// Misconfigured value is clamped to the provider's hard ceiling.
+	require.Equal(t, int64(65536), effectiveMaxTokens(config.ModelInfo{DefaultMaxTokens: 128000, MaxOutputTokens: 65536}))
+	// A ceiling alone does not introduce a limit.
+	require.Equal(t, int64(0), effectiveMaxTokens(config.ModelInfo{MaxOutputTokens: 65536}))
+}
+
 func TestRunSubAgent(t *testing.T) {
 	const providerID = "test-provider"
 	providerCfg := config.ProviderConfig{ID: providerID}
