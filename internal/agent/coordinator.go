@@ -135,6 +135,13 @@ type coordinator struct {
 	// each other's update.
 	apiKeyRefreshMu sync.Mutex
 
+	// planPromptMu guards lastPlanMode, which tracks the plan-mode state
+	// the current system prompt was built for. UpdateModels rebuilds the
+	// system prompt only when the state flips, so the (relatively costly)
+	// prompt build does not run on every turn.
+	planPromptMu sync.Mutex
+	lastPlanMode bool
+
 	readyWg errgroup.Group
 }
 
@@ -779,13 +786,57 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 		return errCoderAgentNotConfigured
 	}
 
+	// Plan mode: restrict the coder agent to read-only tools (plus todos
+	// for writing the plan itself) and drop MCP tools entirely. The state
+	// lives on the permission service so it survives agent rebuilds and is
+	// reachable from the server API.
+	planMode := c.permissions.PlanMode()
+	if planMode {
+		agentCfg.AllowedTools = config.ResolvePlanModeTools(agentCfg.AllowedTools)
+		agentCfg.AllowedMCP = map[string][]string{}
+	}
+
 	tools, err := c.buildTools(ctx, agentCfg, false)
 	if err != nil {
 		return err
 	}
 	c.currentAgent.SetTools(tools)
+
+	// Rebuild the system prompt only when the plan-mode state flipped since
+	// the last build; in plan mode the plan instructions are appended.
+	c.planPromptMu.Lock()
+	defer c.planPromptMu.Unlock()
+	if planMode != c.lastPlanMode {
+		p, err := coderPrompt(prompt.WithWorkingDir(c.cfg.WorkingDir()))
+		if err != nil {
+			return err
+		}
+		systemPrompt, err := p.Build(ctx, model.ModelCfg.Provider, model.ModelCfg.Model, c.cfg)
+		if err != nil {
+			return err
+		}
+		if planMode {
+			systemPrompt += planModeInstructions
+		}
+		c.currentAgent.SetSystemPrompt(systemPrompt)
+		c.lastPlanMode = planMode
+	}
 	return nil
 }
+
+// planModeInstructions is appended to the coder system prompt while plan
+// mode is active. The tool catalogue is already restricted to read-only
+// tools at this point; the instructions make the model produce a plan
+// instead of repeatedly attempting unavailable mutations.
+const planModeInstructions = "\n\n# Plan Mode (IMPORTANT)\n" +
+	"You are currently in PLAN MODE, a read-only research and planning mode.\n" +
+	"- You may ONLY read: search, list, and view files, inspect code, and use read-only analysis tools.\n" +
+	"- You MUST NOT modify anything: do not edit, write, create, delete, or move files. Editing tools are unavailable in this mode.\n" +
+	"- The bash tool only accepts read-only commands (cd, git log/status/diff/show/branch, ls, cat, grep, head, wc, etc.). Chaining (&&, ;, |) is allowed when every part is read-only; output redirection (>) and command substitution ($()) are rejected.\n" +
+	"- Your goal is to investigate the codebase and produce a clear, actionable implementation plan: what to change, in which files, in what order, and the risks involved.\n" +
+	"- Use the todos tool to record the plan steps when helpful.\n" +
+	"- End your response with the complete plan. The user will review it and switch to execute mode to apply it.\n" +
+	"- Reply in the same language the user is using.\n"
 
 func (c *coordinator) QueuedPrompts(sessionID string) int {
 	return c.currentAgent.QueuedPrompts(sessionID)

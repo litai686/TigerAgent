@@ -746,6 +746,34 @@ func resolveReadOnlyTools(tools []string) []string {
 	return filterSlice(tools, readOnlyTools, true)
 }
 
+// ResolvePlanModeTools returns the subset of tools usable in plan (read-only)
+// mode: every read/search/analysis tool plus todos, so the agent can research
+// the codebase and write down a plan without being able to mutate anything.
+// bash stays available but the tool itself enforces a read-only command
+// whitelist while plan mode is active (see tools.NewBashTool). Notably
+// excluded: edit, multiedit, write, download, lsp_restart and all MCP tools.
+func ResolvePlanModeTools(tools []string) []string {
+	planTools := []string{
+		"agent",
+		"admAgent_info",
+		"bash",
+		"fetch",
+		"glob",
+		"grep",
+		"ls",
+		"lsp_call_hierarchy",
+		"lsp_definition",
+		"lsp_diagnostics",
+		"lsp_references",
+		"lsp_symbols",
+		"sourcegraph",
+		"todos",
+		"view",
+		"web_search",
+	}
+	return filterSlice(tools, planTools, true)
+}
+
 func filterSlice(data []string, mask []string, include bool) []string {
 	var filtered []string
 	for _, s := range data {

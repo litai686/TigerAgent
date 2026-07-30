@@ -198,6 +198,12 @@ type PermissionSkipRequest struct {
 	Skip bool `json:"skip"`
 }
 
+// AgentModeRequest represents the agent operating mode. Plan true puts the
+// agent into plan (read-only) mode; false restores full execute mode.
+type AgentModeRequest struct {
+	Plan bool `json:"plan"`
+}
+
 // LSPEventType represents the type of LSP event.
 type LSPEventType string
 

@@ -1069,6 +1069,54 @@ func (c *controllerV1) handleGetWorkspacePermissionsSkip(w http.ResponseWriter, 
 	jsonEncode(w, proto.PermissionSkipRequest{Skip: skip})
 }
 
+// handlePostWorkspaceAgentMode sets the agent operating mode (plan/execute).
+//
+//	@Summary		Set agent mode
+//	@Tags			agent
+//	@Accept			json
+//	@Param			id		path	string					true	"Workspace ID"
+//	@Param			request	body	proto.AgentModeRequest	true	"Agent mode request"
+//	@Success		200
+//	@Failure		400	{object}	proto.Error
+//	@Failure		404	{object}	proto.Error
+//	@Failure		500	{object}	proto.Error
+//	@Router			/workspaces/{id}/agent/mode [post]
+func (c *controllerV1) handlePostWorkspaceAgentMode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	var req proto.AgentModeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+
+	if err := c.backend.SetAgentPlanMode(id, req.Plan); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+}
+
+// handleGetWorkspaceAgentMode returns the agent operating mode.
+//
+//	@Summary		Get agent mode
+//	@Tags			agent
+//	@Produce		json
+//	@Param			id	path		string					true	"Workspace ID"
+//	@Success		200	{object}	proto.AgentModeRequest
+//	@Failure		404	{object}	proto.Error
+//	@Failure		500	{object}	proto.Error
+//	@Router			/workspaces/{id}/agent/mode [get]
+func (c *controllerV1) handleGetWorkspaceAgentMode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	plan, err := c.backend.GetAgentPlanMode(id)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.AgentModeRequest{Plan: plan})
+}
+
 // handleError maps backend errors to HTTP status codes and writes the
 // JSON error response.
 //
