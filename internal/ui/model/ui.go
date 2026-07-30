@@ -210,6 +210,11 @@ type UI struct {
 	bangMode     bool
 	bangWasEmpty bool // true when bang prompt became empty on last keystroke
 
+	// planMode mirrors the workspace agent plan (read-only) state so hot
+	// paths (editor prompt, placeholders) never hit the workspace layer
+	// (an HTTP round-trip in client mode). Toggling keeps it in sync.
+	planMode bool
+
 	// pendingBangCommand holds a shell command that was issued before
 	// the session finished loading. The loadSessionMsg handler creates
 	// the pending UI item and starts execution once the chat list is
@@ -420,7 +425,12 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		ui.themeKey = styles.ThemeKeyForProvider(cfg.ActiveModel.Provider)
 	}
 
-	ui.setEditorPrompt(com.Workspace.PermissionSkipRequests())
+	// The standard approval mode is gone: the TUI only has plan/yolo, so
+	// permission prompts are always skipped and the read-only guarantee
+	// comes from the plan-mode tool catalogue.
+	ui.planMode = com.Workspace.AgentPlanMode()
+	com.Workspace.PermissionSetSkipRequests(true)
+	ui.setEditorPrompt()
 
 	ui.randomizePlaceholders()
 	ui.textarea.Placeholder = ui.readyPlaceholder
@@ -1191,8 +1201,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.textarea.Placeholder = m.readyPlaceholder
 		}
-		if !m.bangMode && m.com.Workspace.PermissionSkipRequests() {
-			m.textarea.Placeholder = i18n.S("Yolo mode!")
+		if !m.bangMode {
+			if m.planMode {
+				m.textarea.Placeholder = i18n.S("Plan mode!")
+			} else {
+				m.textarea.Placeholder = i18n.S("Yolo mode!")
+			}
 		}
 	}
 
@@ -1645,18 +1659,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 	// Command dialog messages.
 	case dialog.ActionToggleYoloMode:
-		yolo := !m.com.Workspace.PermissionSkipRequests()
-		m.com.Workspace.PermissionSetSkipRequests(yolo)
-		m.setEditorPrompt(yolo)
-		m.dialog.CloseDialog(dialog.CommandsID)
-	case dialog.ActionTogglePlanMode:
-		plan := !m.com.Workspace.AgentPlanMode()
-		m.com.Workspace.AgentSetPlanMode(plan)
-		status := i18n.S("disabled")
-		if plan {
-			status = i18n.S("enabled")
-		}
-		cmds = append(cmds, util.ReportInfo(i18n.S("Plan mode ")+status))
+		cmds = append(cmds, m.toggleAgentMode())
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionSelectNotificationStyle:
 		cfg := m.com.Config()
@@ -2106,14 +2109,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				return true
 			}
 		case key.Matches(msg, m.keyMap.ToggleYolo):
-			yolo := !m.com.Workspace.PermissionSkipRequests()
-			m.com.Workspace.PermissionSetSkipRequests(yolo)
-			m.setEditorPrompt(yolo)
-			status := i18n.S("disabled")
-			if yolo {
-				status = i18n.S("enabled")
-			}
-			cmds = append(cmds, util.ReportInfo(i18n.S("Yolo mode ")+status))
+			cmds = append(cmds, m.toggleAgentMode())
 			return true
 		}
 		return false
@@ -2217,8 +2213,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 				if m.bangMode && value != "" {
 					m.bangMode = false
-					yolo := m.com.Workspace.PermissionSkipRequests()
-					m.setEditorPrompt(yolo)
+					m.setEditorPrompt()
 					m.randomizePlaceholders()
 					m.historyReset()
 					return tea.Batch(m.runShellCommand(value))
@@ -2301,8 +2296,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if m.bangMode && m.bangWasEmpty && msg.Code == tea.KeyBackspace {
 					m.bangMode = false
 					m.bangWasEmpty = false
-					yolo := m.com.Workspace.PermissionSkipRequests()
-					m.setEditorPrompt(yolo)
+					m.setEditorPrompt()
 					break
 				}
 
@@ -2365,8 +2359,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					m.textarea.SetValue(stripped)
 					m.textarea.SetCursorColumn(max(0, col-(len(newVal)-len(stripped))))
 					_ = line // cursor line doesn't change; prefix removed
-					yolo := m.com.Workspace.PermissionSkipRequests()
-					m.setEditorPrompt(yolo)
+					m.setEditorPrompt()
 				} else if m.bangMode && newVal == "" && curValue != "" {
 					// Just cleared last character; mark empty, stay in bang mode.
 					m.bangWasEmpty = true
@@ -3266,34 +3259,59 @@ func (m *UI) openEditor(value string) tea.Cmd {
 	})
 }
 
-// setEditorPrompt configures the textarea prompt function based on whether
-// yolo mode or bang mode is enabled.
-func (m *UI) setEditorPrompt(yolo bool) {
+// toggleAgentMode flips between plan (read-only) and yolo mode — the only
+// two modes the TUI has. The standard approval mode is gone: permission
+// prompts are always skipped and the read-only guarantee comes from the
+// plan-mode tool catalogue enforced by the coordinator.
+func (m *UI) toggleAgentMode() tea.Cmd {
+	m.planMode = !m.planMode
+	m.com.Workspace.AgentSetPlanMode(m.planMode)
+	m.com.Workspace.PermissionSetSkipRequests(true)
+	m.setEditorPrompt()
+	// Refresh the placeholder immediately so the mode is visible without
+	// waiting for the next editor-focus update.
+	if !m.bangMode {
+		if m.planMode {
+			m.textarea.Placeholder = i18n.S("Plan mode!")
+		} else {
+			m.textarea.Placeholder = i18n.S("Yolo mode!")
+		}
+	}
+	m.updateLayoutAndSize()
+	if m.planMode {
+		return util.ReportInfo(i18n.S("Plan mode!"))
+	}
+	return util.ReportInfo(i18n.S("Yolo mode!"))
+}
+
+// setEditorPrompt configures the textarea prompt function for the active
+// mode: bang (shell), plan (read-only), or yolo.
+func (m *UI) setEditorPrompt() {
 	if m.bangMode {
 		m.textarea.SetPromptFunc(4, m.bangPromptFunc)
 		return
 	}
-	if yolo {
-		m.textarea.SetPromptFunc(4, m.yoloPromptFunc)
+	if m.planMode {
+		m.textarea.SetPromptFunc(4, m.planPromptFunc)
 		return
 	}
-	m.textarea.SetPromptFunc(4, m.normalPromptFunc)
+	m.textarea.SetPromptFunc(4, m.yoloPromptFunc)
 }
 
-// normalPromptFunc returns the normal editor prompt style ("  > " on first
-// line, "::: " on subsequent lines).
-func (m *UI) normalPromptFunc(info textarea.PromptInfo) string {
+// planPromptFunc returns the plan (read-only) mode editor prompt style with
+// a "P" icon and colored dots.
+func (m *UI) planPromptFunc(info textarea.PromptInfo) string {
 	t := m.com.Styles
 	if info.LineNumber == 0 {
 		if info.Focused {
-			return "  > "
+			return t.Editor.PromptPlanIconFocused.Render()
 		}
-		return "::: "
+		return t.Editor.PromptPlanIconBlurred.Render()
 	}
 	if info.Focused {
-		return t.Editor.PromptNormalFocused.Render()
+		return t.Editor.PromptPlanDotsFocused.Render()
 	}
-	return t.Editor.PromptNormalBlurred.Render()
+	return t.Editor.PromptPlanDotsBlurred.Render()
 }
 
 // yoloPromptFunc returns the yolo mode editor prompt style with warning icon
@@ -4117,8 +4135,7 @@ func (m *UI) checkBangModeAfterPaste() {
 	m.textarea.SetValue(stripped)
 	col := m.textarea.Column()
 	m.textarea.SetCursorColumn(max(0, col-(len(val)-len(stripped))))
-	yolo := m.com.Workspace.PermissionSkipRequests()
-	m.setEditorPrompt(yolo)
+	m.setEditorPrompt()
 }
 
 // pasteDedupWindow is the time window within which a PasteMsg whose content

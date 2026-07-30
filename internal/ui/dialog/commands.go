@@ -517,8 +517,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 
 	commands = append(
 		commands,
-		NewCommandItem(c.com.Styles, "toggle_yolo", i18n.S("Toggle Yolo Mode"), "ctrl+y", ActionToggleYoloMode{}),
-		NewCommandItem(c.com.Styles, "toggle_plan", i18n.S("Toggle Plan Mode"), "", ActionTogglePlanMode{}).WithAliases("plan"),
+		NewCommandItem(c.com.Styles, "toggle_mode", i18n.S("Toggle Plan/Yolo Mode"), "ctrl+y", ActionToggleYoloMode{}).WithAliases("plan", "yolo"),
 		NewCommandItem(c.com.Styles, "toggle_help", i18n.S("Toggle Help"), "ctrl+g", ActionToggleHelp{}),
 		NewCommandItem(c.com.Styles, "init", i18n.S("Initialize Project"), "", ActionInitializeProject{}),
 	)

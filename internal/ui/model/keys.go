@@ -106,7 +106,7 @@ func DefaultKeyMap() KeyMap {
 		),
 		ToggleYolo: key.NewBinding(
 			key.WithKeys("ctrl+y"),
-			key.WithHelp("ctrl+y", i18n.S("toggle yolo")),
+			key.WithHelp("ctrl+y", i18n.S("plan/yolo")),
 		),
 	}
 

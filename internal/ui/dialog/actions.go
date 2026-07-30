@@ -49,8 +49,9 @@ type (
 	ActionToggleThinking          struct{}
 	ActionTogglePills             struct{}
 	ActionExternalEditor          struct{}
+	// ActionToggleYoloMode toggles between plan (read-only) and yolo
+	// mode — the TUI's only two modes since the approval mode was removed.
 	ActionToggleYoloMode          struct{}
-	ActionTogglePlanMode          struct{}
 	ActionToggleNotifications     struct{}
 	ActionSelectNotificationStyle struct {
 		Style string
