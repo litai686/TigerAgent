@@ -175,11 +175,17 @@ func sessionToProto(s session.Session) proto.Session {
 // "not busy") so REST handlers can pass GetWorkspace's result through
 // unconditionally — the workspace lookup error is already surfaced by
 // the prior ListSessions/GetSession call when relevant.
+//
+// It uses IsSessionActive (not IsSessionBusy) so a run that has been
+// accepted but is still in the dispatch window (coordinator.run's
+// readyWg.Wait/UpdateModels, before activeRequests is registered) is
+// reported as busy. Otherwise a client that reconnects during that
+// window sees is_busy=false and wrongly concludes the run has finished.
 func isSessionBusy(ws *backend.Workspace, sessionID string) bool {
 	if ws == nil || ws.App == nil || ws.AgentCoordinator == nil {
 		return false
 	}
-	return ws.AgentCoordinator.IsSessionBusy(sessionID)
+	return ws.AgentCoordinator.IsSessionActive(sessionID)
 }
 
 // attachedClients returns the number of clients currently viewing

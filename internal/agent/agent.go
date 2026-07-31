@@ -261,6 +261,7 @@ type SessionAgent interface {
 	Cancel(sessionID string)
 	CancelAll()
 	IsSessionBusy(sessionID string) bool
+	IsSessionActive(sessionID string) bool
 	IsBusy() bool
 	QueuedPrompts(sessionID string) int
 	QueuedPromptsList(sessionID string) []string
@@ -2566,6 +2567,25 @@ func (a *sessionAgent) IsBusy() bool {
 func (a *sessionAgent) IsSessionBusy(sessionID string) bool {
 	_, busy := a.activeRequests.Get(sessionID)
 	return busy
+}
+
+// IsSessionActive reports whether sessionID has a run that is either
+// active (registered in activeRequests) or accepted-but-not-yet-active
+// (acceptedRuns > 0: dispatched and still inside coordinator.run's
+// readyWg.Wait/UpdateModels before Run registers activeRequests).
+//
+// This is for external status reporting ONLY (e.g. the REST/SSE
+// per-session is_busy signal) so a client that reconnects during the
+// dispatch window still sees the run as in-flight. It must NEVER be used
+// for dispatch/queue decisions the way IsSessionBusy is: those run
+// inside Run for the in-flight accepted call itself, which is still
+// counted in acceptedRuns here and would therefore queue forever.
+func (a *sessionAgent) IsSessionActive(sessionID string) bool {
+	if _, ok := a.activeRequests.Get(sessionID); ok {
+		return true
+	}
+	n, ok := a.acceptedRuns.Get(sessionID)
+	return ok && n > 0
 }
 
 func (a *sessionAgent) QueuedPrompts(sessionID string) int {
