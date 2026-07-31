@@ -747,11 +747,13 @@ func resolveReadOnlyTools(tools []string) []string {
 }
 
 // ResolvePlanModeTools returns the subset of tools usable in plan (read-only)
-// mode: every read/search/analysis tool plus todos, so the agent can research
-// the codebase and write down a plan without being able to mutate anything.
+// mode: every read/search/analysis tool, so the agent can research the
+// codebase and produce a plan without being able to mutate anything.
 // bash stays available but the tool itself enforces a read-only command
 // whitelist while plan mode is active (see tools.NewBashTool). Notably
-// excluded: edit, multiedit, write, download, lsp_restart and all MCP tools.
+// excluded: edit, multiedit, write, download, lsp_restart, todos (plan mode
+// outputs a plain-text plan, not an execution todo list — todo tracking
+// belongs to execute mode) and all MCP tools.
 func ResolvePlanModeTools(tools []string) []string {
 	planTools := []string{
 		"agent",
@@ -767,7 +769,6 @@ func ResolvePlanModeTools(tools []string) []string {
 		"lsp_references",
 		"lsp_symbols",
 		"sourcegraph",
-		"todos",
 		"view",
 		"web_search",
 	}

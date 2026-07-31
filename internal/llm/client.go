@@ -281,6 +281,27 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 	reader := bufio.NewReader(r)
 	var step StepResult
 
+	// Splits MiniMax-style inline <think>...</think> blocks out of the content
+	// stream and routes them to the reasoning channel. Providers that use the
+	// dedicated reasoning_content field disable it on first sight (see below).
+	splitter := &thinkTagSplitter{
+		emitText: func(text string) error {
+			if h.TextDelta != nil {
+				if e := h.TextDelta("", text); e != nil {
+					return e
+				}
+			}
+			step.Content = appendText(step.Content, text)
+			return nil
+		},
+		emitReasoning: func(text string) error {
+			if h.ReasoningDelta != nil {
+				return h.ReasoningDelta("", text)
+			}
+			return nil
+		},
+	}
+
 	// Accumulators for tool calls streamed across multiple chunks.
 	toolAcc := map[int]*toolCallAcc{}
 	// flushTools dispatches accumulated tool calls in index order. It is
@@ -362,8 +383,13 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 		choice := chunk.Choices[0]
 		delta := choice.Delta
 
-		// Reasoning (DeepSeek / Qwen style: reasoning_content).
+		// Reasoning (DeepSeek / Qwen style: reasoning_content). A provider that
+		// uses this field never wraps thinking in content tags, so tag parsing
+		// is disabled to keep any literal <think> text intact.
 		if delta.Reasoning != "" {
+			if e := splitter.disable(); e != nil {
+				return step, e
+			}
 			if h.ReasoningDelta != nil {
 				if e := h.ReasoningDelta("", delta.Reasoning); e != nil {
 					return step, e
@@ -371,14 +397,11 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 			}
 		}
 
-		// Text content.
+		// Text content (routed through the <think> splitter).
 		if delta.Content != "" {
-			if h.TextDelta != nil {
-				if e := h.TextDelta("", delta.Content); e != nil {
-					return step, e
-				}
+			if e := splitter.feed(delta.Content); e != nil {
+				return step, e
 			}
-			step.Content = appendText(step.Content, delta.Content)
 		}
 
 		// Tool calls (may be split across chunks by index).
@@ -420,6 +443,12 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 		}
 	}
 
+	// Flush any partial-tag bytes the splitter held back (e.g. an unclosed
+	// <think> whose closing tag never arrived, or a lone "<thi" prefix).
+	if e := splitter.flush(); e != nil {
+		return step, e
+	}
+
 	if !gotFinish && len(toolAcc) > 0 {
 		if !gotDone {
 			// Bare EOF with tool calls still buffered: the connection died
@@ -451,6 +480,156 @@ type toolCallAcc struct {
 	id    string
 	name  string
 	args  strings.Builder
+}
+
+// thinkTagSplitter state machine states.
+const (
+	// Deciding whether the step's content begins with <think>.
+	thinkStateStart = iota
+	// Inside a <think>...</think> block: content goes to the reasoning channel.
+	thinkStateInThink
+	// Closing tag consumed: skipping the newlines models emit right after it.
+	thinkStateAfterClose
+	// Plain text passthrough (no tag matched, tag closed, or disabled).
+	thinkStatePassthrough
+)
+
+const (
+	thinkOpenTag  = "<think>"
+	thinkCloseTag = "</think>"
+)
+
+// thinkTagSplitter routes an inline <think>...</think> block to the reasoning
+// channel. Some models (MiniMax M-series, or local servers without a
+// reasoning parser) stream thinking inside the content field wrapped in
+// <think> tags instead of using reasoning_content; without splitting, the raw
+// tags and the full thinking text render as ordinary message text.
+//
+// To avoid swallowing legitimate literal "<think>" text, the tag only
+// triggers at the very start of a step's content (leading whitespace
+// tolerated); anything later passes through untouched. Tags may be split
+// across chunks, so undecided bytes are buffered in pending and must be
+// flushed via flush() when the stream ends.
+type thinkTagSplitter struct {
+	emitText      func(string) error
+	emitReasoning func(string) error
+	state         int
+	pending       strings.Builder
+}
+
+// feed consumes one content delta, dispatching decided bytes to emitText /
+// emitReasoning and buffering bytes that could still be part of a tag.
+func (s *thinkTagSplitter) feed(chunk string) error {
+	for chunk != "" {
+		switch s.state {
+		case thinkStateStart:
+			s.pending.WriteString(chunk)
+			buf := s.pending.String()
+			trimmed := strings.TrimLeft(buf, " \t\r\n")
+			if strings.HasPrefix(trimmed, thinkOpenTag) {
+				// Opening tag matched: drop it (and any leading whitespace).
+				s.pending.Reset()
+				s.state = thinkStateInThink
+				chunk = trimmed[len(thinkOpenTag):]
+				continue
+			}
+			if strings.HasPrefix(thinkOpenTag, trimmed) {
+				// Still a possible tag prefix (e.g. "<thi"): keep buffering.
+				return nil
+			}
+			// Diverged: this step does not start with <think>.
+			s.pending.Reset()
+			s.state = thinkStatePassthrough
+			chunk = buf
+		case thinkStateInThink:
+			buf := s.pending.String() + chunk
+			s.pending.Reset()
+			if i := strings.Index(buf, thinkCloseTag); i >= 0 {
+				if i > 0 {
+					if e := s.emitReasoning(buf[:i]); e != nil {
+						return e
+					}
+				}
+				s.state = thinkStateAfterClose
+				chunk = buf[i+len(thinkCloseTag):]
+				continue
+			}
+			// Hold back the longest suffix that could begin the closing tag
+			// (it may complete in the next chunk); emit the rest as reasoning.
+			keep := partialTagSuffixLen(buf, thinkCloseTag)
+			if emit := buf[:len(buf)-keep]; emit != "" {
+				if e := s.emitReasoning(emit); e != nil {
+					return e
+				}
+			}
+			if keep > 0 {
+				s.pending.WriteString(buf[len(buf)-keep:])
+			}
+			return nil
+		case thinkStateAfterClose:
+			// Models emit "</think>\n\n" before the answer; drop that padding.
+			chunk = strings.TrimLeft(chunk, "\r\n")
+			if chunk == "" {
+				return nil
+			}
+			s.state = thinkStatePassthrough
+		case thinkStatePassthrough:
+			return s.emitText(chunk)
+		}
+	}
+	return nil
+}
+
+// disable turns tag parsing off for the rest of the stream. Called when the
+// provider is seen using the dedicated reasoning_content field, so a literal
+// "<think>" in its content is kept as ordinary text. A block already being
+// split keeps splitting — it cannot be retracted.
+func (s *thinkTagSplitter) disable() error {
+	if s.state != thinkStateStart {
+		return nil
+	}
+	buf := s.pending.String()
+	s.pending.Reset()
+	s.state = thinkStatePassthrough
+	if buf != "" {
+		return s.emitText(buf)
+	}
+	return nil
+}
+
+// flush releases bytes held back for an undecided tag when the stream ends:
+// a partial opening tag was ordinary text after all; a partial closing tag
+// inside an unclosed <think> block belongs to the reasoning channel.
+func (s *thinkTagSplitter) flush() error {
+	if s.pending.Len() == 0 {
+		return nil
+	}
+	buf := s.pending.String()
+	s.pending.Reset()
+	switch s.state {
+	case thinkStateStart:
+		s.state = thinkStatePassthrough
+		return s.emitText(buf)
+	case thinkStateInThink:
+		return s.emitReasoning(buf)
+	}
+	return nil
+}
+
+// partialTagSuffixLen returns the length of the longest proper prefix of tag
+// that is also a suffix of buf — i.e. the bytes that could complete into tag
+// with the next chunk.
+func partialTagSuffixLen(buf, tag string) int {
+	max := len(tag) - 1
+	if len(buf) < max {
+		max = len(buf)
+	}
+	for k := max; k > 0; k-- {
+		if buf[len(buf)-k:] == tag[:k] {
+			return k
+		}
+	}
+	return 0
 }
 
 // readSSELine reads a single logical SSE line (a "data:" line may be preceded

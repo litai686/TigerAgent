@@ -853,11 +853,11 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 const planModeInstructions = "\n\n# Plan Mode (IMPORTANT)\n" +
 	"You are currently in PLAN MODE, a read-only research and planning mode.\n" +
 	"- You may ONLY read: search, list, and view files, inspect code, and use read-only analysis tools.\n" +
-	"- The editing tools (edit, multiedit, write, download) have been REMOVED from your tool list in this mode. They are not available — do not attempt to call them; a call will simply fail. Do not try to modify, create, delete, or move any file.\n" +
+	"- The editing tools (edit, multiedit, write, download) and the todos tool have been REMOVED from your tool list in this mode. They are not available — do not attempt to call them; a call will simply fail. Do not try to modify, create, delete, or move any file, and do not try to create a todo list.\n" +
 	"- The bash tool only accepts read-only commands (cd, git log/status/diff/show/branch, ls, cat, grep, head, wc, etc.). Chaining (&&, ;, |) is allowed when every part is read-only; output redirection (>) and command substitution ($()) are rejected.\n" +
 	"- If the task concerns EXISTING code or files, investigate them first (ls/grep/view) so your plan is grounded in the actual code — do not guess file contents. If this is greenfield planning (a brand-new project, an empty workspace, or a purely conceptual design question), plan directly from the requirements; do NOT invent tool calls or read unrelated files just to look busy. When unsure whether relevant files exist, a quick ls/grep to check is fine, but an empty result means proceed to plan.\n" +
 	"- Produce a clear, actionable implementation plan: what to change (or create), in which files, in what order, and the risks involved.\n" +
-	"- Use the todos tool to record the plan steps when helpful.\n" +
+	"- Present the plan steps directly in your response text (e.g. a numbered list). Do NOT use a todo list; todo tracking belongs to execute mode.\n" +
 	"- End your response with the complete plan as plain text. The user will review it and switch to execute mode to apply it.\n" +
 	"- Reply in the same language the user is using.\n"
 

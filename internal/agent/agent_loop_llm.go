@@ -109,6 +109,45 @@ func reasoningOverrunThreshold(effort string) int {
 	}
 }
 
+// todosProgressedSince reports whether the todo list moved forward since the
+// snapshot taken at the previous incomplete-todos nudge: some snapshotted
+// item is now completed, or the incomplete set shrank (items may be reworded
+// by the model, so a shrinking count is accepted as progress too).
+func todosProgressedSince(snapshot, current []session.Todo) bool {
+	if len(snapshot) == 0 {
+		return false
+	}
+	completed := make(map[string]struct{})
+	incompleteNow := 0
+	for _, td := range current {
+		if td.Status == session.TodoStatusCompleted {
+			completed[td.Content] = struct{}{}
+		} else {
+			incompleteNow++
+		}
+	}
+	for _, td := range snapshot {
+		if _, ok := completed[td.Content]; ok {
+			return true
+		}
+	}
+	return incompleteNow < len(snapshot)
+}
+
+// isMutatingToolName reports whether a successful call of this tool is
+// unambiguous evidence of real forward progress on the task (state-changing
+// side effects), as opposed to read-only exploration (grep/view/ls/...)
+// that a stuck model can spin on forever without advancing anything.
+func isMutatingToolName(name string) bool {
+	switch name {
+	case tools.EditToolName, tools.MultiEditToolName, tools.WriteToolName,
+		tools.BashToolName, tools.ReplaceSymbolToolName, tools.RenameToolName,
+		tools.DownloadToolName:
+		return true
+	}
+	return false
+}
+
 // outputDegradationDetector watches a single step's streamed output and reports
 // when it has become degenerate: the model keeps emitting output yet never
 // reaches a usable result (past the soft maxChars budget), or its recent output
@@ -212,11 +251,19 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// used any tool at all this run (actedThisRun stays false), because a stop
 	// after genuine tool use is a legitimate "summarize results" finish.
 	narrativeStopRetries := 0
-	// todoCompleteRetries tracks retries when the model tries to stop with a
-	// narrative answer while there are still incomplete (pending/in_progress) todos.
-	// The model should call the todos tool to mark completed items before finishing.
-	todoCompleteRetries := 0
-	const maxTodoCompleteRetries = 2
+	// Incomplete-todo nudge budget, progress-aware: instead of a fixed
+	// lifetime allowance we count CONSECUTIVE nudges that produced no
+	// observable progress — no snapshotted todo got completed and no
+	// state-mutating tool ran successfully since the nudge. Real progress
+	// resets the streak, so a slow-but-working model keeps getting pushed
+	// to the finish line; only a verifiably stuck model runs out.
+	// todoNudgesTotal is the hard lifetime circuit breaker bounding the
+	// turn regardless (successful-but-useless mutations could otherwise
+	// refill the streak forever).
+	todoNoProgressNudges := 0
+	const maxTodoNoProgressNudges = 3
+	todoNudgesTotal := 0
+	const maxTodoNudgesTotal = 10
 	// Fake-completion detection: when the model responds to a todo nudge by
 	// only calling the todos tool (marking items as completed without doing
 	// the actual work), we detect this and nudge again to do real work.
@@ -224,6 +271,10 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// todos to end the turn, leaving the actual code changes undone.
 	todoNudgeSent := false
 	productiveWorkSinceTodoNudge := false
+	// mutatingWorkSinceTodoNudge tracks whether a state-mutating tool
+	// (edit/write/bash/...) ran successfully since the last todo nudge —
+	// the "real work" signal that refills the no-progress streak above.
+	mutatingWorkSinceTodoNudge := false
 	var todoNudgeSnapshot []session.Todo
 	todoFakeCompleteNudges := 0
 	const maxTodoFakeCompleteNudges = 2
@@ -908,31 +959,46 @@ stepLoop:
 			//  1. The model completes all work but forgets to mark todos as done.
 			//  2. The model stops prematurely without doing the work, and needs
 			//     a nudge to continue rather than just update status.
-			if session.HasIncompleteTodos(currentSession.Todos) && todoCompleteRetries < maxTodoCompleteRetries {
-				todoCompleteRetries++
-				todoNudgeSent = true
-				productiveWorkSinceTodoNudge = false
-				// Build a summary of incomplete todos for the nudge message.
-				var incompleteList []string
-				for _, td := range currentSession.Todos {
-					if td.Status != session.TodoStatusCompleted {
-						incompleteList = append(incompleteList, fmt.Sprintf("- [%s] %s", td.Status, td.Content))
-					}
+			// Skipped when the todos tool is not in the catalogue (plan mode):
+			// the model can neither execute leftover todos from an earlier
+			// execute-mode turn nor mark them, so nudging would only spin.
+			if session.HasIncompleteTodos(currentSession.Todos) && toolInCatalogue(agentTools, tools.TodosToolName) {
+				// Progress since the previous nudge (a snapshotted todo got
+				// completed, or a state-mutating tool ran successfully)
+				// resets the no-progress streak: keep pushing a model that
+				// is verifiably moving, only give up on one that is stuck.
+				if todoNudgeSent && (mutatingWorkSinceTodoNudge ||
+					todosProgressedSince(todoNudgeSnapshot, currentSession.Todos)) {
+					todoNoProgressNudges = 0
 				}
-				// Snapshot incomplete todos for fake-completion detection:
-				// if the model later marks them all as 'completed' without doing
-				// any productive work (non-todos tool calls), we'll nudge again.
-				todoNudgeSnapshot = todoNudgeSnapshot[:0]
-				for _, td := range currentSession.Todos {
-					if td.Status != session.TodoStatusCompleted {
-						todoNudgeSnapshot = append(todoNudgeSnapshot, td)
+				if todoNoProgressNudges < maxTodoNoProgressNudges && todoNudgesTotal < maxTodoNudgesTotal {
+					todoNoProgressNudges++
+					todoNudgesTotal++
+					todoNudgeSent = true
+					productiveWorkSinceTodoNudge = false
+					mutatingWorkSinceTodoNudge = false
+					// Build a summary of incomplete todos for the nudge message.
+					var incompleteList []string
+					for _, td := range currentSession.Todos {
+						if td.Status != session.TodoStatusCompleted {
+							incompleteList = append(incompleteList, fmt.Sprintf("- [%s] %s", td.Status, td.Content))
+						}
 					}
+					// Snapshot incomplete todos for progress and fake-completion
+					// detection at the next stop attempt.
+					todoNudgeSnapshot = todoNudgeSnapshot[:0]
+					for _, td := range currentSession.Todos {
+						if td.Status != session.TodoStatusCompleted {
+							todoNudgeSnapshot = append(todoNudgeSnapshot, td)
+						}
+					}
+					slog.Warn("Agent loop: model stopping with incomplete todos, nudging to continue work",
+						"no_progress_streak", todoNoProgressNudges, "total_nudges", todoNudgesTotal,
+						"model", modelID, "step", stepIdx+1,
+						"incomplete_count", len(incompleteList))
+					nudges = incompleteTodosNudge(incompleteList)
+					continue
 				}
-				slog.Warn("Agent loop: model stopping with incomplete todos, nudging to continue work",
-					"attempt", todoCompleteRetries, "model", modelID, "step", stepIdx+1,
-					"incomplete_count", len(incompleteList))
-				nudges = incompleteTodosNudge(incompleteList)
-				continue
 			}
 			// Fake-completion detection: the model was nudged about incomplete
 			// todos, responded by only calling the todos tool (marking items as
@@ -958,7 +1024,9 @@ stepLoop:
 			if session.HasIncompleteTodos(currentSession.Todos) {
 				slog.Warn("Agent loop: ending turn with incomplete todos",
 					"model", modelID, "step", stepIdx+1,
-					"total_todos", len(currentSession.Todos))
+					"total_todos", len(currentSession.Todos),
+					"no_progress_streak", todoNoProgressNudges,
+					"total_nudges", todoNudgesTotal)
 			}
 			slog.Info("Agent loop: ending turn",
 				"finish_reason", lastStep.Response.FinishReason,
@@ -1080,6 +1148,11 @@ stepLoop:
 				consecutiveToolFailures[tc.Name]++
 			} else {
 				consecutiveToolFailures[tc.Name] = 0
+				// A successful state-mutating call is the "real work" signal
+				// that refills the incomplete-todos nudge budget.
+				if todoNudgeSent && isMutatingToolName(tc.Name) {
+					mutatingWorkSinceTodoNudge = true
+				}
 			}
 			var out fantasy.ToolResultOutputContent
 			if resp.IsError {

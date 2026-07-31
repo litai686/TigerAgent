@@ -108,6 +108,134 @@ func TestStream_TextAndReasoning(t *testing.T) {
 	}
 }
 
+// collectSplit runs a stream against srv and returns the accumulated text
+// and reasoning, failing the test on any stream error.
+func collectSplit(t *testing.T, srv *httptest.Server) (string, string) {
+	t.Helper()
+	c := New(srv.URL, "test-key")
+	var text, reasoning strings.Builder
+	h := Handlers{
+		TextDelta:      func(_ string, s string) error { text.WriteString(s); return nil },
+		ReasoningDelta: func(_ string, s string) error { reasoning.WriteString(s); return nil },
+	}
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+	if err := c.Stream(context.Background(), req, h); err != nil {
+		t.Fatalf("stream error: %v", err)
+	}
+	return text.String(), reasoning.String()
+}
+
+// A whole <think> block arriving in a single content delta is split into
+// reasoning + text, with the tags and post-tag padding dropped.
+func TestStream_ThinkTagSingleChunk(t *testing.T) {
+	srv := sseServer(t,
+		textChunk("<think>plan the fix</think>\n\nHello world", "", ""),
+		textChunk("", "", "stop"),
+	)
+	defer srv.Close()
+	text, reasoning := collectSplit(t, srv)
+	if reasoning != "plan the fix" {
+		t.Errorf("reasoning = %q, want %q", reasoning, "plan the fix")
+	}
+	if text != "Hello world" {
+		t.Errorf("text = %q, want %q", text, "Hello world")
+	}
+}
+
+// Opening and closing tags split across chunk boundaries must still be
+// recognized; held-back partial-tag bytes must not leak or get lost.
+func TestStream_ThinkTagSplitAcrossChunks(t *testing.T) {
+	srv := sseServer(t,
+		textChunk("<th", "", ""),
+		textChunk("ink>rea", "", ""),
+		textChunk("soning</th", "", ""),
+		textChunk("ink>\n", "", ""),
+		textChunk("\nanswer", "", ""),
+		textChunk("", "", "stop"),
+	)
+	defer srv.Close()
+	text, reasoning := collectSplit(t, srv)
+	if reasoning != "reasoning" {
+		t.Errorf("reasoning = %q, want %q", reasoning, "reasoning")
+	}
+	if text != "answer" {
+		t.Errorf("text = %q, want %q", text, "answer")
+	}
+}
+
+// A <think> block whose closing tag never arrives ends the stream inside the
+// block: everything (including a held-back partial closing tag) must be
+// flushed to the reasoning channel, losing no bytes.
+func TestStream_ThinkTagUnclosedAtEOF(t *testing.T) {
+	srv := sseServer(t,
+		textChunk("<think>half a thought</thi", "", ""),
+		textChunk("", "", "stop"),
+	)
+	defer srv.Close()
+	text, reasoning := collectSplit(t, srv)
+	if reasoning != "half a thought</thi" {
+		t.Errorf("reasoning = %q, want %q", reasoning, "half a thought</thi")
+	}
+	if text != "" {
+		t.Errorf("text = %q, want empty", text)
+	}
+}
+
+// A partial opening tag that never completes ("<thi" then divergence) is
+// ordinary text and must be flushed as such.
+func TestStream_ThinkTagFalseOpenPrefix(t *testing.T) {
+	srv := sseServer(t,
+		textChunk("<thi", "", ""),
+		textChunk("ng> is a word", "", ""),
+		textChunk("", "", "stop"),
+	)
+	defer srv.Close()
+	text, reasoning := collectSplit(t, srv)
+	if reasoning != "" {
+		t.Errorf("reasoning = %q, want empty", reasoning)
+	}
+	if text != "<thing> is a word" {
+		t.Errorf("text = %q, want %q", text, "<thing> is a word")
+	}
+}
+
+// A literal <think> that is not at the start of the step's content is normal
+// text and must pass through untouched.
+func TestStream_ThinkTagMidTextNotSplit(t *testing.T) {
+	srv := sseServer(t,
+		textChunk("The tag ", "", ""),
+		textChunk("<think>foo</think> is literal", "", ""),
+		textChunk("", "", "stop"),
+	)
+	defer srv.Close()
+	text, reasoning := collectSplit(t, srv)
+	if reasoning != "" {
+		t.Errorf("reasoning = %q, want empty", reasoning)
+	}
+	want := "The tag <think>foo</think> is literal"
+	if text != want {
+		t.Errorf("text = %q, want %q", text, want)
+	}
+}
+
+// Once reasoning_content has been seen, tag parsing is disabled: a literal
+// <think> at the start of content stays in the text channel.
+func TestStream_ThinkTagDisabledByReasoningContent(t *testing.T) {
+	srv := sseServer(t,
+		textChunk("", "real reasoning", ""),
+		textChunk("<think>not a tag here", "", ""),
+		textChunk("", "", "stop"),
+	)
+	defer srv.Close()
+	text, reasoning := collectSplit(t, srv)
+	if reasoning != "real reasoning" {
+		t.Errorf("reasoning = %q, want %q", reasoning, "real reasoning")
+	}
+	if text != "<think>not a tag here" {
+		t.Errorf("text = %q, want %q", text, "<think>not a tag here")
+	}
+}
+
 func TestStream_ToolCall(t *testing.T) {
 	// Arguments arrive in two pieces to exercise incremental accumulation.
 	srv := sseServer(t,
