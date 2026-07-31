@@ -68,30 +68,58 @@ func derefMaxTokens(p *int64) int64 {
 // errOutputDegraded is a sentinel returned by the streaming handlers when the
 // model's generation is detected as degraded: it keeps emitting output
 // (typically reasoning) without ever yielding a usable result such as text or a
-// tool call. Returning it interrupts the SSE stream immediately; the loop turns
-// it into a graceful end-of-turn rather than a hard error, so a stuck model
-// cannot burn its entire output budget (e.g. 65k tokens) for zero useful work.
+// tool call. Returning it interrupts the SSE stream immediately; the loop
+// discards the step and retries once with a wire-only nudge (see
+// reasoningOverrunNudge) before giving up, so a stuck model cannot burn its
+// entire output budget (e.g. 65k tokens) for zero useful work.
 // It is a plain error (not *llm.Error), so client.Stream will not retry it.
 var errOutputDegraded = errors.New("agent loop: output degradation detected")
 
 // outputDegradationWindowChars is the size of the trailing window the
 // degradation detector compares against earlier output to spot a verbatim
 // repeat (the model echoing itself). A 2048-char exact repeat is almost always
-// a genuine loop. This is the ONLY degradation trigger: the former hard char
-// cap (32768) was removed because it mis-killed legitimate long reasoning —
-// CJK reasoning models routinely think past 32k chars before their first text
-// byte. Reasoning volume is now governed upstream by the reasoning_effort
-// request parameter (see effectiveReasoningEffort), not by a char cap here.
+// a genuine loop.
 const outputDegradationWindowChars = 2048
+
+// maxReasoningOverrunRetries is how many times a single turn may recover from
+// a reasoning overrun (soft-cap trip or a max_tokens truncation with zero
+// output) via a nudge retry before the turn is ended.
+const maxReasoningOverrunRetries = 1
+
+// reasoningOverrunThreshold maps the reasoning effort applied to this run to
+// the maximum chars of output (reasoning + text) a single step may stream
+// without a usable result. This is a SOFT limit: tripping it aborts the step
+// and retries once with a wire-only nudge instead of killing the turn (the
+// former hard 32768 cap mis-killed legitimate CJK long reasoning, ≈1 token
+// per char). It exists as the local backstop for providers that ignore the
+// reasoning_effort request parameter: without it such a model would burn its
+// whole output budget on reasoning before the provider truncates.
+func reasoningOverrunThreshold(effort string) int {
+	switch effort {
+	case "low":
+		return 16384
+	case "medium":
+		return 32768
+	case "high":
+		return 65536
+	default:
+		// Empty/unknown (non-reasoning model or parameter omitted): keep a
+		// generous guard so a runaway generation is still bounded.
+		return 65536
+	}
+}
 
 // outputDegradationDetector watches a single step's streamed output and reports
 // when it has become degenerate: the model keeps emitting output yet never
-// reaches a usable result, or its recent output is a verbatim repeat of what it
-// already produced. usableResult should be true the moment the step yields text
-// or starts a tool call, which suppresses detection so legitimate long answers
-// are never aborted.
+// reaches a usable result (past the soft maxChars budget), or its recent output
+// is a verbatim repeat of what it already produced. usableResult should be true
+// the moment the step yields text or starts a tool call, which suppresses
+// detection so legitimate long answers are never aborted.
 type outputDegradationDetector struct {
 	buf strings.Builder
+	// maxChars is the soft reasoning budget for this step (0 = unbounded);
+	// see reasoningOverrunThreshold.
+	maxChars int
 }
 
 // feed appends a chunk of newly streamed output (reasoning or text). usable
@@ -101,12 +129,15 @@ func (d *outputDegradationDetector) feed(chunk string, usable bool) bool {
 	if usable {
 		// A real result appeared: never abort a step that is actually
 		// producing output. Stop tracking so a long preamble of reasoning
-		// cannot carry over and trip the repeat check later.
+		// cannot carry over and trip the checks later.
 		d.buf.Reset()
 		return false
 	}
 	d.buf.WriteString(chunk)
 	n := d.buf.Len()
+	if d.maxChars > 0 && n >= d.maxChars {
+		return true
+	}
 	if n >= 2*outputDegradationWindowChars {
 		s := d.buf.String()
 		win := s[n-outputDegradationWindowChars:]
@@ -243,6 +274,13 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	if a.ctxMgr != nil {
 		projectBlock = a.ctxMgr.ProjectRender()
 	}
+
+	// Reasoning-effort plumbing: resolved once per turn, sent with every
+	// request, and used to size the per-step soft reasoning budget below.
+	// reasoningOverrunRetries counts nudge recoveries from a reasoning
+	// overrun (soft-cap trip or max_tokens truncation with zero output).
+	reasoningEffort := effectiveReasoningEffort(largeModel)
+	reasoningOverrunRetries := 0
 
 stepLoop:
 	for stepIdx := 0; stepIdx < maxAgentSteps; stepIdx++ {
@@ -402,18 +440,19 @@ stepLoop:
 			// Reasoning volume is governed by the user-selected effort
 			// (low/medium/high, resolved with model defaults) instead of a
 			// local output-length cap; empty means the parameter is omitted.
-			ReasoningEffort: effectiveReasoningEffort(largeModel),
+			ReasoningEffort: reasoningEffort,
 		}
 
 		pendingToolCalls := map[string]llm.ToolCall{}
 		stepToolCallOrder := []string{}
 		var stepText strings.Builder
 		// Per-step output-degradation watchdog. It accumulates the step's
-		// streamed output (reasoning + text) and trips the moment the model is
-		// clearly rambling without producing anything usable. The handlers
-		// below feed it and abort the stream with errOutputDegraded when it
-		// fires (see the client.Stream handling further down).
-		det := &outputDegradationDetector{}
+		// streamed output (reasoning + text) and trips when the model exceeds
+		// its effort-sized soft reasoning budget or verbatim-repeats itself
+		// without producing anything usable. The handlers below feed it and
+		// abort the stream with errOutputDegraded when it fires (see the
+		// client.Stream handling further down), which triggers a nudge retry.
+		det := &outputDegradationDetector{maxChars: reasoningOverrunThreshold(reasoningEffort)}
 
 		handlers := llm.Handlers{
 			ReasoningDelta: func(_ string, text string) error {
@@ -559,23 +598,39 @@ stepLoop:
 		if err := client.Stream(stepCtx, req, handlers); err != nil {
 			if errors.Is(err, errOutputDegraded) {
 				// The model produced a large volume of output (typically
-				// reasoning) without ever yielding text or a tool call — it is
-				// looping / rambling. End the turn now instead of letting it
-				// burn its entire output budget for zero useful work. Drop the
-				// dangling assistant message (it carries only reasoning) so the
-				// session doesn't keep a confusing "thinking…" bubble with no
-				// conclusion.
-				slog.Warn("Agent loop: detected output degradation, ending turn",
-					"step", stepIdx+1, "model", modelID,
-					"output_chars", det.buf.Len(),
-					"text_bytes", stepText.Len(),
-					"tool_calls", len(stepToolCallOrder))
+				// reasoning) without ever yielding text or a tool call — it
+				// blew its soft reasoning budget or is verbatim-looping. Drop
+				// the dangling assistant message (it carries only reasoning)
+				// so the session doesn't keep a confusing "thinking…" bubble
+				// with no conclusion, then nudge the model once to stop
+				// reasoning and produce output instead of killing the turn.
 				if *currentAssistant != nil {
 					if delErr := a.messages.Delete(genCtx, (*currentAssistant).ID); delErr != nil {
 						slog.Warn("Agent loop: failed to delete degraded assistant message", "error", delErr)
 					}
 					*currentAssistant = nil
 				}
+				if reasoningOverrunRetries < maxReasoningOverrunRetries {
+					reasoningOverrunRetries++
+					slog.Warn("Agent loop: detected output degradation, retrying with nudge",
+						"attempt", reasoningOverrunRetries,
+						"step", stepIdx+1, "model", modelID,
+						"reasoning_effort", reasoningEffort,
+						"budget_chars", det.maxChars,
+						"output_chars", det.buf.Len(),
+						"text_bytes", stepText.Len(),
+						"tool_calls", len(stepToolCallOrder))
+					nudges = reasoningOverrunNudge()
+					continue
+				}
+				slog.Warn("Agent loop: detected output degradation, ending turn",
+					"attempts", reasoningOverrunRetries,
+					"step", stepIdx+1, "model", modelID,
+					"reasoning_effort", reasoningEffort,
+					"budget_chars", det.maxChars,
+					"output_chars", det.buf.Len(),
+					"text_bytes", stepText.Len(),
+					"tool_calls", len(stepToolCallOrder))
 				break stepLoop
 			}
 			if isContextOverflowError(err) {
@@ -778,9 +833,31 @@ stepLoop:
 					"step", stepIdx+1, "model", modelID,
 					"text_bytes", stepText.Len(), "tool_calls", len(stepToolCallOrder))
 				continue
+			} else if reasoningOverrunRetries < maxReasoningOverrunRetries {
+				// The model burned its entire output budget (typically on
+				// reasoning a provider refused to bound via reasoning_effort)
+				// without producing any text or tool call. Drop this step —
+				// pop the empty assistant turn appended above and delete the
+				// reasoning-only persisted message — and nudge once before
+				// giving up.
+				reasoningOverrunRetries++
+				messages = messages[:len(messages)-1]
+				if *currentAssistant != nil {
+					if delErr := a.messages.Delete(genCtx, (*currentAssistant).ID); delErr != nil {
+						slog.Warn("Agent loop: failed to delete reasoning-only assistant message", "error", delErr)
+					}
+					*currentAssistant = nil
+				}
+				slog.Warn("Agent loop: model hit max_tokens with no output, retrying with nudge",
+					"attempt", reasoningOverrunRetries, "model", modelID,
+					"step", stepIdx+1, "reasoning_effort", reasoningEffort)
+				nudges = reasoningOverrunNudge()
+				continue
 			} else {
 				slog.Warn("Agent loop: model hit max_tokens with no output, ending turn",
-					"step", stepIdx+1, "model", modelID)
+					"attempts", reasoningOverrunRetries,
+					"step", stepIdx+1, "model", modelID,
+					"reasoning_effort", reasoningEffort)
 				endTurn = true
 			}
 		case fantasy.FinishReasonStop:
@@ -1168,6 +1245,17 @@ func emptyStopNudge() []llm.Message {
 	return []llm.Message{{
 		Role:    llm.RoleUser,
 		RawText: "You returned an empty response. Continue the task: either call a tool to gather more information, or write your final answer now.",
+	}}
+}
+
+// reasoningOverrunNudge builds the wire-only nudge sent when the model consumed
+// a large reasoning budget (soft-cap trip) or its entire output budget
+// (max_tokens truncation) without producing any text or tool call. It pushes
+// the model to stop deliberating and act.
+func reasoningOverrunNudge() []llm.Message {
+	return []llm.Message{{
+		Role:    llm.RoleUser,
+		RawText: "You have produced a very large amount of internal reasoning without any answer or tool call. Stop reasoning now. Immediately either call the single most appropriate tool, or write your conclusion/plan as plain text based on what you already know. Keep further reasoning to a few sentences at most.",
 	}}
 }
 
