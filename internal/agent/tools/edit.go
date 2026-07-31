@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,9 +25,9 @@ import (
 
 type EditParams struct {
 	FilePath   string `json:"file_path" description:"The absolute path to the file to modify"`
-	OldString  string `json:"old_string" description:"The text to replace"`
+	OldString  string `json:"old_string" description:"The exact text to replace. Must match the file verbatim (including indentation) and appear EXACTLY ONCE — include several surrounding lines of context so it is unique, otherwise the edit is rejected as ambiguous."`
 	NewString  string `json:"new_string" description:"The text to replace it with"`
-	ReplaceAll bool   `json:"replace_all,omitempty" description:"Replace all occurrences of old_string (default false)"`
+	ReplaceAll bool   `json:"replace_all,omitempty" description:"Set true only to replace every occurrence of an identical old_string (default false)"`
 }
 
 type EditPermissionsParams struct {
@@ -241,7 +242,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	matchOld, _, status := matchOldString(oldContent, oldString, "", replaceAll)
 	switch status {
 	case matchAmbiguous:
-		return oldStringMultipleMatchesErr, nil
+		return buildOldStringAmbiguousError(oldContent, oldString), nil
 	case matchNotFound:
 		return buildOldStringNotFoundError(oldContent), nil
 	}
@@ -381,7 +382,7 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	matchOld, matchNew, status := matchOldString(oldContent, oldString, newString, replaceAll)
 	switch status {
 	case matchAmbiguous:
-		return oldStringMultipleMatchesErr, nil
+		return buildOldStringAmbiguousError(oldContent, oldString), nil
 	case matchNotFound:
 		return buildOldStringNotFoundError(oldContent), nil
 	}
@@ -598,6 +599,95 @@ func buildOldStringNotFoundError(oldContent string) fantasy.ToolResponse {
 	)
 	return fantasy.NewTextErrorResponse(msg)
 }
+
+// buildOldStringAmbiguousError reports the line numbers where old_string
+// matches so the model can add surrounding context to disambiguate instead
+// of blindly guessing which occurrence to expand. oldContent is the file
+// (already normalized to \n line endings); oldString is the search text.
+// Falls back to the static guidance message when line numbers can't be
+// determined (e.g. a whitespace-tolerant match with no exact anchor).
+func buildOldStringAmbiguousError(oldContent, oldString string) fantasy.ToolResponse {
+	lines := matchLineNumbers(oldContent, oldString)
+	if len(lines) < 2 {
+		// Exact search found <2 hits (the match was whitespace-tolerant or
+		// fuzzy): anchor on the first non-empty line of old_string instead.
+		if anchor := firstNonEmptyLine(oldString); anchor != "" {
+			lines = anchorLineNumbers(oldContent, anchor)
+		}
+	}
+	if len(lines) < 2 {
+		return oldStringMultipleMatchesErr
+	}
+	return fantasy.NewTextErrorResponse(fmt.Sprintf(
+		"old_string appears multiple times in the file (matches near lines %s). "+
+			"Add several surrounding lines of context so it identifies exactly one location, or set replace_all to true to change every occurrence.",
+		formatLineList(lines),
+	))
+}
+
+// matchLineNumbers returns the 1-based starting line of each exact
+// occurrence of needle in content (capped for safety).
+func matchLineNumbers(content, needle string) []int {
+	if needle == "" {
+		return nil
+	}
+	var lines []int
+	from := 0
+	for from <= len(content) {
+		i := strings.Index(content[from:], needle)
+		if i < 0 {
+			break
+		}
+		off := from + i
+		lines = append(lines, 1+strings.Count(content[:off], "\n"))
+		from = off + len(needle)
+		if len(lines) >= 20 {
+			break
+		}
+	}
+	return lines
+}
+
+// anchorLineNumbers returns the 1-based line numbers whose trimmed content
+// equals anchor (used when the exact old_string didn't match verbatim).
+func anchorLineNumbers(content, anchor string) []int {
+	var lines []int
+	for i, ln := range strings.Split(content, "\n") {
+		if strings.TrimSpace(ln) == anchor {
+			lines = append(lines, i+1)
+			if len(lines) >= 20 {
+				break
+			}
+		}
+	}
+	return lines
+}
+
+// firstNonEmptyLine returns the first non-blank line of s, trimmed.
+func firstNonEmptyLine(s string) string {
+	for _, ln := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// formatLineList renders line numbers as "12, 45, 78", capping the list so a
+// pathological match count can't flood the error message.
+func formatLineList(lines []int) string {
+	const maxShown = 10
+	parts := make([]string, 0, maxShown+1)
+	for i, ln := range lines {
+		if i >= maxShown {
+			parts = append(parts, "…")
+			break
+		}
+		parts = append(parts, strconv.Itoa(ln))
+	}
+	return strings.Join(parts, ", ")
+}
+
 
 // --- Tolerant old_string matching (local-model robustness) ---
 

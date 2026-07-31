@@ -105,3 +105,49 @@ func TestLevenshteinBasic(t *testing.T) {
 	require.Equal(t, 3, levenshtein("", "abc"))
 	require.Equal(t, 1, levenshtein("beta", "betta"))
 }
+
+func TestBuildOldStringAmbiguousErrorReportsLines(t *testing.T) {
+	t.Parallel()
+
+	// "  return null" appears on lines 2 and 6.
+	content := "func a() {\n  return null\n}\n\nfunc b() {\n  return null\n}\n"
+	resp := buildOldStringAmbiguousError(content, "  return null")
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "lines 2, 6")
+	require.Contains(t, resp.Content, "replace_all")
+}
+
+func TestBuildOldStringAmbiguousErrorFallsBackWhenNoLines(t *testing.T) {
+	t.Parallel()
+
+	// old_string that never matches exactly and has no anchor line falls
+	// back to the static guidance message.
+	content := "alpha\nbeta\n"
+	resp := buildOldStringAmbiguousError(content, "zzz-not-present")
+	require.True(t, resp.IsError)
+	require.Equal(t, oldStringMultipleMatchesErr.Content, resp.Content)
+}
+
+func TestMatchLineNumbers(t *testing.T) {
+	t.Parallel()
+
+	content := "a\nx\nb\nx\nc\n"
+	require.Equal(t, []int{2, 4}, matchLineNumbers(content, "x"))
+	require.Nil(t, matchLineNumbers(content, ""))
+	require.Equal(t, []int{1}, matchLineNumbers(content, "a"))
+}
+
+func TestFormatLineListCaps(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "1, 2, 3", formatLineList([]int{1, 2, 3}))
+	many := make([]int, 0, 15)
+	for i := 1; i <= 15; i++ {
+		many = append(many, i)
+	}
+	got := formatLineList(many)
+	require.Contains(t, got, "…")
+	require.Contains(t, got, "10")
+	require.NotContains(t, got, "11")
+}
+
