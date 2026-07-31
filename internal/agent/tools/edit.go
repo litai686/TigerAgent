@@ -47,6 +47,13 @@ const EditToolName = "edit"
 
 var oldStringMultipleMatchesErr = fantasy.NewTextErrorResponse("old_string appears multiple times in the file. Please provide more context to ensure a unique match, or set replace_all to true")
 
+// planModeWriteBlockedErr is returned by write tools (edit/write/multiedit)
+// when they execute while plan (read-only) mode is active. The coordinator
+// already excludes these tools from the catalogue at the start of each run,
+// but a mid-run switch from execute to plan mode can leave an already-loaded
+// write tool callable, so each tool revalidates at execution time.
+var planModeWriteBlockedErr = fantasy.NewTextErrorResponse("Plan mode is read-only: file modifications are not allowed. Present your proposed changes as a plan instead, then switch out of plan mode to apply them.")
+
 //go:embed edit.md
 var editDescription string
 
@@ -71,6 +78,10 @@ func NewEditTool(
 		func(ctx context.Context, params EditParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.FilePath == "" {
 				return fantasy.NewTextErrorResponse("file_path is required"), nil
+			}
+
+			if permissions.PlanMode() {
+				return planModeWriteBlockedErr, nil
 			}
 
 			params.FilePath = filepathext.SmartJoin(workingDir, params.FilePath)
