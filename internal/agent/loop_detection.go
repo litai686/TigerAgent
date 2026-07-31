@@ -98,6 +98,18 @@ func maxFailure(m map[string]int) (count int, tool string, ok bool) {
 	return count, tool, ok
 }
 
+// toolInCatalogue reports whether a tool with the given name is present in
+// the session's active tool set. Used to tell a genuinely-flaky tool (retry
+// might help) apart from a removed/hallucinated one (retry is futile).
+func toolInCatalogue(tools []fantasy.AgentTool, name string) bool {
+	for _, t := range tools {
+		if t.Info().Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // toolResultOutputString converts a ToolResultOutputContent to a stable string
 // representation for signature comparison.
 func toolResultOutputString(result fantasy.ToolResultOutputContent) string {

@@ -923,7 +923,15 @@ stepLoop:
 				}
 			}
 			if tool == nil {
-				content := "Tool not found: " + tc.Name
+				// A tool the model asked for is not in this session's
+				// catalogue. This is deterministic — retrying can never
+				// succeed (e.g. plan/read-only mode removes edit/write, or
+				// the model hallucinated a tool name), so the result is
+				// phrased to make the model self-correct on the first hit
+				// instead of spinning until the circuit breaker trips. The
+				// "Tool not found:" prefix is load-bearing: GUI clients key
+				// off it to hide these non-actionable failures.
+				content := "Tool not found: " + tc.Name + ". This tool is not available in this session, and retrying will not make it appear. Do not call it again — use only the tools currently provided to you, or reply in plain text with your findings/plan based on what you already have."
 				if sanitizedToolCalls[tc.ID] {
 					content = "Tool call failed: arguments were not valid JSON. Please check your tool call format and try again."
 				}
@@ -1063,9 +1071,17 @@ stepLoop:
 					"step", stepIdx+1, "model", modelID)
 				break
 			}
+			// A tool that isn't in the catalogue (removed in plan mode, or
+			// hallucinated) will never succeed by retrying, so the generic
+			// "network error, try fetch" nudge is actively misleading. Steer
+			// the model to stop and use what it has instead.
+			nudgeText := fmt.Sprintf("The tool '%s' has failed %d times in a row (likely a network or timeout error). Do not call it again. Use a different tool (e.g. fetch or web_fetch) or answer using the information you already have.", failingTool, consecutiveToolFailures[failingTool])
+			if !toolInCatalogue(agentTools, failingTool) {
+				nudgeText = fmt.Sprintf("The tool '%s' is not available in this session and will never succeed. Stop calling it. Use only the tools provided to you, or reply in plain text with your findings/plan based on what you already have.", failingTool)
+			}
 			nudges = []llm.Message{{
 				Role:    llm.RoleUser,
-				RawText: fmt.Sprintf("The tool '%s' has failed %d times in a row (likely a network or timeout error). Do not call it again. Use a different tool (e.g. fetch or web_fetch) or answer using the information you already have.", failingTool, consecutiveToolFailures[failingTool]),
+				RawText: nudgeText,
 			}}
 			slog.Warn("Agent loop: tool failing repeatedly, nudging model to switch",
 				"tool", failingTool, "failures", consecutiveToolFailures[failingTool],
