@@ -234,7 +234,7 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 			// the model can self-correct; allowed commands run without prompts.
 			if permissions.PlanMode() {
 				if !isPlanReadOnlyCommand(params.Command) {
-					return fantasy.NewTextErrorResponse("Plan mode: only read-only commands are allowed (e.g. cd, git log/status/diff/show/branch, ls, cat, grep, head, wc). Chaining (&&, ;, |) is fine when every part is read-only. Output redirection (>) and command substitution ($(), backticks) are not permitted. File modifications are unavailable in plan mode."), nil
+					return fantasy.NewTextErrorResponse("Plan mode: only read-only commands are allowed (e.g. cd, git log/status/diff/show/branch, ls, cat, grep, head, wc). Chaining (&&, ;, |) is fine when every part is read-only. Output redirection (>) and command substitution ($(), backticks) are not permitted. File modifications are unavailable in plan mode. For calculations, do the math in your reasoning instead of running awk/node/python."), nil
 				}
 			} else if !isSafeReadOnly {
 				p, err := permissions.Request(

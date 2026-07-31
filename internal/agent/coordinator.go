@@ -339,23 +339,40 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 	return result, originalErr
 }
 
-// effectiveReasoningEffort returns the reasoning effort to apply for provider calls.
-// It prefers the user-selected effort when valid, otherwise the model default when
-// valid, and finally falls back to the first configured reasoning level.
+// effectiveReasoningEffort returns the reasoning effort to apply for provider
+// calls. It prefers the user-selected effort when valid, then the model
+// default, and finally "medium". The legacy stored values "" and "auto"
+// (older ADM frontends offered both) are treated as "not selected" so old
+// configs keep working and fall through to the defaults.
 func effectiveReasoningEffort(model Model) string {
 	if !model.ModelInfo.CanReason {
 		return ""
 	}
-
-	if effort := model.ModelCfg.ReasoningEffort; effort != "" && slices.Contains(model.ModelInfo.ReasoningLevels, effort) {
+	levels := model.ModelInfo.ReasoningLevels
+	valid := func(effort string) bool {
+		if effort == "" || effort == "auto" {
+			return false
+		}
+		if len(levels) > 0 {
+			return slices.Contains(levels, effort)
+		}
+		// No levels advertised by the model: accept the standard efforts.
+		return effort == "low" || effort == "medium" || effort == "high"
+	}
+	if effort := model.ModelCfg.ReasoningEffort; valid(effort) {
 		return effort
 	}
-	if effort := model.ModelInfo.DefaultReasoningEffort; effort != "" && slices.Contains(model.ModelInfo.ReasoningLevels, effort) {
+	if effort := model.ModelInfo.DefaultReasoningEffort; valid(effort) {
 		return effort
 	}
-	if len(model.ModelInfo.ReasoningLevels) > 0 {
-		return model.ModelInfo.ReasoningLevels[0]
+	if len(levels) > 0 {
+		if slices.Contains(levels, "medium") {
+			return "medium"
+		}
+		return levels[0]
 	}
+	// No levels metadata and nothing explicitly selected: omit the parameter
+	// and let the provider decide, matching the previous behaviour.
 	return ""
 }
 

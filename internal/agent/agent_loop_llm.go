@@ -74,21 +74,14 @@ func derefMaxTokens(p *int64) int64 {
 // It is a plain error (not *llm.Error), so client.Stream will not retry it.
 var errOutputDegraded = errors.New("agent loop: output degradation detected")
 
-// outputDegradationMaxChars bounds how much raw output (reasoning + text) a
-// single step may emit without producing any usable result (text or a tool
-// call) before we treat the generation as degraded. A healthy step reaches a
-// conclusion or acts well before this; a model that rambles tens of thousands
-// of characters of reasoning and still emits neither is looping (see the
-// 12-minute, 65536-token, 0-text, 0-tool-call incident). 32768 chars ≈ 8–16k
-// tokens depending on language — generous for real long-reasoning models, a
-// tiny fraction of the 65k output cap that was being wasted.
-const outputDegradationMaxChars = 32768
-
 // outputDegradationWindowChars is the size of the trailing window the
 // degradation detector compares against earlier output to spot a verbatim
 // repeat (the model echoing itself). A 2048-char exact repeat is almost always
-// a genuine loop, so this catches stuck generations far sooner than the hard
-// char cap above.
+// a genuine loop. This is the ONLY degradation trigger: the former hard char
+// cap (32768) was removed because it mis-killed legitimate long reasoning —
+// CJK reasoning models routinely think past 32k chars before their first text
+// byte. Reasoning volume is now governed upstream by the reasoning_effort
+// request parameter (see effectiveReasoningEffort), not by a char cap here.
 const outputDegradationWindowChars = 2048
 
 // outputDegradationDetector watches a single step's streamed output and reports
@@ -108,15 +101,12 @@ func (d *outputDegradationDetector) feed(chunk string, usable bool) bool {
 	if usable {
 		// A real result appeared: never abort a step that is actually
 		// producing output. Stop tracking so a long preamble of reasoning
-		// cannot carry over and trip the cap later.
+		// cannot carry over and trip the repeat check later.
 		d.buf.Reset()
 		return false
 	}
 	d.buf.WriteString(chunk)
 	n := d.buf.Len()
-	if n >= outputDegradationMaxChars {
-		return true
-	}
 	if n >= 2*outputDegradationWindowChars {
 		s := d.buf.String()
 		win := s[n-outputDegradationWindowChars:]
@@ -409,6 +399,10 @@ stepLoop:
 			MaxTokens:        maxOutputTokens,
 			FrequencyPenalty: call.FrequencyPenalty,
 			PresencePenalty:  call.PresencePenalty,
+			// Reasoning volume is governed by the user-selected effort
+			// (low/medium/high, resolved with model defaults) instead of a
+			// local output-length cap; empty means the parameter is omitted.
+			ReasoningEffort: effectiveReasoningEffort(largeModel),
 		}
 
 		pendingToolCalls := map[string]llm.ToolCall{}
