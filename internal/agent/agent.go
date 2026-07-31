@@ -41,12 +41,27 @@ import (
 const (
 	DefaultSessionName = "Untitled Session"
 
-	// contextLimitRatio is the sole context-window rule: 70% of the model's
-	// context window is the hard ceiling for all input (system prompt +
-	// history + recall + tool results). The remaining 30% is reserved for
-	// model output. When committed tokens exceed this limit, summarization
-	// is triggered.
+	// contextLimitRatio is the context-window rule for normal windows: 70%
+	// of the model's context window is the hard ceiling for all input (system
+	// prompt + history + recall + tool results). The remaining 30% is
+	// reserved for model output. When committed tokens exceed this limit,
+	// summarization is triggered.
 	contextLimitRatio = 0.70
+
+	// smallContextLimitRatio replaces contextLimitRatio on small windows
+	// (<= smallContextWindow). Small local models degrade well before the
+	// window is full AND the absolute headroom is tiny: the pre-send guard
+	// works off a char/4 + anchor ESTIMATE whose error (CJK undercount,
+	// cross-turn anchor gaps) easily exceeds the few-thousand-token slack a
+	// 70% ceiling leaves on a 64k window — the oversized request then slips
+	// through and quality craters (observed: est 43954 vs real 50185 on a
+	// 65536 window). 62% trades ~5k of capacity for an error margin that
+	// actually covers the estimator's bias.
+	smallContextLimitRatio = 0.62
+
+	// smallContextWindow is the context-window size at or below which
+	// smallContextLimitRatio applies.
+	smallContextWindow = 65536
 
 	// outputReserveRatio is the complement of contextLimitRatio: the share of
 	// the context window reserved for a single model response. The pre-send
@@ -95,7 +110,7 @@ func deriveKeepRecent(cw, fixedOverhead int64) int {
 	// and force repeated re-summarization (the summarize-resume loop). Scale
 	// the kept tail down with the available budget; never below 2.
 	if fixedOverhead > 0 {
-		budget := int64(float64(cw)*contextLimitRatio) - fixedOverhead
+		budget := contextLimit(cw) - fixedOverhead
 		if budget < 0 {
 			budget = 0
 		}
@@ -173,12 +188,17 @@ func deriveAnchorTokenBudget(cw int64) int {
 	return b
 }
 
-// contextLimit returns the 70% input ceiling for the given context window.
+// contextLimit returns the input ceiling for the given context window: 70%
+// for normal windows, 62% for small ones (see smallContextLimitRatio).
 func contextLimit(cw int64) int64 {
 	if cw <= 0 {
 		cw = 65536
 	}
-	return int64(float64(cw) * contextLimitRatio)
+	ratio := contextLimitRatio
+	if cw <= smallContextWindow {
+		ratio = smallContextLimitRatio
+	}
+	return int64(float64(cw) * ratio)
 }
 
 var userAgent = fmt.Sprintf("Charm-admAgent/%s (https://charm.land/admAgent)", version.Version)

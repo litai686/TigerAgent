@@ -1032,10 +1032,10 @@ func TestClampContextUnderLimitReservesFixedOverhead(t *testing.T) {
 		tokens += approxTokenCount(m.Content().Text)
 	}
 
-	// Simulate a 64k window where tool schemas consume ~43k tokens.
+	// Simulate a 64k window where tool schemas consume ~36k tokens.
 	const cw = 65536
-	const fixedOverhead = 43000
-	guardThreshold := contextLimit(cw) // 45875
+	const fixedOverhead = 36000
+	guardThreshold := contextLimit(cw) // 40632 (62% small-window rule)
 
 	msgs, tokens = agent.clampContextUnderLimit(ctx, msgs, tokens, sess.ID, cw, fixedOverhead)
 
@@ -1043,7 +1043,7 @@ func TestClampContextUnderLimitReservesFixedOverhead(t *testing.T) {
 	// request's committedTokens (= history + fixedOverhead) stays under the
 	// guard threshold. We assert strictly: history + overhead < threshold.
 	require.Less(t, tokens+fixedOverhead, guardThreshold,
-		"clamped history + fixed overhead must stay under the 70% guard threshold")
+		"clamped history + fixed overhead must stay under the guard threshold")
 	// Core memory survives: lead (index 0) and the user goal must remain.
 	require.Equal(t, message.Assistant, msgs[0].Role, "lead summary must survive")
 	foundGoal := false
@@ -1061,10 +1061,11 @@ func TestClampContextUnderLimitReservesFixedOverhead(t *testing.T) {
 func TestDeriveKeepRecentShrinksWithOverhead(t *testing.T) {
 	// No overhead: normal window-based choice (capped 12).
 	require.Equal(t, 8, deriveKeepRecent(65536, 0))
-	// 43k overhead on a 64k window leaves almost no budget => clamp to floor 2.
+	// 43k overhead exceeds the 62% small-window budget (40632) => clamp to floor 2.
 	require.Equal(t, 2, deriveKeepRecent(65536, 43000))
-	// Small overhead: still shrinks below the 8 the bare window would allow.
-	require.Equal(t, 6, deriveKeepRecent(65536, 20000))
+	// Small overhead: still shrinks below the 8 the bare window would allow
+	// (budget 40632-20000=20632 => 5).
+	require.Equal(t, 5, deriveKeepRecent(65536, 20000))
 	// Large window + modest overhead: budget is ample, no shrink below window default.
 	require.Equal(t, 12, deriveKeepRecent(200000, 5000))
 }

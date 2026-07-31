@@ -109,6 +109,32 @@ func reasoningOverrunThreshold(effort string) int {
 	}
 }
 
+// crossTurnAnchorCompensation estimates the tokens the persisted context
+// anchor cannot have seen when a new turn seeds from it: the previous turn's
+// final assistant reply (produced AFTER that turn's last request was sized)
+// and the current turn's user prompt (appended just before seeding). If the
+// previous turn left no trailing assistant message (e.g. it was deleted as
+// degraded), the compensation picks an older assistant message and merely
+// overestimates — which only makes the pre-send guard fire earlier, the safe
+// direction.
+func crossTurnAnchorCompensation(messages []llm.Message) int64 {
+	var comp int64
+	n := len(messages)
+	if n == 0 {
+		return 0
+	}
+	// Current turn's user prompt.
+	comp += approxTokenCount(messages[n-1].RawText) + approxTokenCount(contentText(messages[n-1].Content))
+	// Previous turn's final assistant reply (last assistant in history).
+	for i := n - 2; i >= 0; i-- {
+		if messages[i].Role == llm.RoleAssistant {
+			comp += approxTokenCount(messages[i].RawText) + approxTokenCount(contentText(messages[i].Content))
+			break
+		}
+	}
+	return comp
+}
+
 // todosProgressedSince reports whether the todo list moved forward since the
 // snapshot taken at the previous incomplete-todos nudge: some snapshotted
 // item is now completed, or the incomplete set shrank (items may be reworded
@@ -301,7 +327,19 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// The estimate below takes max(fresh recompute, anchor), so a stale-low or
 	// zero seed can never LOWER the estimate; it only ever adds a real-data
 	// floor.
+	//
+	// Cross-turn compensation: the persisted anchor is the input of the
+	// previous turn's LAST request — recorded before that turn's final
+	// assistant reply and this turn's user prompt existed. Both sit inside
+	// the baseline (sentMsgLen) at seed time, so the delta mechanism counts
+	// them as zero; without compensation the cross-turn estimate
+	// systematically undercounts by those messages and the guard fires one
+	// request too late — the oversized request that slips through is the one
+	// that degrades quality.
 	anchoredInput := currentSession.ContextTokens
+	if anchoredInput > 0 {
+		anchoredInput += crossTurnAnchorCompensation(messages)
+	}
 	sentMsgLen := len(messages)
 	var prevRecall int64
 
