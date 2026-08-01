@@ -92,9 +92,9 @@ func (iuc ImageURLContent) String() string {
 func (ImageURLContent) isPart() {}
 
 type BinaryContent struct {
-	Path     string
-	MIMEType string
-	Data     []byte
+	Path     string `json:"path"`
+	MIMEType string `json:"mime_type"`
+	Data     []byte `json:"data"`
 }
 
 func (bc BinaryContent) String(p string) string {
