@@ -709,17 +709,28 @@ func (c *coordinator) buildAgentModels(ctx context.Context, isSubAgent bool) (Mo
 		modelID += ":exacto"
 	}
 
+	// Display models backed by the remote backend pool round-robin each
+	// request across their group and never use a plain client, so their
+	// provider has no base_url by design. Locally configured models build
+	// the plain client here, and must specify base_url.
+	if modelInfo.BackendPool != nil {
+		model := Model{
+			Client:    config.NewRoundRobinRunner(*modelInfo, c.llmClientOpts(providerCfg)...),
+			ModelInfo: *modelInfo,
+			ModelCfg:  activeCfg,
+			FlatRate:  providerCfg.FlatRate,
+		}
+		return model, nil
+	}
+	client, err := c.newLLMClient(providerCfg, activeCfg)
+	if err != nil {
+		return Model{}, err
+	}
 	model := Model{
-		Client:    c.newLLMClient(providerCfg, activeCfg),
+		Client:    client,
 		ModelInfo: *modelInfo,
 		ModelCfg:  activeCfg,
 		FlatRate:  providerCfg.FlatRate,
-	}
-	// Display models backed by the remote backend pool round-robin each
-	// request across their group. Locally configured models have a nil
-	// BackendPool and keep the plain client built above, exactly as before.
-	if modelInfo.BackendPool != nil {
-		model.Client = config.NewRoundRobinRunner(*modelInfo, c.llmClientOpts(providerCfg)...)
 	}
 	return model, nil
 }
@@ -728,14 +739,14 @@ func (c *coordinator) buildAgentModels(ctx context.Context, isSubAgent bool) (Mo
 // Phase 1 agentic loop. It speaks the standard /chat/completions protocol and
 // is not tied to any vendor SDK. For non-OpenAI-compatible providers the caller
 // should fall back to the fantasy.LanguageModel path.
-func (c *coordinator) newLLMClient(providerCfg config.ProviderConfig, modelCfg config.SelectedModel) *llm.Client {
+func (c *coordinator) newLLMClient(providerCfg config.ProviderConfig, modelCfg config.SelectedModel) (*llm.Client, error) {
 	apiKey, _ := c.cfg.Resolve(providerCfg.APIKey)
 	baseURL, _ := c.cfg.Resolve(providerCfg.BaseURL)
 	if baseURL == "" {
-		baseURL = "https://api.openai.com/v1"
+		return nil, fmt.Errorf("provider %q has no base_url configured", providerCfg.ID)
 	}
 	_ = modelCfg // reserved: model id is sent per-request via llm.Request.Model.
-	return llm.New(baseURL, apiKey, c.llmClientOpts(providerCfg)...)
+	return llm.New(baseURL, apiKey, c.llmClientOpts(providerCfg)...), nil
 }
 
 // llmClientOpts builds the per-provider client options shared by the direct

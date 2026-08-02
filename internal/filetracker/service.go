@@ -65,6 +65,11 @@ func relpath(path string) string {
 		slog.Warn("Error getting basepath", "error", err)
 		return path
 	}
+	// Windows: paths on different volumes have no relative form (filepath.Rel
+	// fails); that is expected, so keep the absolute path without a warning.
+	if filepath.VolumeName(basepath) != filepath.VolumeName(path) {
+		return path
+	}
 	relpath, err := filepath.Rel(basepath, path)
 	if err != nil {
 		slog.Warn("Error getting relpath", "error", err)

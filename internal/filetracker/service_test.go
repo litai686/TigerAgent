@@ -2,6 +2,8 @@ package filetracker
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -113,4 +115,24 @@ func TestService_RecordRead_DifferentPaths(t *testing.T) {
 
 	lastRead2 := env.svc.LastReadTime(env.ctx, sessionID, path2)
 	require.True(t, lastRead2.IsZero(), "path2 should not be recorded")
+}
+
+func TestRelpath_CrossVolume(t *testing.T) {
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+
+	// Simulate a path on a different volume than the working directory
+	// (e.g. C:\ vs F:\) — the Windows case that used to log a WARN.
+	other := filepath.VolumeName(wd)
+	if other == "" {
+		other = "X:"
+	} else if other == "X:" {
+		other = "Y:"
+	} else {
+		other = "X:"
+	}
+	crossPath := filepath.Join(other, "some", "dir", "file.go")
+
+	got := relpath(crossPath)
+	require.Equal(t, filepath.Clean(crossPath), got, "cross-volume path should be returned as-is")
 }
