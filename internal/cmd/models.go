@@ -57,6 +57,9 @@ admAgent models gpt5`,
 				configured: true,
 			}
 			for _, model := range provider.Models {
+				if model.Disabled {
+					continue // backend pool empty: not ready for selection
+				}
 				if term != "" {
 					matched := false
 					for _, s := range []string{provider.ID, provider.Name, model.ID, model.Name} {

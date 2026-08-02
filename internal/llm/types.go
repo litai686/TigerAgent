@@ -57,6 +57,12 @@ type Message struct {
 	// serialised as a plain string body (the common case).
 	RawText string `json:"-"`
 
+	// Reasoning carries the assistant's chain-of-thought (reasoning_content)
+	// from a thinking-mode response. Thinking-mode providers require it to be
+	// passed back verbatim in every subsequent request, especially when tool
+	// calls are involved, otherwise they reject the request with a 400.
+	Reasoning string `json:"reasoning_content,omitempty"`
+
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 }

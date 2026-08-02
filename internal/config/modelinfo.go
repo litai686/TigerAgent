@@ -36,6 +36,15 @@ type ModelInfo struct {
 	// CanReason indicates the model supports a reasoning/thinking mode.
 	CanReason bool `json:"can_reason,omitempty"`
 
+	// BackendPool marks a display model backed by the remote backend pool.
+	// Non-nil means requests for this model are round-robined across the
+	// pool (see RoundRobinRunner). Locally configured models always have a
+	// nil pool and are served exactly as configured.
+	BackendPool *BackendPool `json:"-"`
+	// Disabled marks a display model whose backend group is currently empty.
+	// It stays visible in menus but must not be selected.
+	Disabled bool `json:"-"`
+
 	// CostPer1MIn / CostPer1MOut are used for usage cost estimation.
 	CostPer1MIn  float64 `json:"cost_per_1m_in,omitempty"`
 	CostPer1MOut float64 `json:"cost_per_1m_out,omitempty"`

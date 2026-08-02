@@ -834,6 +834,13 @@ stepLoop:
 		if stepText.Len() > 0 {
 			assistantLLM.RawText = stepText.String()
 		}
+		if *currentAssistant != nil {
+			// Thinking-mode chain-of-thought must ride along with the wire
+			// assistant message: providers (e.g. DeepSeek-style gateways)
+			// require reasoning_content to be passed back verbatim whenever a
+			// tool call is involved, or they reject the request with a 400.
+			assistantLLM.Reasoning = (*currentAssistant).ReasoningContent().Thinking
+		}
 		for _, id := range stepToolCallOrder {
 			assistantLLM.ToolCalls = append(assistantLLM.ToolCalls, pendingToolCalls[id])
 		}
@@ -1644,7 +1651,10 @@ func fantasyMessagesToLLM(msgs []fantasy.Message) []llm.Message {
 			case fantasy.TextPart:
 				textParts = append(textParts, llm.ContentPart{Type: llm.PartText, Text: part.Text})
 			case fantasy.ReasoningPart:
-				textParts = append(textParts, llm.ContentPart{Type: llm.PartText, Text: part.Text})
+				// Thinking-mode chain-of-thought. Kept in the dedicated
+				// reasoning_content field (not as plain content text) so it
+				// can be passed back to the provider on later requests.
+				lm.Reasoning = part.Text
 			case fantasy.FilePart:
 				if isImageMedia(part.MediaType) {
 					textParts = append(textParts, llm.ContentPart{Type: llm.PartImage, ImageURL: dataURI(part.MediaType, part.Data)})
@@ -1774,6 +1784,13 @@ func mergeAssistantInto(prev *llm.Message, m llm.Message) {
 			prev.Content = m.Content
 		}
 	}
+	if m.Reasoning != "" {
+		if prev.Reasoning != "" {
+			prev.Reasoning += "\n" + m.Reasoning
+		} else {
+			prev.Reasoning = m.Reasoning
+		}
+	}
 	prev.ToolCalls = append(prev.ToolCalls, m.ToolCalls...)
 }
 
@@ -1821,7 +1838,7 @@ func messagesDeltaTokens(msgs []llm.Message, from int) int64 {
 	var total int64
 	for i := from; i < len(msgs); i++ {
 		m := msgs[i]
-		total += approxTokenCount(m.RawText) + approxTokenCount(contentText(m.Content))
+		total += approxTokenCount(m.RawText) + approxTokenCount(contentText(m.Content)) + approxTokenCount(m.Reasoning)
 		for _, tc := range m.ToolCalls {
 			total += approxTokenCount(string(tc.Input))
 		}
@@ -1835,7 +1852,7 @@ func messagesDeltaTokens(msgs []llm.Message, from int) int64 {
 func nudgesTokens(nudges []llm.Message) int64 {
 	var total int64
 	for _, n := range nudges {
-		total += approxTokenCount(n.RawText) + approxTokenCount(contentText(n.Content))
+		total += approxTokenCount(n.RawText) + approxTokenCount(contentText(n.Content)) + approxTokenCount(n.Reasoning)
 	}
 	return total
 }
@@ -1856,10 +1873,10 @@ func isContextOverflowError(err error) bool {
 }
 
 // messageHasContent reports whether an assistant message carries any real
-// payload (text, multimodal content, or tool calls). Empty assistant turns
-// produced by degenerate empty-stop responses return false.
+// payload (text, multimodal content, reasoning, or tool calls). Empty
+// assistant turns produced by degenerate empty-stop responses return false.
 func messageHasContent(m llm.Message) bool {
-	return m.RawText != "" || len(m.ToolCalls) > 0 || len(m.Content) > 0
+	return m.RawText != "" || len(m.ToolCalls) > 0 || len(m.Content) > 0 || m.Reasoning != ""
 }
 
 // filePartsToLLMContent converts image attachments into llm image content parts.

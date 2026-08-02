@@ -116,7 +116,13 @@ func writeProviders(b *strings.Builder, cfg *config.ConfigStore) {
 		if pc.Disable {
 			continue
 		}
-		providers = append(providers, pv{name: name, count: len(pc.Models)})
+		count := 0
+		for _, m := range pc.Models {
+			if !m.Disabled {
+				count++
+			}
+		}
+		providers = append(providers, pv{name: name, count: count})
 	}
 	if len(providers) == 0 {
 		return

@@ -29,6 +29,7 @@ type wireRequest struct {
 type wireMessage struct {
 	Role       string           `json:"role"`
 	Content    any              `json:"content"`
+	Reasoning  string           `json:"reasoning_content,omitempty"`
 	ToolCalls  []wireToolCall   `json:"tool_calls,omitempty"`
 	ToolCallID string           `json:"tool_call_id,omitempty"`
 }
@@ -100,7 +101,7 @@ func (c *Client) toWire(req *Request) *wireRequest {
 }
 
 func (c *Client) toWireMessage(m Message) wireMessage {
-	wm := wireMessage{Role: string(m.Role), ToolCallID: m.ToolCallID}
+	wm := wireMessage{Role: string(m.Role), ToolCallID: m.ToolCallID, Reasoning: m.Reasoning}
 
 	// Content: prefer RawText, else a single text part becomes a string,
 	// otherwise an array (needed when images are present).

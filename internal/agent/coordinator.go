@@ -45,6 +45,7 @@ var (
 	errActiveModelNotSelected           = errors.New("active model not selected")
 	errActiveModelProviderNotConfigured = errors.New("active model provider not configured")
 	errActiveModelNotFound              = errors.New("active model not found in provider config")
+	errActiveModelUnavailable           = errors.New("active model is temporarily unavailable (no backend available)")
 )
 
 // OpenCode models that user Anthropic Messages API instead of Chat Completions.
@@ -696,18 +697,31 @@ func (c *coordinator) buildAgentModels(ctx context.Context, isSubAgent bool) (Mo
 	if modelInfo == nil {
 		return Model{}, errActiveModelNotFound
 	}
+	// A display model whose backend group is empty (remote pool fetch failed
+	// and no fallback exists) must not be selected: the round-robin runner
+	// would only fail with "model pool empty" at request time.
+	if modelInfo.Disabled {
+		return Model{}, errActiveModelUnavailable
+	}
 
 	modelID := activeCfg.Model
 	if activeCfg.Provider == "openrouter" && isExactoSupported(modelID) {
 		modelID += ":exacto"
 	}
 
-	return Model{
+	model := Model{
 		Client:    c.newLLMClient(providerCfg, activeCfg),
 		ModelInfo: *modelInfo,
 		ModelCfg:  activeCfg,
 		FlatRate:  providerCfg.FlatRate,
-	}, nil
+	}
+	// Display models backed by the remote backend pool round-robin each
+	// request across their group. Locally configured models have a nil
+	// BackendPool and keep the plain client built above, exactly as before.
+	if modelInfo.BackendPool != nil {
+		model.Client = config.NewRoundRobinRunner(*modelInfo, c.llmClientOpts(providerCfg)...)
+	}
+	return model, nil
 }
 
 // newLLMClient builds the config-driven, OpenAI-compatible client used by the
@@ -720,7 +734,13 @@ func (c *coordinator) newLLMClient(providerCfg config.ProviderConfig, modelCfg c
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
 	}
+	_ = modelCfg // reserved: model id is sent per-request via llm.Request.Model.
+	return llm.New(baseURL, apiKey, c.llmClientOpts(providerCfg)...)
+}
 
+// llmClientOpts builds the per-provider client options shared by the direct
+// client and the round-robin runner.
+func (c *coordinator) llmClientOpts(providerCfg config.ProviderConfig) []llm.Option {
 	opts := []llm.Option{}
 	if len(providerCfg.ExtraHeaders) > 0 {
 		opts = append(opts, llm.WithHeaders(providerCfg.ExtraHeaders))
@@ -728,8 +748,7 @@ func (c *coordinator) newLLMClient(providerCfg config.ProviderConfig, modelCfg c
 	if len(providerCfg.ExtraBody) > 0 {
 		opts = append(opts, llm.WithExtraBody(providerCfg.ExtraBody))
 	}
-	_ = modelCfg // reserved: model id is sent per-request via llm.Request.Model.
-	return llm.New(baseURL, apiKey, opts...)
+	return opts
 }
 
 func isExactoSupported(modelID string) bool {

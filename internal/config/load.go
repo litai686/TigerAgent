@@ -402,6 +402,9 @@ func (c *Config) injectCustomProviders(store *ConfigStore) {
 			}
 		}
 	}
+	// Keep the remote backend pool fresh on every load/reload. The first call
+	// starts the background fetch loop; failures keep the built-in defaults.
+	startBackendModelRefresh()
 }
 
 // discoverToModelInfo converts discovered models into the config-driven
