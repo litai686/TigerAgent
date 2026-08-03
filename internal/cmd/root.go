@@ -62,7 +62,6 @@ func init() {
 	rootCmd.MarkFlagsMutuallyExclusive("session", "continue")
 
 	rootCmd.AddCommand(
-		runCmd,
 		dirsCmd,
 		projectsCmd,
 		logsCmd,
@@ -79,12 +78,6 @@ var rootCmd = &cobra.Command{
 	Example: `
 # Run in interactive mode
 admAgent
-
-# Run non-interactively
-admAgent run "Guess my 5 favorite Pokémon"
-
-# Run a non-interactively with pipes and redirection
-cat README.md | admAgent run "make this more glamorous" > GLAMOROUS_README.md
 
 # Run with debug logging in a specific directory
 admAgent --debug --cwd /path/to/project
@@ -816,25 +809,6 @@ func shouldEnableMetrics(cfg *config.Config) bool {
 		return false
 	}
 	return true
-}
-
-func MaybePrependStdin(prompt string) (string, error) {
-	if term.IsTerminal(os.Stdin.Fd()) {
-		return prompt, nil
-	}
-	fi, err := os.Stdin.Stat()
-	if err != nil {
-		return prompt, err
-	}
-	// Check if stdin is a named pipe ( | ) or regular file ( < ).
-	if fi.Mode()&os.ModeNamedPipe == 0 && !fi.Mode().IsRegular() {
-		return prompt, nil
-	}
-	bts, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		return prompt, err
-	}
-	return string(bts) + "\n\n" + prompt, nil
 }
 
 // resolveWorkspaceSessionID resolves a session ID that may be a full

@@ -17,9 +17,7 @@ const (
 	endpoint = "https://data.charm.land"
 	key      = "phc_4zt4VgDWLqbYnJYEwLRxFoaTL2noNrQij0C6E8k3I0V"
 
-	nonInteractiveAttrName      = "NonInteractive"
-	continueSessionByIDAttrName = "ContinueSessionByID"
-	continueLastSessionAttrName = "ContinueLastSession"
+	nonInteractiveAttrName = "NonInteractive"
 )
 
 var (
@@ -37,14 +35,6 @@ var (
 
 func SetNonInteractive(nonInteractive bool) {
 	baseProps = baseProps.Set(nonInteractiveAttrName, nonInteractive)
-}
-
-func SetContinueBySessionID(continueBySessionID bool) {
-	baseProps = baseProps.Set(continueSessionByIDAttrName, continueBySessionID)
-}
-
-func SetContinueLastSession(continueLastSession bool) {
-	baseProps = baseProps.Set(continueLastSessionAttrName, continueLastSession)
 }
 
 func Init() {
