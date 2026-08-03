@@ -13,8 +13,8 @@ type runIDContextKey struct{}
 
 // WithRunID returns ctx tagged with a per-request RunID. It is the
 // boundary helper for callers that need their SendMessage→Run
-// terminal event to be uniquely correlatable (e.g. `admAgent run`
-// against a session that may be busy). Empty runIDs are stored
+// terminal event to be uniquely correlatable (e.g. non-interactive
+// clients against a session that may be busy). Empty runIDs are stored
 // as-is; downstream code treats an empty RunID as "caller did not
 // supply one" and falls back to SessionID-only correlation.
 func WithRunID(ctx context.Context, runID string) context.Context {

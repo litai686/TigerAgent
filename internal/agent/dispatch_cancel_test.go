@@ -181,7 +181,7 @@ func TestRun_NormalCompletionClearsStalePendingCancel(t *testing.T) {
 
 // newCancelTestAgentWithRunComplete builds a DB-backed sessionAgent wired
 // to a RunComplete broker so tests can observe the terminal event a
-// RunID-bearing caller (e.g. `admAgent run`) blocks on.
+// RunID-bearing caller (e.g. a non-interactive client) blocks on.
 func newCancelTestAgentWithRunComplete(t *testing.T) (*sessionAgent, fakeEnv, *pubsub.Broker[notify.RunComplete]) {
 	t.Helper()
 	env := testEnv(t)
@@ -199,7 +199,7 @@ func newCancelTestAgentWithRunComplete(t *testing.T) (*sessionAgent, fakeEnv, *p
 // finding: the cancel-on-entry path returned before the streaming defer
 // that publishes RunComplete was installed. A caller that dispatches a
 // run with a RunID and blocks on RunComplete (ignoring message events,
-// like `admAgent run`) would hang on an immediately-canceled accepted run.
+// like a non-interactive client) would hang on an immediately-canceled accepted run.
 // The cancel-on-entry path must publish a terminal RunComplete carrying
 // the originating RunID.
 func TestRun_CancelOnEntryPublishesRunComplete(t *testing.T) {

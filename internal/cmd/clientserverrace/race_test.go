@@ -164,17 +164,17 @@ func TestClientServerSpawnRace(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), clientTimeout)
 			defer cancel()
 
-			// `admAgent run` exercises connectToServer (which is where
-			// the readiness race lives). On a fresh sandbox the
-			// command may legitimately keep running past the race
-			// (e.g. waiting on event subscriptions); the context
-			// timeout above bounds that. We assert race outcomes
-			// purely from output, not exit code.
+			// The default (TUI) command with ADMAGENT_CLIENT_SERVER=1
+			// exercises connectToServer (which is where the readiness
+			// race lives). On a fresh sandbox the command may
+			// legitimately keep running past the race (e.g. waiting on
+			// event subscriptions); the context timeout above bounds
+			// that. We assert race outcomes purely from output, not
+			// exit code.
 			c := exec.CommandContext(
 				ctx, bin,
 				"--host", host,
 				"--cwd", cwd,
-				"run", "hi",
 			)
 			c.Env = env
 			var outBuf, errBuf strings.Builder

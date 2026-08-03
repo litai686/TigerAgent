@@ -70,7 +70,7 @@ func (m *gatedStreamModel) Stream(ctx context.Context, req *llm.Request, h llm.H
 // end-to-end proof of fix 2: a prompt carrying a RunID that is queued
 // behind a busy session must NOT be silently folded into the active turn.
 // It runs as its own turn via the recursive run path and publishes its
-// own terminal RunComplete, so a `admAgent run` caller blocking on that
+// own terminal RunComplete, so a non-interactive client blocking on that
 // RunID does not hang. The active turn keeps its own RunComplete too.
 func TestRun_QueuedRunIDPromptRunsRecursivelyAndPublishesRunComplete(t *testing.T) {
 	t.Parallel()

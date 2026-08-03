@@ -326,9 +326,8 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 }
 
 // OverridePreferredModel sets the preferred model for the given type in
-// memory only, without persisting. It is for per-run overrides (such as the
-// non-interactive --model flags) that must not be written to the user's
-// config file.
+// memory only, without persisting. It is for per-run overrides that must
+// not be written to the user's config file.
 func (s *ConfigStore) OverridePreferredModel(model SelectedModel) {
 	s.mutateInMemory(func(c *Config) {
 		c.ActiveModel = model
