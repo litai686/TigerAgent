@@ -446,6 +446,19 @@ func TestDiscoverBuiltin(t *testing.T) {
 		}
 	}
 	require.True(t, foundHooks, "admAgent-hooks builtin skill not found")
+
+	var foundVisionBridge bool
+	for _, s := range discovered {
+		if s.Name == "vision-bridge" {
+			foundVisionBridge = true
+			require.Equal(t, "admAgent://skills/vision-bridge/SKILL.md", s.SkillFilePath)
+			require.Equal(t, "admAgent://skills/vision-bridge", s.Path)
+			require.NotEmpty(t, s.Description)
+			require.NotEmpty(t, s.Instructions)
+			require.True(t, s.Builtin)
+		}
+	}
+	require.True(t, foundVisionBridge, "vision-bridge builtin skill not found")
 }
 
 func TestDeduplicate(t *testing.T) {

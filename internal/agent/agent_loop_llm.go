@@ -1880,10 +1880,13 @@ func messageHasContent(m llm.Message) bool {
 }
 
 // filePartsToLLMContent converts image attachments into llm image content parts.
+// Entries with empty Data are skipped: a path-mode attachment carries no inline
+// bytes (Vision Bridge persists the file and guides the model to view/vision it),
+// and sending an empty data:image part would corrupt the request.
 func filePartsToLLMContent(files []fantasy.FilePart) []llm.ContentPart {
 	parts := make([]llm.ContentPart, 0, len(files))
 	for _, f := range files {
-		if isImageMedia(f.MediaType) {
+		if isImageMedia(f.MediaType) && len(f.Data) > 0 {
 			parts = append(parts, llm.ContentPart{
 				Type:     llm.PartImage,
 				ImageURL: dataURI(f.MediaType, f.Data),

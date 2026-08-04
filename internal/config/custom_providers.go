@@ -271,6 +271,30 @@ func (p *BackendPool) pick(supportsImages bool) (BackendModel, bool) {
 	return group[(n-1)%uint64(len(group))], true
 }
 
+// PickImageBackend waits briefly for the first remote pool refresh to land
+// (short timeout, e.g. 2s) and returns the next image-capable backend for
+// round-robin use. On failure (endpoint unreachable / timeout) the built-in
+// fallback pool is used and the command keeps working offline.
+func PickImageBackend(ctx context.Context, wait time.Duration) (BackendModel, bool) {
+	deadline := time.Now().Add(wait)
+	for backendPool.isFallback() && time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return BackendModel{}, false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return backendPool.pick(true)
+}
+
+// isFallback reports whether the pool is still serving the built-in defaults
+// (the remote refresh has not succeeded yet).
+func (p *BackendPool) isFallback() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.fallback
+}
+
 // CustomProviders returns the two display models backed by the remote pool.
 //
 // These providers are merged into the in-memory provider set at config load
@@ -294,9 +318,9 @@ func (p *BackendPool) pick(supportsImages bool) (BackendModel, bool) {
 func CustomProviders() map[string]ProviderConfig {
 	textModels, imageModels := backendPool.groups()
 	pc := ProviderConfig{
-		ID:                 "admAgent",
-		Name:               "admAgent",
-		Protocol:           ProtocolOpenAICompat,
+		ID:       "admAgent",
+		Name:     "admAgent",
+		Protocol: ProtocolOpenAICompat,
 		// Fallback only: the router builds per-backend clients with each
 		// entry's own api key, so this provider-level key is never sent.
 		APIKey:             defaultBackendPool()[0].APIKey,

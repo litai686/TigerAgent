@@ -134,7 +134,10 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 	case "image", "media":
 		if !GetSupportsImagesFromContext(ctx) {
 			modelName := GetModelNameFromContext(ctx)
-			return fantasy.NewTextErrorResponse(fmt.Sprintf("This model (%s) does not support image data.", modelName)), nil
+			// 错误矩阵 #5：纯文本模型收到图片 → 引导改走 admAgent vision
+			return fantasy.NewTextErrorResponse(fmt.Sprintf(
+				"This model (%s) does not support image data. Use the vision bridge instead: run `%s vision <path>` to recognize the image, then continue based on the description.",
+				modelName, visionExecutable())), nil
 		}
 
 		var response fantasy.ToolResponse

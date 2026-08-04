@@ -71,6 +71,8 @@ func (w *AppWorkspace) DeleteSession(ctx context.Context, sessionID string) erro
 	if w.app.AgentCoordinator != nil {
 		w.app.AgentCoordinator.PurgeUndoData(sessionID)
 	}
+	// Purge session attachment files (Vision Bridge 统一落盘目录，best-effort)。
+	agent.CleanupSessionAttachments(w.store.Config().Options.DataDirectory, sessionID)
 	return w.app.Sessions.Delete(ctx, sessionID)
 }
 

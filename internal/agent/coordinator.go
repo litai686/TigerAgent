@@ -243,15 +243,16 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 
 	model := c.currentAgent.Model()
 
-	if !model.ModelInfo.SupportsImages && attachments != nil {
-		// filter out image attachments
-		filteredAttachments := make([]message.Attachment, 0, len(attachments))
-		for _, att := range attachments {
-			if att.IsText() {
-				filteredAttachments = append(filteredAttachments, att)
-			}
+	// 统一附件处理（Vision Bridge）：Content 非空的附件（TUI 等）落盘为文件、
+	// 全部附件路径注入 system_info 读取引导、图片附件不再因纯文本主模型被丢弃。
+	// 多模态主模型同样注入路径（模型可 view 直读，行为与现状等价）。
+	var attachHint string
+	if len(attachments) > 0 {
+		dataDir := c.cfg.Config().Options.DataDirectory
+		attachments, attachHint = ingestAttachments(dataDir, sessionID, model.ModelInfo.SupportsImages, attachments)
+		if attachHint != "" {
+			prompt = prompt + "\n\n" + attachHint
 		}
-		attachments = filteredAttachments
 	}
 
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)

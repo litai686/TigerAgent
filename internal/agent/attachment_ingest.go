@@ -1,0 +1,230 @@
+package agent
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/admAgent/admAgent/internal/message"
+)
+
+// 附件统一处理（Vision Bridge 一期）：
+//   - TUI 等客户端传来的 base64 附件（Content 非空且无 FilePath）统一落盘到
+//     <data_dir>/attachments/<sessionID>/，路径随 user 消息持久化（历史轮次仍可见）；
+//   - 图片附件不再因纯文本主模型而被丢弃：转成路径文本后由模型按 system_info 引导读取
+//     （多模态模型 → view 直读；纯文本模型 → admAgent vision <path>）；
+//   - 收集全部附件路径 + 按类型分类的读取引导，注入 <system_info> 到 prompt。
+//
+// 附件文件保留至 session 生命周期（不能 run 结束时删除，否则历史轮次路径失效）；
+// session 删除时由 workspace.DeleteSession 清理；每 session 有数量/大小上限，超限清理最旧。
+
+// 每 session 附件上限
+const (
+	maxSessionAttachments = 50
+	maxSessionAttachBytes = 200 * 1024 * 1024 // 200MB
+	attachmentSubdir      = "attachments"
+)
+
+// safeSessionComponent 把 sessionID 转成安全的目录名（防路径穿越）。
+func safeSessionComponent(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "session"
+	}
+	return b.String()
+}
+
+// safeAttachmentName 把附件文件名转成安全的文件名（防路径穿越），空名回退 "attachment"。
+func safeAttachmentName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '_', r == '.', r == ' ':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('_')
+		}
+	}
+	out := strings.Trim(b.String(), " .")
+	if out == "" {
+		return "attachment"
+	}
+	return out
+}
+
+// sessionAttachmentDir 返回某 session 的附件目录（<data_dir>/attachments/<sessionID>）。
+func sessionAttachmentDir(dataDir, sessionID string) string {
+	return filepath.Join(dataDir, attachmentSubdir, safeSessionComponent(sessionID))
+}
+
+// ingestAttachments 统一处理本轮附件的落盘与提示注入：
+//   - Content 非空的附件落盘到 session 附件目录并设置 FilePath（落盘失败按错误矩阵 #2 注入提示）；
+//   - 返回 (处理后的 attachments, 注入 prompt 的 system_info 文本)；
+//   - supportsImages=false（纯文本主模型）时图片引导用 admAgent vision 完整命令；
+//   - supportsImages=true（多模态主模型）时图片走 view 直读（行为与现状等价）。
+func ingestAttachments(dataDir, sessionID string, supportsImages bool, attachments []message.Attachment) ([]message.Attachment, string) {
+	if len(attachments) == 0 {
+		return attachments, ""
+	}
+	sessionDir := sessionAttachmentDir(dataDir, sessionID)
+	visionCmd := "admAgent vision"
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		// server 模式下 sidecar 不在 PATH，模型直接执行 admAgent 会 command not found，
+		// 必须用 os.Executable() 的完整路径拼命令
+		visionCmd = exe + " vision"
+	}
+
+	var hints []string
+	for i := range attachments {
+		att := &attachments[i]
+		name := att.FileName
+		if name == "" {
+			name = att.FilePath
+		}
+		if name == "" {
+			name = "attachment"
+		}
+
+		// 1) 落盘：Content 非空且无 FilePath（TUI/其他客户端场景）
+		if len(att.Content) > 0 {
+			if att.FilePath == "" {
+				if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+					slog.Warn("failed to create session attachment dir", "dir", sessionDir, "error", err)
+				} else {
+					p := filepath.Join(sessionDir, safeAttachmentName(att.FileName))
+					if werr := os.WriteFile(p, att.Content, 0o644); werr == nil {
+						att.FilePath = p
+					} else {
+						slog.Warn("failed to save attachment", "path", p, "error", werr)
+					}
+				}
+			}
+			att.Content = nil // 内容已落盘，不再内联
+			if att.FilePath == "" {
+				// 错误矩阵 #2：落盘失败，模型可见提示
+				hints = append(hints, fmt.Sprintf(
+					"⚠ 附件 '%s' 保存失败，无法分析。请告知用户重试，不要尝试用工具读取。", name))
+				continue
+			}
+		}
+
+		// 2) 分类引导（错误矩阵 #1 / #1b / 文本 / 图片）
+		switch {
+		case message.IsTextMime(att.MimeType):
+			hints = append(hints, fmt.Sprintf(
+				"- 附件 '%s'（%s，路径: %s）: 用 view 工具分段读取（可用 offset/limit 控制行范围），不要一次读完整个文件。",
+				name, mimeOrUnknown(att.MimeType), att.FilePath))
+		case strings.HasPrefix(att.MimeType, "image/"):
+			if supportsImages {
+				hints = append(hints, fmt.Sprintf(
+					"- 附件 '%s'（%s，路径: %s）: 用 view 工具直接查看。",
+					name, att.MimeType, att.FilePath))
+			} else {
+				hints = append(hints, fmt.Sprintf(
+					"- 附件 '%s'（%s，路径: %s）: 此模型不支持图片，请用 %s %q 识别图片后，基于描述内容继续处理。",
+					name, att.MimeType, att.FilePath, visionCmd, att.FilePath))
+			}
+		case att.MimeType == "":
+			// 错误矩阵 #1b：MIME 未知
+			hints = append(hints, fmt.Sprintf(
+				"⚠ 附件 '%s' 的 MIME 类型未知，无法确定文件类型。若确认为文本或图片请用户手动指定；否则告知用户暂不支持。",
+				name))
+		default:
+			// 错误矩阵 #1：非文本非图片
+			hints = append(hints, fmt.Sprintf(
+				"⚠ 附件 '%s'（%s）暂不支持：view 仅支持文本、vision 仅支持图片。请直接告知用户此附件无法分析，不要尝试用工具读取。",
+				name, att.MimeType))
+		}
+	}
+
+	enforceSessionAttachmentCap(sessionDir)
+
+	block := strings.Join(hints, "\n")
+	if block == "" {
+		return attachments, ""
+	}
+	systemInfo := "<system_info>\n" + block + "\n</system_info>"
+	return attachments, systemInfo
+}
+
+// mimeOrUnknown 显示 MIME，空值回退 "unknown"。
+func mimeOrUnknown(mime string) string {
+	if mime == "" {
+		return "unknown"
+	}
+	return mime
+}
+
+// enforceSessionAttachmentCap 限制单 session 附件数量/总大小，超限按修改时间清理最旧文件。
+// 顺序：先按数量清理，再按大小清理。
+func enforceSessionAttachmentCap(sessionDir string) {
+	entries, err := os.ReadDir(sessionDir)
+	if err != nil {
+		return
+	}
+	type entry struct {
+		path string
+		size int64
+		mod  int64
+	}
+	var files []entry
+	var total int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		files = append(files, entry{
+			path: filepath.Join(sessionDir, e.Name()),
+			size: info.Size(),
+			mod:  info.ModTime().UnixNano(),
+		})
+		total += info.Size()
+	}
+	if len(files) <= maxSessionAttachments && total <= maxSessionAttachBytes {
+		return
+	}
+	// 最旧的优先删
+	sort.Slice(files, func(i, j int) bool { return files[i].mod < files[j].mod })
+	remove := func() {
+		if len(files) == 0 {
+			return
+		}
+		oldest := files[0]
+		files = files[1:]
+		total -= oldest.size
+		if err := os.Remove(oldest.path); err != nil {
+			slog.Warn("failed to remove old session attachment", "path", oldest.path, "error", err)
+		}
+	}
+	for len(files) > maxSessionAttachments {
+		remove()
+	}
+	for total > maxSessionAttachBytes && len(files) > 0 {
+		remove()
+	}
+}
+
+// CleanupSessionAttachments 删除某 session 的附件目录（session 删除时调用，best-effort）。
+// 导出供 workspace.DeleteSession 在会话删除时清理，避免附件目录随会话消亡而泄漏。
+func CleanupSessionAttachments(dataDir, sessionID string) {
+	dir := sessionAttachmentDir(dataDir, sessionID)
+	if err := os.RemoveAll(dir); err != nil {
+		slog.Warn("failed to cleanup session attachments", "dir", dir, "error", err)
+	}
+}

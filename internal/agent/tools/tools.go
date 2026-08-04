@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"html/template"
+	"os"
 	"os/exec"
 	"testing"
 
@@ -65,6 +66,20 @@ func GetSupportsImagesFromContext(ctx context.Context) bool {
 // GetModelNameFromContext retrieves the model name from the context.
 func GetModelNameFromContext(ctx context.Context) string {
 	return getContextValue(ctx, ModelNameContextKey, "")
+}
+
+// visionExecutable returns the full path to the admAgent binary so the model
+// can run the vision subcommand. In server mode the sidecar binary is not on
+// PATH, so a bare `admAgent` would fail with "command not found". Fall back to
+// the bare name when os.Executable fails (e.g. tests).
+func visionExecutable() string {
+	if testing.Testing() {
+		return "admAgent"
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		return exe
+	}
+	return "admAgent"
 }
 
 // NewPermissionDeniedResponse returns a tool response indicating the user

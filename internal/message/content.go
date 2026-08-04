@@ -553,6 +553,12 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			if IsTextMime(content.MIMEType) {
 				continue
 			}
+			// 路径模式（Vision Bridge）：附件已落盘、Data 为空，历史轮次同样不构造
+			// 空 FilePart（否则多模态模型会收到空的 data:image 部分），模型按
+			// system_info 引导用 view 直读 / admAgent vision。
+			if len(content.Data) == 0 {
+				continue
+			}
 			parts = append(parts, fantasy.FilePart{
 				Filename:  content.Path,
 				Data:      content.Data,

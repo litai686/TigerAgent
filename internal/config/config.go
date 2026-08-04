@@ -231,12 +231,12 @@ func (Attribution) JSONSchemaExtend(schema *jsonschema.Schema) {
 }
 
 type Options struct {
-	ContextPaths         []string    `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=ADMAGENT.md"`
-	GlobalContextPaths   []string    `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/admAgent/ADMAGENT.md,default=~/.config/AGENTS.md"`
-	SkillsPaths          []string    `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/admAgent/skills,example=./skills"`
-	TUI                  *TUIOptions `json:"tui,omitempty" jsonschema:"description=Terminal user interface options"`
-	Debug                bool        `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
-	DebugLSP             bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
+	ContextPaths       []string    `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=ADMAGENT.md"`
+	GlobalContextPaths []string    `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/admAgent/ADMAGENT.md,default=~/.config/AGENTS.md"`
+	SkillsPaths        []string    `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/admAgent/skills,example=./skills"`
+	TUI                *TUIOptions `json:"tui,omitempty" jsonschema:"description=Terminal user interface options"`
+	Debug              bool        `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
+	DebugLSP           bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
 	// Anti "narrate-and-stop" resilience for small/local models: if the model
 	// returns a non-empty finish_reason="stop" with no tool calls and never used
 	// any tool this run, retry with a nudge that forces it to act.
@@ -565,6 +565,12 @@ type Config struct {
 	// the config defaults to the local provider (see resolveActiveModel).
 	ActiveModel SelectedModel `json:"model,omitempty" jsonschema:"description=The active model used for all agent work,example={\"model\":\"gpt-4o\",\"provider\":\"openai\"}"`
 
+	// AgentVisionModel selects the multimodal model used to describe images
+	// for text-only main models (the vision bridge). Format matches
+	// SelectedModel: {provider, model}. Unset defaults to the built-in
+	// admAgent/admImage-model.
+	AgentVisionModel *SelectedModel `json:"agent_vision_model,omitempty" jsonschema:"description=The multimodal model used to recognize images for text-only main models,example={\"model\":\"admImage-model\",\"provider\":\"admAgent\"}"`
+
 	// RecentModels is the list of recently used models, stored in the data
 	// directory config.
 	RecentModels []SelectedModel `json:"recent_models,omitempty" jsonschema:"-"`
@@ -801,8 +807,8 @@ func (c *Config) SetupAgents() {
 		AgentTask: {
 			ID:           AgentTask,
 			Name:         "Task",
-		Description:  "An agent that helps with searching for context and finding implementation details.",
-		ContextPaths: c.Options.ContextPaths,
+			Description:  "An agent that helps with searching for context and finding implementation details.",
+			ContextPaths: c.Options.ContextPaths,
 			AllowedTools: resolveReadOnlyTools(allowedTools),
 			// NO MCPs or LSPs by default
 			AllowedMCP: map[string][]string{},

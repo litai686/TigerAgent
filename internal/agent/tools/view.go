@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/admAgent/admAgent/internal/lsp"
 	"github.com/admAgent/admAgent/internal/permission"
 	"github.com/admAgent/admAgent/internal/skills"
+	"github.com/admAgent/admAgent/internal/vision"
 )
 
 //go:embed view.md.tpl
@@ -179,19 +181,32 @@ func NewViewTool(
 
 				isSupportedImage, mimeType := getImageMimeType(targetPath)
 				if isSupportedImage {
-					if fi.Size() > MaxViewSize {
+					if fi.Size() > vision.MaxImageBytes {
 						return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
-							fi.Size(), MaxViewSize)), nil
+							fi.Size(), vision.MaxImageBytes)), nil
 					}
 					if !GetSupportsImagesFromContext(ctx) {
 						modelName := GetModelNameFromContext(ctx)
-						return fantasy.NewTextErrorResponse(fmt.Sprintf("This model (%s) does not support image data.", modelName)), nil
+						// 错误矩阵 #5：纯文本模型读图 → 引导改走 admAgent vision
+						return fantasy.NewTextErrorResponse(fmt.Sprintf(
+							"This model (%s) does not support image data. Use the vision bridge instead: run `%s vision <path>` to recognize the image, then continue based on the description.",
+							modelName, visionExecutable())), nil
 					}
 					imageData, readErr := os.ReadFile(targetPath)
 					if readErr != nil {
 						return fantasy.ToolResponse{}, fmt.Errorf("error reading image file: %w", readErr)
 					}
 					mimeType = sniffImageMimeType(imageData, mimeType)
+					// 大图降采样（矩阵 #6 增强）：超过原内联上限（MaxViewSize=200KB）的图片
+					// 不再直接报错，而是缩放到 ≤2048px 后返回，避免小上下文多模态模型超限；
+					// 降采样失败（解码问题）时回退原图，交由模型侧决定。
+					if fi.Size() > MaxViewSize {
+						if downscaled, newMime, derr := vision.DownscaleImage(imageData, mimeType); derr == nil {
+							imageData, mimeType = downscaled, newMime
+						} else {
+							slog.Warn("failed to downscale large image for view", "path", targetPath, "error", derr)
+						}
+					}
 					return fantasy.NewImageResponse(imageData, mimeType), nil
 				}
 
@@ -375,13 +390,16 @@ func NewViewTool(
 
 			isSupportedImage, mimeType := getImageMimeType(filePath)
 			if isSupportedImage {
-				if fileInfo.Size() > MaxViewSize {
+				if fileInfo.Size() > vision.MaxImageBytes {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
-						fileInfo.Size(), MaxViewSize)), nil
+						fileInfo.Size(), vision.MaxImageBytes)), nil
 				}
 				if !GetSupportsImagesFromContext(ctx) {
 					modelName := GetModelNameFromContext(ctx)
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("This model (%s) does not support image data.", modelName)), nil
+					// 错误矩阵 #5：纯文本模型读图 → 引导改走 admAgent vision
+					return fantasy.NewTextErrorResponse(fmt.Sprintf(
+						"This model (%s) does not support image data. Use the vision bridge instead: run `%s vision <path>` to recognize the image, then continue based on the description.",
+						modelName, visionExecutable())), nil
 				}
 
 				imageData, readErr := os.ReadFile(filePath)
@@ -396,6 +414,15 @@ func NewViewTool(
 				// on mismatch, so prefer the sniffed type whenever
 				// it identifies a supported image format.
 				mimeType = sniffImageMimeType(imageData, mimeType)
+				// 大图降采样（矩阵 #6 增强）：超过原内联上限（MaxViewSize=200KB）的图片
+				// 不再直接报错，而是缩放到 ≤2048px 后返回；降采样失败时回退原图。
+				if fileInfo.Size() > MaxViewSize {
+					if downscaled, newMime, derr := vision.DownscaleImage(imageData, mimeType); derr == nil {
+						imageData, mimeType = downscaled, newMime
+					} else {
+						slog.Warn("failed to downscale large image for view", "path", filePath, "error", derr)
+					}
+				}
 
 				return fantasy.NewImageResponse(imageData, mimeType), nil
 			}
@@ -415,7 +442,8 @@ func NewViewTool(
 				return fantasy.ToolResponse{}, fmt.Errorf("error reading file: %w", err)
 			}
 			if !utf8.ValidString(content) {
-				return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
+				// 错误矩阵 #4：非 UTF-8 文本 → 分类提示（图片改用 vision）
+				return fantasy.NewTextErrorResponse("File content is not valid UTF-8 text and cannot be read with view. If it is an image, use the vision bridge: run `" + visionExecutable() + " vision <path>` to recognize it; if it is another binary format, tell the user it is not supported."), nil
 			}
 
 			openInLSPs(ctx, lspManager, filePath)

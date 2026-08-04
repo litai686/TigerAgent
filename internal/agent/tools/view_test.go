@@ -1,9 +1,13 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +18,30 @@ import (
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/permission"
 	"github.com/admAgent/admAgent/internal/pubsub"
+	"github.com/admAgent/admAgent/internal/vision"
 	"github.com/stretchr/testify/require"
 )
+
+// writeBigPNG 生成 w x h 的随机噪声 PNG（不可压缩，字节数远超 MaxViewSize，
+// 用于降采样测试）。
+func writeBigPNG(t *testing.T, path string, w, h int) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	seed := uint32(0x12345678)
+	for x := 0; x < w; x++ {
+		for y := 0; y < h; y++ {
+			seed = seed*1664525 + 1013904223
+			img.Set(x, y, color.RGBA{R: uint8(seed >> 24), G: uint8(seed >> 16), B: uint8(seed >> 8), A: 255})
+		}
+	}
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	defer f.Close()
+	require.NoError(t, png.Encode(f, img))
+	fi, err := f.Stat()
+	require.NoError(t, err)
+	require.Greater(t, fi.Size(), int64(MaxViewSize), "test PNG must exceed MaxViewSize to exercise downscale")
+}
 
 func TestReadTextFileBoundaryCases(t *testing.T) {
 	t.Parallel()
@@ -154,12 +180,40 @@ func TestViewToolBlocksOversizedReturnedSections(t *testing.T) {
 	require.Contains(t, resp.Content, "Content section is too large")
 }
 
-func TestViewToolBlocksOversizedImages(t *testing.T) {
+func TestViewToolDownscalesOversizedImages(t *testing.T) {
 	t.Parallel()
 
 	workingDir := t.TempDir()
+	// 真实大 PNG（1200x1200 随机噪声，远超 MaxViewSize=200KB 但远小于 20MB 上限）：
+	// 多模态模型直读应降采样成功
 	filePath := filepath.Join(workingDir, "large.png")
-	require.NoError(t, os.WriteFile(filePath, []byte(strings.Repeat("a", MaxViewSize+1)), 0o644))
+	writeBigPNG(t, filePath, 1200, 1200)
+
+	tool := newViewToolForTest(workingDir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
+	resp := runViewTool(t, tool, ctx, ViewParams{
+		FilePath: filePath,
+	})
+
+	require.False(t, resp.IsError, "oversized image should be downscaled, not rejected: %s", resp.Content)
+	require.Equal(t, "image", resp.Type)
+	require.NotEmpty(t, resp.Data, "downscaled image data should not be empty")
+	// 降采样后最大边 ≤2048px
+	img, _, err := image.Decode(bytes.NewReader(resp.Data))
+	require.NoError(t, err, "downscaled image should decode")
+	b := img.Bounds()
+	require.LessOrEqual(t, b.Dx(), 2048)
+	require.LessOrEqual(t, b.Dy(), 2048)
+}
+
+func TestViewToolRejectsImagesOver20MB(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	filePath := filepath.Join(workingDir, "huge.png")
+	// 构造 >20MB 的文件（大小检查在解码前，内容不必是合法图片）
+	require.NoError(t, os.WriteFile(filePath, make([]byte, vision.MaxImageBytes+1), 0o644))
 
 	tool := newViewToolForTest(workingDir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")

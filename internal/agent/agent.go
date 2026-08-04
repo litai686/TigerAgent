@@ -2085,6 +2085,12 @@ If not, please feel free to ignore. Again do not mention this message to the use
 		if attachment.IsText() {
 			continue
 		}
+		// 路径模式（Vision Bridge）：附件内容已落盘、Content 为空，图片不再内联
+		// 为 FilePart（否则会向模型发送空的 data:image 部分）；模型按
+		// system_info 引导用 view 直读（多模态）或 admAgent vision（纯文本）。
+		if len(attachment.Content) == 0 {
+			continue
+		}
 		files = append(files, fantasy.FilePart{
 			Filename:  attachment.FileName,
 			Data:      attachment.Content,
