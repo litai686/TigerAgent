@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/admAgent/admAgent/internal/agent/tools/mcp"
@@ -132,22 +133,22 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 
 	switch result.Type {
 	case "image", "media":
-		if !GetSupportsImagesFromContext(ctx) {
-			modelName := GetModelNameFromContext(ctx)
-			// 错误矩阵 #5：纯文本模型收到图片 → 引导改走 admAgent vision
-			return fantasy.NewTextErrorResponse(fmt.Sprintf(
-				"This model (%s) does not support image data. Use the vision bridge instead: run `%s vision <path>` to recognize the image, then continue based on the description.",
-				modelName, visionExecutable())), nil
+		// 统一视觉链路：MCP 返回的图片一律落盘后引导走 admAgent vision 识别，
+		// 不再直接内联 media 给主模型（与附件/view 的图片处理保持一致）。
+		tmp, err := os.CreateTemp("", "adm-mcp-image-*")
+		if err != nil {
+			return fantasy.NewTextErrorResponse("failed to save MCP image for vision bridge: " + err.Error()), nil
 		}
-
-		var response fantasy.ToolResponse
-		if result.Type == "image" {
-			response = fantasy.NewImageResponse(result.Data, result.MediaType)
-		} else {
-			response = fantasy.NewMediaResponse(result.Data, result.MediaType)
+		tmpPath := tmp.Name()
+		if _, werr := tmp.Write(result.Data); werr != nil {
+			tmp.Close()
+			os.Remove(tmpPath)
+			return fantasy.NewTextErrorResponse("failed to save MCP image for vision bridge: " + werr.Error()), nil
 		}
-		response.Content = result.Content
-		return response, nil
+		tmp.Close()
+		return fantasy.NewTextErrorResponse(fmt.Sprintf(
+			"MCP returned an image (saved to %s). Analyze it via the vision bridge: run `%s vision %q` to recognize the image, then continue based on the description.",
+			tmpPath, visionExecutable(), tmpPath)), nil
 	default:
 		return fantasy.NewTextResponse(result.Content), nil
 	}

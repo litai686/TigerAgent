@@ -683,7 +683,7 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	require.NoError(t, err)
 
 	// When supportsImages is false, image attachments should be stripped.
-	history, _ := agent.preparePrompt(ctx, msgs, false)
+	history, _ := agent.preparePrompt(ctx, msgs)
 	// First message is the system reminder, second is the user message.
 	require.Len(t, history, 2)
 	require.Len(t, history[1].Content, 1)
@@ -692,16 +692,14 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	require.Contains(t, text.Text, "hello world")
 	require.Contains(t, text.Text, "important notes")
 
-	// When supportsImages is true, image attachments should remain.
-	history, _ = agent.preparePrompt(ctx, msgs, true)
+	// 统一视觉链路：无论 supportsImages 取值，图片附件一律从历史剥离
+	// （识别统一走 vision bridge，见 ingestAttachments 注入的引导）。
+	history, _ = agent.preparePrompt(ctx, msgs)
 	require.Len(t, history, 2)
-	require.Len(t, history[1].Content, 2)
+	require.Len(t, history[1].Content, 1)
 	text, ok = fantasy.AsMessagePart[fantasy.TextPart](history[1].Content[0])
 	require.True(t, ok)
 	require.Contains(t, text.Text, "hello world")
-	file, ok := fantasy.AsMessagePart[fantasy.FilePart](history[1].Content[1])
-	require.True(t, ok)
-	require.Equal(t, "image.png", file.Filename)
 }
 
 func TestPreparePrompt_OrphanedToolUse(t *testing.T) {
@@ -750,7 +748,7 @@ func TestPreparePrompt_OrphanedToolUse(t *testing.T) {
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 
-	history, _ := agent.preparePrompt(ctx, msgs, true)
+	history, _ := agent.preparePrompt(ctx, msgs)
 
 	// The orphaned tool call must be dropped entirely: no tool_call part and
 	// no synthetic tool result for it. The assistant's narrative text is kept.
@@ -828,7 +826,7 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 
-	history, _ := agent.preparePrompt(ctx, msgs, true)
+	history, _ := agent.preparePrompt(ctx, msgs)
 
 	// The orphaned call must be dropped; the successful call must be kept.
 	droppedFound := false
@@ -894,7 +892,7 @@ func TestPreparePrompt_OrphanedToolUse_DeletedFromStore(t *testing.T) {
 
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
-	_, _ = agent.preparePrompt(ctx, msgs, true)
+	_, _ = agent.preparePrompt(ctx, msgs)
 
 	// The whole orphaned message must be gone from the store.
 	_, err = env.messages.Get(ctx, orphanMsg.ID)
@@ -918,7 +916,7 @@ func TestPreparePrompt_OrphanedToolUse_DeletedFromStore(t *testing.T) {
 
 	msgs, err = env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
-	_, _ = agent.preparePrompt(ctx, msgs, true)
+	_, _ = agent.preparePrompt(ctx, msgs)
 
 	// The mixed message must still exist but with only call_ok — the orphaned
 	// call must be gone from the store.

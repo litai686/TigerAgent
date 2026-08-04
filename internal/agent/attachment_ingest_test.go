@@ -28,7 +28,7 @@ func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 		{FileName: "already.png", MimeType: "image/png", FilePath: "C:/existing/shot.png"},
 	}
 
-	got, hint := ingestAttachments(dataDir, "sess-1", false, attachments)
+	got, hint := ingestAttachments(dataDir, "sess-1", attachments)
 
 	if len(got) != 3 {
 		t.Fatalf("want 3 attachments, got %d", len(got))
@@ -71,17 +71,22 @@ func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 	}
 }
 
-func TestIngestAttachments_MultimodalModelUsesView(t *testing.T) {
+func TestIngestAttachments_AllModelsUseVisionBridge(t *testing.T) {
 	dataDir := t.TempDir()
 	attachments := []message.Attachment{
 		tuiImageAttachment("shot.png", []byte("PNGDATA")),
 	}
-	_, hint := ingestAttachments(dataDir, "sess-1", true, attachments)
-	if !strings.Contains(hint, "view 工具直接查看") {
-		t.Errorf("multimodal hint should direct to view, got: %s", hint)
+	// 统一视觉链路：图片一律注入 vision 引导、清空 Content（不再内联 image_url，
+	// 也不再区分主模型是否多模态）。
+	got, hint := ingestAttachments(dataDir, "sess-1", attachments)
+	if hint == "" {
+		t.Errorf("hint should contain vision guidance, got empty")
 	}
-	if strings.Contains(hint, "vision") {
-		t.Errorf("multimodal hint should not mention vision, got: %s", hint)
+	if !strings.Contains(hint, "vision") || !strings.Contains(hint, "shot.png") {
+		t.Errorf("hint missing vision guidance: %s", hint)
+	}
+	if len(got) != 1 || len(got[0].Content) != 0 {
+		t.Errorf("image Content should be cleared (no inlining), got: %+v", got)
 	}
 }
 
@@ -91,7 +96,7 @@ func TestIngestAttachments_UnsupportedAndUnknownMime(t *testing.T) {
 		{FileName: "archive.zip", MimeType: "application/zip", FilePath: "C:/a.zip"},
 		{FileName: "mystery.bin", MimeType: "", FilePath: "C:/m.bin"},
 	}
-	_, hint := ingestAttachments(dataDir, "sess-1", false, attachments)
+	_, hint := ingestAttachments(dataDir, "sess-1", attachments)
 	if !strings.Contains(hint, "暂不支持") || !strings.Contains(hint, "archive.zip") {
 		t.Errorf("unsupported mime hint missing: %s", hint)
 	}
@@ -105,7 +110,7 @@ func TestIngestAttachments_PathTraversalName(t *testing.T) {
 	attachments := []message.Attachment{
 		tuiImageAttachment("../../evil.png", []byte("X")),
 	}
-	got, _ := ingestAttachments(dataDir, "sess-1", false, attachments)
+	got, _ := ingestAttachments(dataDir, "sess-1", attachments)
 	// 文件名被安全化（路径分隔符替换为 _），文件落在 session 目录内，无法逃逸
 	dir := filepath.Dir(got[0].FilePath)
 	if filepath.Clean(dir) != filepath.Clean(filepath.Join(dataDir, "attachments", "sess-1")) {

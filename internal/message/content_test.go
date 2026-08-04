@@ -140,3 +140,28 @@ func BenchmarkPromptWithTextAttachments(b *testing.B) {
 		})
 	}
 }
+
+// 多模态用户图片持久化时只存 Path、不内联 Data（createUserMessage 行为）：
+// 历史重放 ToAIMessage 对 Data 为空的图片 BinaryContent 不得重建 FilePart，
+// 否则每轮历史图片会被重发、上下文逐轮膨胀。
+func TestToAIMessage_UserImageBinaryContentEmptyDataNotReplayed(t *testing.T) {
+	t.Parallel()
+
+	msg := &Message{
+		Role: User,
+		Parts: []ContentPart{
+			TextContent{Text: "分析这张图"},
+			// 图片仅保留 Path，Data 为空（与 createUserMessage 多模态图片一致）
+			BinaryContent{Path: "/sess/img.png", MIMEType: "image/png", Data: nil},
+		},
+	}
+
+	messages := msg.ToAIMessage()
+	require.Len(t, messages, 1)
+	// 不应出现任何 FilePart（图片未被重放内联）
+	for _, p := range messages[0].Content {
+		if _, ok := p.(fantasy.FilePart); ok {
+			t.Fatalf("image with empty Data must not be replayed as FilePart: %+v", p)
+		}
+	}
+}

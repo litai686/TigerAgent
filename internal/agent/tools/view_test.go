@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -180,31 +179,25 @@ func TestViewToolBlocksOversizedReturnedSections(t *testing.T) {
 	require.Contains(t, resp.Content, "Content section is too large")
 }
 
-func TestViewToolDownscalesOversizedImages(t *testing.T) {
+func TestViewToolGuidesImageToVisionBridge(t *testing.T) {
 	t.Parallel()
 
 	workingDir := t.TempDir()
-	// 真实大 PNG（1200x1200 随机噪声，远超 MaxViewSize=200KB 但远小于 20MB 上限）：
-	// 多模态模型直读应降采样成功
+	// 真实大 PNG（1200x1200 随机噪声，远超 MaxViewSize=200KB 但远小于 20MB 上限）
 	filePath := filepath.Join(workingDir, "large.png")
 	writeBigPNG(t, filePath, 1200, 1200)
 
 	tool := newViewToolForTest(workingDir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	// 统一视觉链路：无论模型是否支持图片，view 一律引导走 admAgent vision
 	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
 	resp := runViewTool(t, tool, ctx, ViewParams{
 		FilePath: filePath,
 	})
 
-	require.False(t, resp.IsError, "oversized image should be downscaled, not rejected: %s", resp.Content)
-	require.Equal(t, "image", resp.Type)
-	require.NotEmpty(t, resp.Data, "downscaled image data should not be empty")
-	// 降采样后最大边 ≤2048px
-	img, _, err := image.Decode(bytes.NewReader(resp.Data))
-	require.NoError(t, err, "downscaled image should decode")
-	b := img.Bounds()
-	require.LessOrEqual(t, b.Dx(), 2048)
-	require.LessOrEqual(t, b.Dy(), 2048)
+	require.True(t, resp.IsError, "image view should be routed to vision bridge")
+	require.Contains(t, resp.Content, "vision bridge")
+	require.Contains(t, resp.Content, "admAgent vision")
 }
 
 func TestViewToolRejectsImagesOver20MB(t *testing.T) {

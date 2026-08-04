@@ -11,11 +11,12 @@ import (
 	"github.com/admAgent/admAgent/internal/message"
 )
 
-// 附件统一处理（Vision Bridge 一期）：
+// 附件统一处理（Vision Bridge）：
 //   - TUI 等客户端传来的 base64 附件（Content 非空且无 FilePath）统一落盘到
 //     <data_dir>/attachments/<sessionID>/，路径随 user 消息持久化（历史轮次仍可见）；
-//   - 图片附件不再因纯文本主模型而被丢弃：转成路径文本后由模型按 system_info 引导读取
-//     （多模态模型 → view 直读；纯文本模型 → admAgent vision <path>）；
+//   - 图片附件统一走 admAgent vision <path>（vision bridge）识别，不再区分主模型
+//     是否支持图片：无论 supportsImages 取值，图片一律不内联为 image_url，改为注入
+//     完整识别命令引导，由模型执行 vision 子命令拿到文字描述后继续处理；
 //   - 收集全部附件路径 + 按类型分类的读取引导，注入 <system_info> 到 prompt。
 //
 // 附件文件保留至 session 生命周期（不能 run 结束时删除，否则历史轮次路径失效）；
@@ -72,9 +73,8 @@ func sessionAttachmentDir(dataDir, sessionID string) string {
 // ingestAttachments 统一处理本轮附件的落盘与提示注入：
 //   - Content 非空的附件落盘到 session 附件目录并设置 FilePath（落盘失败按错误矩阵 #2 注入提示）；
 //   - 返回 (处理后的 attachments, 注入 prompt 的 system_info 文本)；
-//   - supportsImages=false（纯文本主模型）时图片引导用 admAgent vision 完整命令；
-//   - supportsImages=true（多模态主模型）时图片走 view 直读（行为与现状等价）。
-func ingestAttachments(dataDir, sessionID string, supportsImages bool, attachments []message.Attachment) ([]message.Attachment, string) {
+//   - 图片附件统一注入 admAgent vision 完整命令引导（不再区分主模型是否多模态）。
+func ingestAttachments(dataDir, sessionID string, attachments []message.Attachment) ([]message.Attachment, string) {
 	if len(attachments) == 0 {
 		return attachments, ""
 	}
@@ -111,7 +111,9 @@ func ingestAttachments(dataDir, sessionID string, supportsImages bool, attachmen
 					}
 				}
 			}
-			att.Content = nil // 内容已落盘，不再内联
+			// 统一视觉链路：图片一律不内联（content 清空，只留路径），
+			// 由模型按下方 vision 引导执行 admAgent vision <path> 识别。
+			att.Content = nil
 			if att.FilePath == "" {
 				// 错误矩阵 #2：落盘失败，模型可见提示
 				hints = append(hints, fmt.Sprintf(
@@ -127,15 +129,11 @@ func ingestAttachments(dataDir, sessionID string, supportsImages bool, attachmen
 				"- 附件 '%s'（%s，路径: %s）: 用 view 工具分段读取（可用 offset/limit 控制行范围），不要一次读完整个文件。",
 				name, mimeOrUnknown(att.MimeType), att.FilePath))
 		case strings.HasPrefix(att.MimeType, "image/"):
-			if supportsImages {
-				hints = append(hints, fmt.Sprintf(
-					"- 附件 '%s'（%s，路径: %s）: 用 view 工具直接查看。",
-					name, att.MimeType, att.FilePath))
-			} else {
-				hints = append(hints, fmt.Sprintf(
-					"- 附件 '%s'（%s，路径: %s）: 此模型不支持图片，请用 %s %q 识别图片后，基于描述内容继续处理。",
-					name, att.MimeType, att.FilePath, visionCmd, att.FilePath))
-			}
+			// 统一视觉链路：图片一律走 admAgent vision <path>（vision bridge）识别，
+			// 不再区分主模型是否多模态。模型拿到完整命令后执行，用返回的文字描述继续处理。
+			hints = append(hints, fmt.Sprintf(
+				"- 附件 '%s'（%s，路径: %s）: 请用 %s %q 识别图片后，基于描述内容继续处理。",
+				name, att.MimeType, att.FilePath, visionCmd, att.FilePath))
 		case att.MimeType == "":
 			// 错误矩阵 #1b：MIME 未知
 			hints = append(hints, fmt.Sprintf(

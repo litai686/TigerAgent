@@ -2175,17 +2175,12 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 			switch {
 			case key.Matches(msg, m.keyMap.Editor.AddImage):
-				if !m.currentModelSupportsImages() {
-					break
-				}
+				// 统一视觉链路：所有模型都可添加图片（识别统一走 vision bridge）
 				if cmd := m.openFilesDialog(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
 
 			case key.Matches(msg, m.keyMap.Editor.PasteImage):
-				if !m.currentModelSupportsImages() {
-					break
-				}
 				cmds = append(cmds, m.pasteImageFromClipboard)
 
 			case key.Matches(msg, m.keyMap.Editor.SendMessage):
@@ -2812,9 +2807,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 				k.Editor.Newline,
 				k.Editor.MentionFile,
 				k.Editor.OpenEditor,
-			}
-			if m.currentModelSupportsImages() {
-				editorBinds = append(editorBinds, k.Editor.AddImage, k.Editor.PasteImage)
+				// 统一视觉链路：所有模型都可添加/粘贴图片（识别统一走 vision bridge）
+				k.Editor.AddImage,
+				k.Editor.PasteImage,
 			}
 			binds = append(binds, editorBinds)
 			if hasAttachments {
@@ -2867,9 +2862,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 				k.Editor.Newline,
 				k.Editor.MentionFile,
 				k.Editor.OpenEditor,
-			}
-			if m.currentModelSupportsImages() {
-				editorBinds = append(editorBinds, k.Editor.AddImage, k.Editor.PasteImage)
+				// 统一视觉链路：所有模型都可添加/粘贴图片（识别统一走 vision bridge）
+				k.Editor.AddImage,
+				k.Editor.PasteImage,
 			}
 			binds = append(binds, editorBinds)
 			if hasAttachments {
@@ -2894,15 +2889,6 @@ func (m *UI) FullHelp() [][]key.Binding {
 	)
 
 	return binds
-}
-
-func (m *UI) currentModelSupportsImages() bool {
-	cfg := m.com.Config()
-	if cfg == nil {
-		return false
-	}
-	model := cfg.ActiveModelInfo()
-	return model != nil && model.SupportsImages
 }
 
 // toggleCompactMode toggles compact mode between uiChat and uiChatCompact states.

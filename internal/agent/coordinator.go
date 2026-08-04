@@ -249,7 +249,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 	var attachHint string
 	if len(attachments) > 0 {
 		dataDir := c.cfg.Config().Options.DataDirectory
-		attachments, attachHint = ingestAttachments(dataDir, sessionID, model.ModelInfo.SupportsImages, attachments)
+		attachments, attachHint = ingestAttachments(dataDir, sessionID, attachments)
 		if attachHint != "" {
 			prompt = prompt + "\n\n" + attachHint
 		}

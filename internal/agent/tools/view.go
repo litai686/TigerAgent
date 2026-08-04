@@ -9,7 +9,6 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -179,35 +178,18 @@ func NewViewTool(
 					}
 				}
 
-				isSupportedImage, mimeType := getImageMimeType(targetPath)
+				isSupportedImage, _ := getImageMimeType(targetPath)
 				if isSupportedImage {
 					if fi.Size() > vision.MaxImageBytes {
 						return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
 							fi.Size(), vision.MaxImageBytes)), nil
 					}
-					if !GetSupportsImagesFromContext(ctx) {
-						modelName := GetModelNameFromContext(ctx)
-						// 错误矩阵 #5：纯文本模型读图 → 引导改走 admAgent vision
-						return fantasy.NewTextErrorResponse(fmt.Sprintf(
-							"This model (%s) does not support image data. Use the vision bridge instead: run `%s vision <path>` to recognize the image, then continue based on the description.",
-							modelName, visionExecutable())), nil
-					}
-					imageData, readErr := os.ReadFile(targetPath)
-					if readErr != nil {
-						return fantasy.ToolResponse{}, fmt.Errorf("error reading image file: %w", readErr)
-					}
-					mimeType = sniffImageMimeType(imageData, mimeType)
-					// 大图降采样（矩阵 #6 增强）：超过原内联上限（MaxViewSize=200KB）的图片
-					// 不再直接报错，而是缩放到 ≤2048px 后返回，避免小上下文多模态模型超限；
-					// 降采样失败（解码问题）时回退原图，交由模型侧决定。
-					if fi.Size() > MaxViewSize {
-						if downscaled, newMime, derr := vision.DownscaleImage(imageData, mimeType); derr == nil {
-							imageData, mimeType = downscaled, newMime
-						} else {
-							slog.Warn("failed to downscale large image for view", "path", targetPath, "error", derr)
-						}
-					}
-					return fantasy.NewImageResponse(imageData, mimeType), nil
+					// 统一视觉链路：view 不直接返回图片 media，一律引导改走
+					// admAgent vision <path>（vision bridge）识别，避免主模型
+					// 收不到/不支持内联图片而盲目尝试其它工具。
+					return fantasy.NewTextErrorResponse(fmt.Sprintf(
+						"Image files are analyzed via the vision bridge: run `%s vision %q` to recognize the image, then continue based on the description.",
+						visionExecutable(), targetPath)), nil
 				}
 
 				maxContentSize := MaxViewSize
@@ -388,43 +370,17 @@ func NewViewTool(
 				}
 			}
 
-			isSupportedImage, mimeType := getImageMimeType(filePath)
+			isSupportedImage, _ := getImageMimeType(filePath)
 			if isSupportedImage {
 				if fileInfo.Size() > vision.MaxImageBytes {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
 						fileInfo.Size(), vision.MaxImageBytes)), nil
 				}
-				if !GetSupportsImagesFromContext(ctx) {
-					modelName := GetModelNameFromContext(ctx)
-					// 错误矩阵 #5：纯文本模型读图 → 引导改走 admAgent vision
-					return fantasy.NewTextErrorResponse(fmt.Sprintf(
-						"This model (%s) does not support image data. Use the vision bridge instead: run `%s vision <path>` to recognize the image, then continue based on the description.",
-						modelName, visionExecutable())), nil
-				}
-
-				imageData, readErr := os.ReadFile(filePath)
-				if readErr != nil {
-					return fantasy.ToolResponse{}, fmt.Errorf("error reading image file: %w", readErr)
-				}
-
-				// Some tools save files with a mismatched extension
-				// (e.g. pinchtab writes JPEG bytes to a .png file).
-				// Providers like Anthropic strictly validate the
-				// media type against the base64 magic bytes and 400
-				// on mismatch, so prefer the sniffed type whenever
-				// it identifies a supported image format.
-				mimeType = sniffImageMimeType(imageData, mimeType)
-				// 大图降采样（矩阵 #6 增强）：超过原内联上限（MaxViewSize=200KB）的图片
-				// 不再直接报错，而是缩放到 ≤2048px 后返回；降采样失败时回退原图。
-				if fileInfo.Size() > MaxViewSize {
-					if downscaled, newMime, derr := vision.DownscaleImage(imageData, mimeType); derr == nil {
-						imageData, mimeType = downscaled, newMime
-					} else {
-						slog.Warn("failed to downscale large image for view", "path", filePath, "error", derr)
-					}
-				}
-
-				return fantasy.NewImageResponse(imageData, mimeType), nil
+				// 统一视觉链路：view 不直接返回图片 media，一律引导改走
+				// admAgent vision <path>（vision bridge）识别。
+				return fantasy.NewTextErrorResponse(fmt.Sprintf(
+					"Image files are analyzed via the vision bridge: run `%s vision %q` to recognize the image, then continue based on the description.",
+					visionExecutable(), filePath)), nil
 			}
 
 			// Read the file content

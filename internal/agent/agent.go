@@ -1013,7 +1013,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		a.publishRunComplete(ctx, call, complete)
 	}()
 
-	history, files := a.preparePrompt(ctx, msgs, largeModel.ModelInfo.SupportsImages, call.Attachments...)
+	history, files := a.preparePrompt(ctx, msgs)
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID)
@@ -1724,7 +1724,7 @@ func (a *sessionAgent) summarizeInto(
 	}
 	systemPromptPrefix := a.systemPromptPrefix.Get()
 
-	aiMsgs, _ := a.preparePrompt(ctx, subset, largeModel.ModelInfo.SupportsImages)
+	aiMsgs, _ := a.preparePrompt(ctx, subset)
 	llmMsgs := fantasyMessagesToLLM(aiMsgs)
 	stepMessages := make([]llm.Message, 0, len(llmMsgs)+2)
 	// Fold the prompt prefix into the summary prompt so the request carries
@@ -1785,10 +1785,24 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 	// carries "The previous session was interrupted...". The model still
 	// receives the note through the wire request.
 	text := strings.TrimPrefix(call.Prompt, summarizeResumeNote+"\n\n")
+	// 剥离 Vision Bridge 注入的 <system_info> 路径引导，避免逐轮累积；
+	// 模型当轮仍通过 wire 请求收到该引导（见 buildCurrentUserMessage / prompt 前缀）。
+	if siStart := strings.Index(text, "<system_info>"); siStart >= 0 {
+		if siEnd := strings.Index(text[siStart:], "</system_info>"); siEnd >= 0 {
+			text = strings.TrimSpace(text[:siStart] + text[siStart+siEnd+len("</system_info>"):])
+		}
+	}
 	parts := []message.ContentPart{message.TextContent{Text: text}}
 	var attachmentParts []message.ContentPart
 	for _, attachment := range call.Attachments {
-		attachmentParts = append(attachmentParts, message.BinaryContent{Path: attachment.FilePath, MIMEType: attachment.MimeType, Data: attachment.Content})
+		// 统一视觉链路：图片附件持久化时只存 Path，不内联 Data：
+		// 图片识别统一走 vision bridge（<exe> vision <path>），模型对图的
+		// 文字描述已作为 assistant 文本留存，足以跨轮记忆。
+		data := attachment.Content
+		if strings.HasPrefix(attachment.MimeType, "image/") {
+			data = nil
+		}
+		attachmentParts = append(attachmentParts, message.BinaryContent{Path: attachment.FilePath, MIMEType: attachment.MimeType, Data: data})
 	}
 	parts = append(parts, attachmentParts...)
 	msg, err := a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
@@ -2012,7 +2026,7 @@ func truncateToTokensKeepTail(s string, maxTokens int64) string {
 	return s
 }
 
-func (a *sessionAgent) preparePrompt(ctx context.Context, msgs []message.Message, supportsImages bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
+func (a *sessionAgent) preparePrompt(ctx context.Context, msgs []message.Message) ([]fantasy.Message, []fantasy.FilePart) {
 	var history []fantasy.Message
 	if !a.isSubAgent {
 		history = append(history, fantasy.NewUserMessage(
@@ -2070,35 +2084,20 @@ If not, please feel free to ignore. Again do not mention this message to the use
 			}
 		}
 		aiMsgs := m.ToAIMessage()
-		if !supportsImages {
-			for i := range aiMsgs {
-				if aiMsgs[i].Role == fantasy.MessageRoleUser {
-					aiMsgs[i].Content = filterFileParts(aiMsgs[i].Content)
-				}
+		// 统一视觉链路：任何模型都不从历史消息接收图片 FilePart（图片一律走
+		// admAgent vision 识别，见 ingestAttachments 注入的 <system_info> 引导）。
+		for i := range aiMsgs {
+			if aiMsgs[i].Role == fantasy.MessageRoleUser {
+				aiMsgs[i].Content = filterFileParts(aiMsgs[i].Content)
 			}
 		}
 		history = append(history, aiMsgs...)
 	}
 
-	var files []fantasy.FilePart
-	for _, attachment := range attachments {
-		if attachment.IsText() {
-			continue
-		}
-		// 路径模式（Vision Bridge）：附件内容已落盘、Content 为空，图片不再内联
-		// 为 FilePart（否则会向模型发送空的 data:image 部分）；模型按
-		// system_info 引导用 view 直读（多模态）或 admAgent vision（纯文本）。
-		if len(attachment.Content) == 0 {
-			continue
-		}
-		files = append(files, fantasy.FilePart{
-			Filename:  attachment.FileName,
-			Data:      attachment.Content,
-			MediaType: attachment.MimeType,
-		})
-	}
-
-	return history, files
+	// 统一视觉链路：图片附件不再内联为 image_url（files 恒为空），
+	// 识别统一交给 vision bridge——coordinator 已在 prompt 注入
+	// `<exe> vision <path>` 引导，模型执行后拿到文字描述继续处理。
+	return history, nil
 }
 
 // filterFileParts removes fantasy.FilePart entries from a slice of message
