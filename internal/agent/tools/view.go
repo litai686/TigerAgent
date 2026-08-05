@@ -187,9 +187,9 @@ func NewViewTool(
 					// 统一视觉链路：view 不直接返回图片 media，一律引导改走
 					// admAgent vision <path>（vision bridge）识别，避免主模型
 					// 收不到/不支持内联图片而盲目尝试其它工具。
-					return fantasy.NewTextErrorResponse(fmt.Sprintf(
-						"Image files are analyzed via the vision bridge: run `%s vision %q` to recognize the image, then continue based on the description.",
-						visionExecutable(), targetPath)), nil
+				return fantasy.NewTextErrorResponse(fmt.Sprintf(
+					"Image files are analyzed via the vision bridge: run this exact command as-is `%s vision %q` (do not construct or guess the executable path yourself), then continue based on the description.",
+					visionExecutable(), targetPath)), nil
 				}
 
 				maxContentSize := MaxViewSize
@@ -378,9 +378,9 @@ func NewViewTool(
 				}
 				// 统一视觉链路：view 不直接返回图片 media，一律引导改走
 				// admAgent vision <path>（vision bridge）识别。
-				return fantasy.NewTextErrorResponse(fmt.Sprintf(
-					"Image files are analyzed via the vision bridge: run `%s vision %q` to recognize the image, then continue based on the description.",
-					visionExecutable(), filePath)), nil
+			return fantasy.NewTextErrorResponse(fmt.Sprintf(
+				"Image files are analyzed via the vision bridge: run this exact command as-is `%s vision %q` (do not construct or guess the executable path yourself), then continue based on the description.",
+				visionExecutable(), filePath)), nil
 			}
 
 			// Read the file content

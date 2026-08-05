@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -87,6 +88,34 @@ func TestIngestAttachments_AllModelsUseVisionBridge(t *testing.T) {
 	}
 	if len(got) != 1 || len(got[0].Content) != 0 {
 		t.Errorf("image Content should be cleared (no inlining), got: %+v", got)
+	}
+}
+
+// 回归：注入的 vision 命令必须能在 bash 类 shell 中原样执行。
+// Windows 下 os.Executable() 返回反斜杠路径，若直接注入，bash 会把反斜杠
+// 当转义符吞掉 → "not found" / exit 127。命令必须为正斜杠 + 引号形式。
+// 注意 filepath.ToSlash 只转换本平台分隔符（Unix 上是 no-op），
+// 断言按平台计算期望值，保证 Windows/macOS/Linux 都通过。
+func TestIngestAttachments_VisionCommandCopyPasteSafe(t *testing.T) {
+	dataDir := t.TempDir()
+	rawPath := `C:\Users\admin\Pictures\测试图片.png`
+	attachments := []message.Attachment{
+		{FileName: "shot.png", MimeType: "image/png", FilePath: rawPath},
+	}
+	_, hint := ingestAttachments(dataDir, "sess-1", attachments)
+
+	// Windows：反斜杠必须被转成正斜杠，否则 bash 吞掉 → exit 127
+	if runtime.GOOS == "windows" && strings.Contains(hint, `\`) {
+		t.Errorf("hint contains backslash path (bash would eat it): %s", hint)
+	}
+	// 图片路径必须带引号且经 %q 转义（Unix 上 %q 会保留反斜杠并转义）
+	wantQuoted := strconv.Quote(filepath.ToSlash(rawPath))
+	if !strings.Contains(hint, wantQuoted) {
+		t.Errorf("hint should quote the image path (%s): %s", wantQuoted, hint)
+	}
+	// 命令形式必须是 <引号exe> vision <引号路径>
+	if !strings.Contains(hint, ` vision "`) {
+		t.Errorf("hint command should be <quoted-exe> vision <quoted-path>: %s", hint)
 	}
 }
 

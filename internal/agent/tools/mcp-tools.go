@@ -147,7 +147,7 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		}
 		tmp.Close()
 		return fantasy.NewTextErrorResponse(fmt.Sprintf(
-			"MCP returned an image (saved to %s). Analyze it via the vision bridge: run `%s vision %q` to recognize the image, then continue based on the description.",
+			"MCP returned an image (saved to %s). Analyze it via the vision bridge: run this exact command as-is `%s vision %q` (do not construct or guess the executable path yourself), then continue based on the description.",
 			tmpPath, visionExecutable(), tmpPath)), nil
 	default:
 		return fantasy.NewTextResponse(result.Content), nil

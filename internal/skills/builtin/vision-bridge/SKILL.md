@@ -19,6 +19,9 @@ admAgent vision <image-path> [hint]
    attachments, or files on disk).
 2. Run `admAgent vision <path>` (optionally with a short hint describing what
    to look for, e.g. `admAgent vision screenshot.png "提取错误信息"`).
+   If `<system_info>` attachment guidance or a tool hint already provides a
+   complete command (with the absolute path to the executable), run that exact
+   command as-is — do NOT construct or guess the executable/image path yourself.
 3. The command prints a concise plain-text description of the image on
    **stdout**. Continue the task based on that description.
 4. If the command fails (non-zero exit code), read the error from **stderr**

@@ -82,8 +82,9 @@ func ingestAttachments(dataDir, sessionID string, attachments []message.Attachme
 	visionCmd := "admAgent vision"
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		// server 模式下 sidecar 不在 PATH，模型直接执行 admAgent 会 command not found，
-		// 必须用 os.Executable() 的完整路径拼命令
-		visionCmd = exe + " vision"
+		// 必须用 os.Executable() 的完整路径拼命令；Windows 反斜杠会被 bash 当转义符吞掉
+		// （表现为 not found / exit 127），统一转正斜杠并加引号，模型原样复制即可执行
+		visionCmd = fmt.Sprintf("%q vision", filepath.ToSlash(exe))
 	}
 
 	var hints []string
@@ -127,13 +128,13 @@ func ingestAttachments(dataDir, sessionID string, attachments []message.Attachme
 		case message.IsTextMime(att.MimeType):
 			hints = append(hints, fmt.Sprintf(
 				"- 附件 '%s'（%s，路径: %s）: 用 view 工具分段读取（可用 offset/limit 控制行范围），不要一次读完整个文件。",
-				name, mimeOrUnknown(att.MimeType), att.FilePath))
+				name, mimeOrUnknown(att.MimeType), filepath.ToSlash(att.FilePath)))
 		case strings.HasPrefix(att.MimeType, "image/"):
 			// 统一视觉链路：图片一律走 admAgent vision <path>（vision bridge）识别，
 			// 不再区分主模型是否多模态。模型拿到完整命令后执行，用返回的文字描述继续处理。
 			hints = append(hints, fmt.Sprintf(
-				"- 附件 '%s'（%s，路径: %s）: 请用 %s %q 识别图片后，基于描述内容继续处理。",
-				name, att.MimeType, att.FilePath, visionCmd, att.FilePath))
+				"- 附件 '%s'（%s，路径: %s）: 请直接原样执行本条给出的完整命令（%s %q），不要自行拼接或猜测 admAgent 路径/图片路径，识别图片后基于描述内容继续处理。",
+				name, att.MimeType, filepath.ToSlash(att.FilePath), visionCmd, filepath.ToSlash(att.FilePath)))
 		case att.MimeType == "":
 			// 错误矩阵 #1b：MIME 未知
 			hints = append(hints, fmt.Sprintf(

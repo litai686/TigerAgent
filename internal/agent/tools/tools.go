@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
@@ -77,7 +78,9 @@ func visionExecutable() string {
 		return "admAgent"
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
-		return exe
+		// Windows 反斜杠会被 bash 当转义符吞掉导致 "not found"（exit 127），
+		// 统一转正斜杠，模型在 shell 中原样执行即可
+		return filepath.ToSlash(exe)
 	}
 	return "admAgent"
 }
