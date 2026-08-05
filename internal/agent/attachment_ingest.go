@@ -65,6 +65,28 @@ func safeAttachmentName(name string) string {
 	return out
 }
 
+// needsPersist 判断附件是否需要由服务端落盘：FilePath 为空（纯 base64 附件）、
+// 非绝对路径（TUI 剪贴板粘贴的虚拟名如 paste_N.png、相对路径），或路径在磁盘上
+// 不存在（引用了已被删除的临时文件）时，只要带 Content 就统一落盘到 session 附件
+// 目录，保证后续 view/vision 能读到真实文件。filepath.IsAbs 按运行平台规则判断，
+// Windows 下 C:\x、C:/x、\\server\share 为绝对路径，C:x 驱动相对路径为相对路径。
+func needsPersist(path string) bool {
+	if path == "" || !filepath.IsAbs(path) {
+		return true
+	}
+	_, err := os.Stat(path)
+	return err != nil
+}
+
+// isUsablePath 判断 FilePath 是否为可用的真实文件：绝对路径且磁盘上存在（非目录）。
+func isUsablePath(path string) bool {
+	if path == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
 // sessionAttachmentDir 返回某 session 的附件目录（<data_dir>/attachments/<sessionID>）。
 func sessionAttachmentDir(dataDir, sessionID string) string {
 	return filepath.Join(dataDir, attachmentSubdir, safeSessionComponent(sessionID))
@@ -98,9 +120,15 @@ func ingestAttachments(dataDir, sessionID string, attachments []message.Attachme
 			name = "attachment"
 		}
 
-		// 1) 落盘：Content 非空且无 FilePath（TUI/其他客户端场景）
+		// 1) 落盘：Content 非空且没有可用的真实文件路径时，统一落盘到 session 附件目录。
+		//    触发条件（needsPersist）：FilePath 为空（纯 base64 附件）、非绝对路径
+		//    （TUI 剪贴板粘贴的虚拟名如 paste_N.png、相对路径）、或磁盘上不存在
+		//    （引用了已被删除的临时文件）。filepath.IsAbs 按运行平台规则判断：
+		//    Windows 下 C:\x、C:/x、\\server\share 视为绝对路径，C:x 等驱动相对
+		//    路径视为非绝对 → 同样落盘；ADM 桌面端先经 save_attachment_file 落盘
+		//    再传绝对路径，Content 为空，不受影响。
 		if len(att.Content) > 0 {
-			if att.FilePath == "" {
+			if needsPersist(att.FilePath) {
 				if err := os.MkdirAll(sessionDir, 0o755); err != nil {
 					slog.Warn("failed to create session attachment dir", "dir", sessionDir, "error", err)
 				} else {
@@ -115,8 +143,8 @@ func ingestAttachments(dataDir, sessionID string, attachments []message.Attachme
 			// 统一视觉链路：图片一律不内联（content 清空，只留路径），
 			// 由模型按下方 vision 引导执行 admAgent vision <path> 识别。
 			att.Content = nil
-			if att.FilePath == "" {
-				// 错误矩阵 #2：落盘失败，模型可见提示
+			if !isUsablePath(att.FilePath) {
+				// 错误矩阵 #2：落盘失败/路径不可用，模型可见提示
 				hints = append(hints, fmt.Sprintf(
 					"⚠ 附件 '%s' 保存失败，无法分析。请告知用户重试，不要尝试用工具读取。", name))
 				continue

@@ -23,16 +23,23 @@ func tuiImageAttachment(name string, content []byte) message.Attachment {
 
 func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 	dataDir := t.TempDir()
+	// 已存在于磁盘的真实绝对路径附件（ADM 桌面端 save_attachment_file 场景：
+	// Content 为空；这里模拟带 Content 的 drag&drop 场景，路径应原样保留）。
+	existing := filepath.Join(t.TempDir(), "already.png")
+	if err := os.WriteFile(existing, []byte("OLD"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	attachments := []message.Attachment{
 		tuiImageAttachment("shot.png", []byte("PNGDATA")),
 		{FileName: "notes.txt", MimeType: "text/plain", Content: []byte("hello")},
-		{FileName: "already.png", MimeType: "image/png", FilePath: "C:/existing/shot.png"},
+		{FileName: "already.png", MimeType: "image/png", FilePath: existing, Content: []byte("OLD")},
+		{FileName: "paste_1.png", MimeType: "image/png", FilePath: "paste_1.png", Content: []byte("PNGDATA2")},
 	}
 
 	got, hint := ingestAttachments(dataDir, "sess-1", attachments)
 
-	if len(got) != 3 {
-		t.Fatalf("want 3 attachments, got %d", len(got))
+	if len(got) != 4 {
+		t.Fatalf("want 4 attachments, got %d", len(got))
 	}
 	// 1) 前两个 Content 已落盘并设置 FilePath
 	for i := 0; i < 2; i++ {
@@ -51,14 +58,25 @@ func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 	if !strings.HasPrefix(got[1].FilePath, wantDir+string(os.PathSeparator)) {
 		t.Fatalf("saved path %q not under %q", got[1].FilePath, wantDir)
 	}
-	// 已带 FilePath 的附件不被移动
-	if got[2].FilePath != "C:/existing/shot.png" {
-		t.Fatalf("existing path changed: %q", got[2].FilePath)
+	// 已存在磁盘的真实绝对路径附件不被移动、不改路径
+	if got[2].FilePath != existing {
+		t.Fatalf("existing real path changed: %q want %q", got[2].FilePath, existing)
+	}
+	// 虚拟相对路径（TUI 剪贴板粘贴的 paste_N.png）必须落盘，且 FilePath 变为真实绝对路径
+	if got[3].FilePath == "paste_1.png" {
+		t.Fatalf("virtual path paste_1.png not persisted to disk")
+	}
+	if !strings.HasPrefix(got[3].FilePath, wantDir+string(os.PathSeparator)) {
+		t.Fatalf("virtual attachment saved path %q not under %q", got[3].FilePath, wantDir)
 	}
 	// 2) 文件内容正确
 	b, err := os.ReadFile(got[0].FilePath)
 	if err != nil || string(b) != "PNGDATA" {
 		t.Fatalf("saved content mismatch: %q err=%v", b, err)
+	}
+	b2, err := os.ReadFile(got[3].FilePath)
+	if err != nil || string(b2) != "PNGDATA2" {
+		t.Fatalf("virtual attachment content mismatch: %q err=%v", b2, err)
 	}
 	// 3) 纯文本模型：hint 含 view 引导 + vision 引导
 	if !strings.Contains(hint, "view 工具分段读取") {
@@ -69,6 +87,54 @@ func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 	}
 	if !strings.Contains(hint, "notes.txt") || !strings.Contains(hint, "shot.png") {
 		t.Errorf("hint missing attachment names: %s", hint)
+	}
+}
+
+// 回归：TUI 剪贴板粘贴图片（FilePath 为虚拟名 paste_N.png、非绝对路径）必须落盘，
+// 这是修复前 "图片文件 paste_1.png 在磁盘上不存在" 的根因场景。
+func TestIngestAttachments_VirtualClipboardPathPersisted(t *testing.T) {
+	dataDir := t.TempDir()
+	attachments := []message.Attachment{
+		{FileName: "paste_1.png", MimeType: "image/png", FilePath: "paste_1.png", Content: []byte("PNGDATA")},
+	}
+
+	got, hint := ingestAttachments(dataDir, "sess-1", attachments)
+
+	if len(got) != 1 {
+		t.Fatalf("want 1 attachment, got %d", len(got))
+	}
+	wantDir := filepath.Join(dataDir, "attachments", "sess-1")
+	if !strings.HasPrefix(got[0].FilePath, wantDir+string(os.PathSeparator)) {
+		t.Fatalf("clipboard image not persisted, FilePath=%q", got[0].FilePath)
+	}
+	if len(got[0].Content) != 0 {
+		t.Fatalf("content not cleared: %d bytes", len(got[0].Content))
+	}
+	if !strings.Contains(hint, "vision") {
+		t.Errorf("hint missing vision guidance: %s", hint)
+	}
+	if !strings.Contains(hint, filepath.ToSlash(got[0].FilePath)) {
+		t.Errorf("hint should reference persisted real path %q: %s", got[0].FilePath, hint)
+	}
+}
+
+// 回归：绝对路径但磁盘上不存在（引用了已删除的临时文件）且带 Content 时，也必须落盘，
+// 而不是继续指向失效路径导致 vision/view 读不到。
+func TestIngestAttachments_NonexistentAbsolutePathPersisted(t *testing.T) {
+	dataDir := t.TempDir()
+	deadPath := filepath.Join(t.TempDir(), "gone.png") // 绝对路径，但从未创建
+	attachments := []message.Attachment{
+		{FileName: "gone.png", MimeType: "image/png", FilePath: deadPath, Content: []byte("PNGDATA")},
+	}
+
+	got, _ := ingestAttachments(dataDir, "sess-1", attachments)
+
+	wantDir := filepath.Join(dataDir, "attachments", "sess-1")
+	if !strings.HasPrefix(got[0].FilePath, wantDir+string(os.PathSeparator)) {
+		t.Fatalf("dead absolute path not persisted, FilePath=%q", got[0].FilePath)
+	}
+	if b, err := os.ReadFile(got[0].FilePath); err != nil || string(b) != "PNGDATA" {
+		t.Fatalf("persisted content mismatch: %q err=%v", b, err)
 	}
 }
 
