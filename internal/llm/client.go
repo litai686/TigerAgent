@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,6 +23,15 @@ const (
 	defaultIdleTimeout = 5 * time.Minute
 	defaultAPIPath     = "/chat/completions"
 )
+
+// ErrStreamInterrupted is returned when an SSE stream ends before a terminal
+// marker ([DONE] or a finish chunk): the connection was cut mid-chunk (idle
+// timeout, connection reset, proxy drop) or the server closed without a clean
+// end. It is a plain error (not *Error), so client.Stream does NOT retry it:
+// a retry would replay already-delivered deltas into the handler callbacks
+// (duplicating content in the caller's accumulated output). The agent loop
+// recognizes it and re-queues the step with a fresh assistant message instead.
+var ErrStreamInterrupted = errors.New("llm: stream interrupted")
 
 // Client talks to an OpenAI-compatible /chat/completions endpoint.
 type Client struct {
@@ -336,7 +346,10 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 			if err == io.EOF {
 				break
 			}
-			return step, &Error{Message: fmt.Sprintf("stream read error: %v", err)}
+			// Truncated or stalled stream (idle timeout / reset / premature
+			// close). Surface it as a dedicated interruption error instead of
+			// a misleading JSON parse failure so callers can retry safely.
+			return step, fmt.Errorf("%w: %v", ErrStreamInterrupted, err)
 		}
 		if line == "" {
 			continue
@@ -635,13 +648,29 @@ func partialTagSuffixLen(buf, tag string) int {
 // readSSELine reads a single logical SSE line (a "data:" line may be preceded
 // by "data:" — we already strip that in the caller). It returns the raw line
 // content after the "data:" prefix handling is done by the caller; here we
-// just read until newline, tolerating "\r\n".
+// just read until newline, tolerating "\r\n". A line that ends without a
+// newline (stream cut mid-chunk) is reported as io.ErrUnexpectedEOF instead
+// of being handed to the JSON parser as if it were a complete event.
 func readSSELine(r *bufio.Reader) (string, error) {
 	for {
 		line, err := r.ReadString('\n')
 		if len(line) > 0 {
-			line = strings.TrimRight(line, "\r\n")
-			return line, nil
+			if !strings.HasSuffix(line, "\n") {
+				// Partial line, no terminator: the stream was cut mid-chunk
+				// (connection reset, idle timeout, or a close without [DONE]).
+				// Keep a non-EOF cause (e.g. idle timeout) attached so callers
+				// can tell WHY the stream died; a bare io.EOF or nil means a
+				// plain premature close and is reported as truncation.
+				trimmed := strings.TrimRight(line, "\r")
+				if err == nil || errors.Is(err, io.EOF) {
+					return trimmed, io.ErrUnexpectedEOF
+				}
+				return trimmed, fmt.Errorf("%w: %v", io.ErrUnexpectedEOF, err)
+			}
+			// Complete line. A non-nil err here (usually io.EOF read just
+			// after the newline) belongs to the *next* read; swallow it so
+			// the caller processes this line and sees the error next round.
+			return strings.TrimRight(line, "\r\n"), nil
 		}
 		if err != nil {
 			return "", err

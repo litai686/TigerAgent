@@ -61,3 +61,6 @@ completions/crush.*sh
 .admAgent
 .crush
 crush
+admAgent
+admAgent.exe
+admAgent_0.2.2_Darwin_arm64.tar.gz

@@ -3,10 +3,12 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // sseServer returns an httptest server that replays the given SSE chunks and
@@ -85,9 +87,9 @@ func TestStream_TextAndReasoning(t *testing.T) {
 	var finish FinishReason
 	var usage Usage
 	h := Handlers{
-		TextDelta:    func(_ string, s string) error { text.WriteString(s); return nil },
+		TextDelta:      func(_ string, s string) error { text.WriteString(s); return nil },
 		ReasoningDelta: func(_ string, s string) error { reasoning.WriteString(s); return nil },
-		StepFinish:   func(s StepResult) error { finish = s.FinishReason; usage = s.Usage; return nil },
+		StepFinish:     func(s StepResult) error { finish = s.FinishReason; usage = s.Usage; return nil },
 	}
 
 	req := &Request{Model: "gpt-test", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
@@ -296,6 +298,97 @@ func TestStream_ServerError(t *testing.T) {
 	}
 	if e, ok := err.(*Error); !ok || !e.Retryable {
 		t.Errorf("expected retryable *Error, got %v", err)
+	}
+}
+
+// A stream cut mid-chunk (connection closed without [DONE] while a JSON chunk
+// is still in flight) must surface as ErrStreamInterrupted, not as a bogus
+// "failed to parse chunk" error, so the caller can diagnose and retry safely.
+func TestStream_TruncatedChunk(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"content":"He`))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "test-key")
+	h := Handlers{
+		TextDelta: func(_ string, s string) error { return nil },
+	}
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+	err := c.Stream(context.Background(), req, h)
+	if err == nil {
+		t.Fatal("expected error for truncated stream")
+	}
+	if !errors.Is(err, ErrStreamInterrupted) {
+		t.Errorf("expected ErrStreamInterrupted, got %v", err)
+	}
+	if strings.Contains(err.Error(), "failed to parse chunk") {
+		t.Errorf("truncation must not surface as a JSON parse error: %v", err)
+	}
+}
+
+// A stream that stalls (no data for the idle timeout) must be aborted and
+// reported as ErrStreamInterrupted so callers can distinguish a dead
+// connection from a provider error.
+func TestStream_IdleTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: " + textChunk("hi", "", "") + "\n\n"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		// Stall: never send [DONE] and never close until the client hangs up.
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "test-key", WithTimeout(100*time.Millisecond))
+	h := Handlers{}
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+	err := c.Stream(context.Background(), req, h)
+	if err == nil {
+		t.Fatal("expected idle timeout error")
+	}
+	if !errors.Is(err, ErrStreamInterrupted) {
+		t.Errorf("expected ErrStreamInterrupted, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "idle timeout") {
+		t.Errorf("expected idle timeout in message, got %v", err)
+	}
+}
+
+// A stream that stalls mid-chunk (partial line delivered, then silence) must
+// surface the real cause (idle timeout) rather than a bare truncation, since
+// this is exactly the failure seen in production: a connection cut while a
+// chunk is still in flight after a long silent stall.
+func TestStream_IdleTimeoutMidChunk(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		// Partial chunk with NO trailing newline, then stall forever.
+		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"content":"He`))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "test-key", WithTimeout(200*time.Millisecond))
+	h := Handlers{}
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+	err := c.Stream(context.Background(), req, h)
+	if err == nil {
+		t.Fatal("expected idle timeout error")
+	}
+	if !errors.Is(err, ErrStreamInterrupted) {
+		t.Errorf("expected ErrStreamInterrupted, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "idle timeout") {
+		t.Errorf("expected idle timeout cause in message, got %v", err)
 	}
 }
 

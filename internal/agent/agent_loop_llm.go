@@ -86,6 +86,13 @@ const outputDegradationWindowChars = 2048
 // output) via a nudge retry before the turn is ended.
 const maxReasoningOverrunRetries = 1
 
+// maxStreamInterruptRetries is how many times a turn may re-queue a step whose
+// SSE stream was cut short (connection reset, idle timeout, proxy drop) before
+// giving up and surfacing the error. Retrying a fresh request is the only safe
+// recovery: the interrupted attempt's partial content is discarded along with
+// its dangling assistant message, so nothing is replayed or duplicated.
+const maxStreamInterruptRetries = 2
+
 // reasoningOverrunThreshold maps the reasoning effort applied to this run to
 // the maximum chars of output (reasoning + text) a single step may stream
 // without a usable result. This is a SOFT limit: tripping it aborts the step
@@ -370,6 +377,9 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// overrun (soft-cap trip or max_tokens truncation with zero output).
 	reasoningEffort := effectiveReasoningEffort(largeModel)
 	reasoningOverrunRetries := 0
+	// streamInterruptRetries counts recoveries from a provider SSE stream that
+	// was cut mid-generation (see maxStreamInterruptRetries).
+	streamInterruptRetries := 0
 
 stepLoop:
 	for stepIdx := 0; stepIdx < maxAgentSteps; stepIdx++ {
@@ -721,6 +731,41 @@ stepLoop:
 					"text_bytes", stepText.Len(),
 					"tool_calls", len(stepToolCallOrder))
 				break stepLoop
+			}
+			if errors.Is(err, llm.ErrStreamInterrupted) {
+				// The provider's SSE stream was cut mid-generation (idle timeout,
+				// connection reset, proxy drop) — not a model output problem. The
+				// dangling assistant message carries half-streamed content that
+				// would corrupt the next request's history, so discard it, then
+				// re-queue the step with a fresh request and a short backoff.
+				// Exhausting the budget surfaces the real error (clear diagnosis,
+				// e.g. "stream interrupted: stream idle timeout ...") instead of
+				// silently ending the turn.
+				if *currentAssistant != nil {
+					if delErr := a.messages.Delete(genCtx, (*currentAssistant).ID); delErr != nil {
+						slog.Warn("Agent loop: failed to delete interrupted assistant message", "error", delErr)
+					}
+					*currentAssistant = nil
+				}
+				if streamInterruptRetries < maxStreamInterruptRetries {
+					streamInterruptRetries++
+					slog.Warn("Agent loop: stream interrupted, retrying step",
+						"attempt", streamInterruptRetries,
+						"step", stepIdx+1, "model", modelID, "error", err.Error())
+					// Backoff between attempts, but stay cancellation-aware: a
+					// user cancel during the wait must abort promptly, not block
+					// for the full delay.
+					select {
+					case <-genCtx.Done():
+						return nil, shouldSummarize, genCtx.Err()
+					case <-time.After(time.Duration(streamInterruptRetries) * time.Second):
+					}
+					continue
+				}
+				slog.Warn("Agent loop: stream interrupted, ending turn",
+					"attempts", streamInterruptRetries,
+					"step", stepIdx+1, "model", modelID, "error", err.Error())
+				return nil, shouldSummarize, err
 			}
 			if isContextOverflowError(err) {
 				slog.Warn("Agent loop: provider rejected request as context overflow; forcing summarization and retry",
