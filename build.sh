@@ -5,7 +5,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-VERSION="0.2.2"
+VERSION="$(sed -n 's/.*Version = "\([^"]*\)".*/\1/p' internal/version/version.go)"
+if [ -z "$VERSION" ]; then
+  echo "Error: failed to extract version from internal/version/version.go" >&2
+  exit 1
+fi
 COMMIT="$(git rev-parse --short=6 HEAD 2>/dev/null || echo unknown)"
 
 # Build

@@ -36,6 +36,10 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	// Migrate deprecated disable_notifications before loading config.
 	migrateDisableNotifications()
 
+	// Migrate work directories from old format (projects.json or single cwd)
+	// to the new options.work_directories array in the global config.
+	migrateWorkDirectories()
+
 	configPaths := lookupConfigs(workingDir)
 
 	cfg, loadedPaths, err := loadFromConfigPaths(configPaths)
@@ -765,6 +769,85 @@ func hasAWSCredentials(env env.Env) bool {
 	}
 
 	return false
+}
+
+// migrateWorkDirectories migrates from the old format (projects.json or no
+// work_directories field) to the new options.work_directories array in the
+// global data config file. If work_directories already exists, it is a no-op.
+// When projects.json has entries but work_directories is absent, those
+// projects are imported and the most recently accessed one is marked default.
+func migrateWorkDirectories() {
+	dataConfig := GlobalConfigData()
+
+	data, err := os.ReadFile(dataConfig)
+	if err != nil {
+		// Config file doesn't exist yet — nothing to migrate.
+		return
+	}
+
+	// If work_directories already exists, skip migration.
+	if gjson.Get(string(data), "options.work_directories").Exists() {
+		return
+	}
+
+	// Try to import from projects.json.
+	type projectEntry struct {
+		Path         string    `json:"path"`
+		DataDir      string    `json:"data_dir"`
+		LastAccessed time.Time `json:"last_accessed"`
+	}
+	type projectList struct {
+		Projects []projectEntry `json:"projects"`
+	}
+
+	projectsPath := filepath.Join(filepath.Dir(dataConfig), "projects.json")
+	projData, err := os.ReadFile(projectsPath)
+	if err != nil {
+		return
+	}
+
+	var pl projectList
+	if err := json.Unmarshal(projData, &pl); err != nil {
+		return
+	}
+
+	if len(pl.Projects) == 0 {
+		return
+	}
+
+	// Build work_directories array from projects, sorted by LastAccessed desc.
+	// The most recently accessed project becomes the default.
+	slices.SortFunc(pl.Projects, func(a, b projectEntry) int {
+		if a.LastAccessed.After(b.LastAccessed) {
+			return -1
+		}
+		if a.LastAccessed.Before(b.LastAccessed) {
+			return 1
+		}
+		return 0
+	})
+
+	workDirs := make([]WorkDirectory, 0, len(pl.Projects))
+	for i, p := range pl.Projects {
+		workDirs = append(workDirs, WorkDirectory{
+			Path:      p.Path,
+			IsDefault: i == 0,
+		})
+	}
+
+	// sjson.Set creates intermediate objects automatically, so no need to
+	// pre-create the "options" key — it would destroy the existing config.
+	updated, err := sjson.Set(string(data), "options.work_directories", workDirs)
+	if err != nil {
+		slog.Warn("Failed to set work_directories during migration", "error", err)
+		return
+	}
+
+	if err := atomicWriteFile(dataConfig, []byte(updated), 0o600); err != nil {
+		slog.Warn("Failed to write migrated work_directories config", "error", err)
+	} else {
+		slog.Info("Migrated work directories from projects.json", "count", len(workDirs))
+	}
 }
 
 // migrateDisableNotifications migrates the deprecated disable_notifications

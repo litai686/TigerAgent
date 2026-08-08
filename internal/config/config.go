@@ -230,7 +230,19 @@ func (Attribution) JSONSchemaExtend(schema *jsonschema.Schema) {
 	}
 }
 
+// WorkDirectory represents a tracked working directory with a default flag.
+type WorkDirectory struct {
+	Path      string `json:"path" jsonschema:"description=Project working directory path,required"`
+	IsDefault bool   `json:"is_default,omitempty" jsonschema:"description=Whether this is the default working directory"`
+}
+
 type Options struct {
+	// WorkDirectories is the list of known working directories managed by
+	// the TUI dropdown. The entry with IsDefault=true is shown in the
+	// sidebar by default. This replaces the old single-cwd model for the
+	// UI layer; the process cwd is still derived from the selected entry.
+	WorkDirectories []WorkDirectory `json:"work_directories,omitempty" jsonschema:"description=List of working directories managed by the TUI"`
+
 	ContextPaths       []string    `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=ADMAGENT.md"`
 	GlobalContextPaths []string    `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/admAgent/ADMAGENT.md,default=~/.config/AGENTS.md"`
 	SkillsPaths        []string    `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/admAgent/skills,example=./skills"`
@@ -636,6 +648,7 @@ func (c *Config) cloneForWrite() *Config {
 	nc.MCP = maps.Clone(c.MCP)
 	if c.Options != nil {
 		opts := *c.Options
+		opts.WorkDirectories = slices.Clone(c.Options.WorkDirectories)
 		if c.Options.TUI != nil {
 			tui := *c.Options.TUI
 			opts.TUI = &tui

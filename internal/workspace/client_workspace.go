@@ -43,6 +43,9 @@ type ClientWorkspace struct {
 	herdrClient *herdr.Client
 }
 
+// Compile-time interface compliance check.
+var _ Workspace = (*ClientWorkspace)(nil)
+
 // NewClientWorkspace creates a new ClientWorkspace that proxies all
 // operations through the given client SDK. The ws parameter is the
 // proto.Workspace snapshot returned by the server at creation time. The
