@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/admAgent/admAgent/internal/agent/notify"
 	"github.com/admAgent/admAgent/internal/agent/prompt"
@@ -232,9 +233,11 @@ func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sess
 // dispatchMu; when nil (the in-process/local path) no accept tracking
 // applies.
 func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+	tReady := time.Now()
 	if err := c.readyWg.Wait(); err != nil {
 		return nil, err
 	}
+	slog.Info("coordinator.run: readyWg.Wait done", "elapsed", time.Since(tReady))
 
 	// refresh models before each run
 	if err := c.UpdateModels(ctx); err != nil {
@@ -559,7 +562,9 @@ func newExpanderCompletion(client llm.ModelRunner, modelID string) railctx.Compl
 func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool) ([]fantasy.AgentTool, error) {
 	var allTools []fantasy.AgentTool
 	if slices.Contains(agent.AllowedTools, AgentToolName) {
+		tAgent := time.Now()
 		agentTool, err := c.agentTool(ctx)
+		slog.Info("buildTools: agentTool done", "elapsed", time.Since(tAgent), "error", err)
 		if err != nil {
 			return nil, err
 		}
@@ -567,7 +572,9 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	}
 
 	if slices.Contains(agent.AllowedTools, tools.AgenticFetchToolName) {
+		tFetch := time.Now()
 		agenticFetchTool, err := c.agenticFetchTool(ctx, nil)
+		slog.Info("buildTools: agenticFetchTool done", "elapsed", time.Since(tFetch), "error", err)
 		if err != nil {
 			return nil, err
 		}
@@ -827,8 +834,16 @@ func (c *coordinator) Model() Model {
 }
 
 func (c *coordinator) UpdateModels(ctx context.Context) error {
+	start := time.Now()
+	slog.Info("UpdateModels: start")
+	defer func() {
+		slog.Info("UpdateModels: done", "elapsed", time.Since(start))
+	}()
+
 	// build the model again so we make sure we get the latest config
+	t0 := time.Now()
 	model, err := c.buildAgentModels(ctx, false)
+	slog.Info("UpdateModels: buildAgentModels done", "elapsed", time.Since(t0), "error", err)
 	if err != nil {
 		return err
 	}
@@ -849,7 +864,9 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 		agentCfg.AllowedMCP = map[string][]string{}
 	}
 
+	t1 := time.Now()
 	tools, err := c.buildTools(ctx, agentCfg, false)
+	slog.Info("UpdateModels: buildTools done", "elapsed", time.Since(t1), "tools", len(tools), "error", err)
 	if err != nil {
 		return err
 	}
@@ -860,11 +877,13 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 	c.planPromptMu.Lock()
 	defer c.planPromptMu.Unlock()
 	if planMode != c.lastPlanMode {
+		t2 := time.Now()
 		p, err := coderPrompt(prompt.WithWorkingDir(c.cfg.WorkingDir()))
 		if err != nil {
 			return err
 		}
 		systemPrompt, err := p.Build(ctx, model.ModelCfg.Provider, model.ModelCfg.Model, c.cfg)
+		slog.Info("UpdateModels: prompt.Build done", "elapsed", time.Since(t2), "error", err)
 		if err != nil {
 			return err
 		}
