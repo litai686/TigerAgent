@@ -383,6 +383,14 @@ func (a *sessionAgent) runMainLoopWithLLM(
 
 stepLoop:
 	for stepIdx := 0; stepIdx < maxAgentSteps; stepIdx++ {
+		// Check for cancellation before starting a new step. Cancel()
+		// cancels genCtx; without this check the loop continues to the
+		// next step even after the user cancelled (the previous step's
+		// LLM stream or tool may have completed before the cancel took
+		// effect, so the error-based exit paths don't fire).
+		if err := genCtx.Err(); err != nil {
+			return nil, shouldSummarize, err
+		}
 		// ---- PrepareStep equivalent ----
 		// Fold any queued follow-up prompts into this turn.
 		fold, canceledRunIDs := a.drainQueueForStep(call.SessionID)
@@ -1196,6 +1204,15 @@ stepLoop:
 			resp, runErr := tool.Run(toolCtx, fantasy.ToolCall{ID: tc.ID, Name: tc.Name, Input: string(tc.Input)})
 			toolCancel()
 			if runErr != nil {
+				// If the tool failed because the run context was cancelled
+				// (user cancel), exit the loop immediately instead of
+				// treating the cancellation as a recoverable tool error
+				// and continuing to the next step.
+				if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+					if cerr := genCtx.Err(); cerr != nil {
+						return nil, shouldSummarize, cerr
+					}
+				}
 				resp = fantasy.NewTextErrorResponse(fmt.Sprintf("tool execution error: %v", runErr))
 			}
 			// Compress oversized tool results at ingress so a single huge result
