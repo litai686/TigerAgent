@@ -386,6 +386,17 @@ func (m *Manager) RecallStrict(ctx context.Context, p StrictRecallParams) []Entr
 		maxEntries = strictDefaultMaxEntries
 	}
 
+	// Probe the archive with the original (unexpanded) query before
+	// spending an LLM call on expansion. baseRanked is a local in-memory
+	// BM25 scan (microseconds); expandQueries is a synchronous LLM round
+	// trip (seconds). When the archive is empty the probe returns nothing
+	// and expansion cannot help, so we skip it entirely — this eliminates
+	// 3-10s of per-message latency for sessions with no archived history.
+	preLists := m.baseRanked(p.SessionID, queries[0], n)
+	if len(preLists) == 0 {
+		return nil
+	}
+
 	// Expand only the primary query (bounded LLM cost); secondary sources
 	// (assistant focus, tool calls) are used verbatim.
 	allQueries := m.expandQueries(ctx, queries[0])
