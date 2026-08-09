@@ -107,7 +107,7 @@ func reasoningOverrunThreshold(effort string) int {
 		return 16384
 	case "medium":
 		return 32768
-	case "high":
+	case "high", "max":
 		return 65536
 	default:
 		// Empty/unknown (non-reasoning model or parameter omitted): keep a

@@ -364,21 +364,34 @@ func effectiveReasoningEffort(model Model) string {
 		// No levels advertised by the model: accept the standard efforts.
 		return effort == "low" || effort == "medium" || effort == "high"
 	}
-	if effort := model.ModelCfg.ReasoningEffort; valid(effort) {
-		return effort
-	}
-	if effort := model.ModelInfo.DefaultReasoningEffort; valid(effort) {
-		return effort
-	}
-	if len(levels) > 0 {
+	var effort string
+	if e := model.ModelCfg.ReasoningEffort; valid(e) {
+		effort = e
+	} else if e := model.ModelInfo.DefaultReasoningEffort; valid(e) {
+		effort = e
+	} else if len(levels) > 0 {
 		if slices.Contains(levels, "medium") {
-			return "medium"
+			effort = "medium"
+		} else {
+			effort = levels[0]
 		}
-		return levels[0]
+	} else {
+		// No levels metadata and nothing explicitly selected: omit the parameter
+		// and let the provider decide, matching the previous behaviour.
+		return ""
 	}
-	// No levels metadata and nothing explicitly selected: omit the parameter
-	// and let the provider decide, matching the previous behaviour.
-	return ""
+	// DeepSeek uses "max" as its highest reasoning tier instead of "high".
+	if isDeepSeekModel(model) && effort == "high" {
+		return "max"
+	}
+	return effort
+}
+
+// isDeepSeekModel reports whether the active model is served by DeepSeek,
+// checking provider ID and model ID for the "deepseek" keyword.
+func isDeepSeekModel(model Model) bool {
+	s := strings.ToLower(model.ModelCfg.Provider + " " + model.ModelInfo.ID)
+	return strings.Contains(s, "deepseek")
 }
 
 // effectiveMaxTokens returns the model's configured default_max_tokens,
