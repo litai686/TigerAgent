@@ -948,6 +948,24 @@ info:
   title: admAgent API
   version: "1.0"
 paths:
+  /clients/{client_id}:
+    delete:
+      parameters:
+      - description: Client ID (UUID)
+        in: path
+        name: client_id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Retire a client
+      tags:
+      - system
   /config:
     get:
       produces:

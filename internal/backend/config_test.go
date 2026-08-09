@@ -49,6 +49,7 @@ func newPublishingWorkspace(t *testing.T) (*Backend, *Workspace, <-chan pubsub.E
 
 	b := New(context.Background(), nil, func() {})
 	b.SetCreateGrace(2 * time.Second)
+	b.SetDetachGrace(0)
 	t.Cleanup(func() { drainBackend(t, b) })
 
 	cid := uuid.New().String()

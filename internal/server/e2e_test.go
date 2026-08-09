@@ -115,6 +115,11 @@ func newE2EHarness(t *testing.T) *e2eHarness {
 	backend.SetWorkspaceShutdownFnForTest(ws, func() {})
 	backend.InsertWorkspaceForTest(h.backend, ws)
 
+	// Detach grace holds the workspace alive briefly after an SSE stream
+	// drops, giving a reconnecting client time to re-attach. Tests expect
+	// immediate teardown on disconnect, so disable it.
+	h.backend.SetDetachGrace(0)
+
 	h.workspace = ws
 	h.app = a
 	return h
@@ -132,6 +137,10 @@ func newRealCreateHarness(t *testing.T) *e2eHarness {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	// Tests expect immediate teardown on disconnect, before t.TempDir
+	// cleanup; the 10s detach grace would otherwise hold the workspace
+	// (and its pooled DB connection) open past cleanup.
+	t.Setenv("ADMAGENT_SERVER_DETACH_GRACE", "0")
 
 	h := &e2eHarness{}
 	h.installServer(t)

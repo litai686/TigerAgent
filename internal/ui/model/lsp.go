@@ -22,7 +22,10 @@ type LSPInfo struct {
 }
 
 // lspInfo renders the LSP status section showing active LSP clients and their
-// diagnostic counts.
+// diagnostic counts. It renders from the memoized state only: this runs on
+// every frame, and the workspace probes behind it are synchronous HTTP
+// round-trips in client/server mode. LSP events (plus the TTL backstop)
+// keep the memoized state fresh off-thread; see requestLSPRefresh.
 func (m *UI) lspInfo(width, maxItems int, isSection bool) string {
 	t := m.com.Styles
 
@@ -32,14 +35,13 @@ func (m *UI) lspInfo(width, maxItems int, isSection bool) string {
 
 	var lsps []LSPInfo
 	for _, state := range states {
-		lspErrs := map[protocol.DiagnosticSeverity]int{}
-		counts := m.com.Workspace.LSPGetDiagnosticCounts(state.Name)
-		lspErrs[protocol.SeverityError] = counts.Error
-		lspErrs[protocol.SeverityWarning] = counts.Warning
-		lspErrs[protocol.SeverityHint] = counts.Hint
-		lspErrs[protocol.SeverityInformation] = counts.Information
-
-		lsps = append(lsps, LSPInfo{LSPClientInfo: state, Diagnostics: lspErrs})
+		counts := m.lspDiagnostics[state.Name]
+		lsps = append(lsps, LSPInfo{LSPClientInfo: state, Diagnostics: map[protocol.DiagnosticSeverity]int{
+			protocol.SeverityError:       counts.Error,
+			protocol.SeverityWarning:     counts.Warning,
+			protocol.SeverityHint:        counts.Hint,
+			protocol.SeverityInformation: counts.Information,
+		}})
 	}
 
 	title := t.Resource.Heading.Render(i18n.S("LSPs"))
