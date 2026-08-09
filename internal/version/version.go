@@ -23,7 +23,7 @@ var (
 
 func init() {
 	if Version == "" {
-		Version = "0.2.3"
+		Version = "0.2.4"
 		hash := ""
 		if Commit != "" && Commit != "unknown" {
 			hash = Commit
