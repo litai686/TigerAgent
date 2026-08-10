@@ -96,6 +96,11 @@ func New(
 
 // Initialize initializes the LSP client and returns the server capabilities.
 func (c *Client) Initialize(ctx context.Context, workspaceDir string) (*protocol.InitializeResult, error) {
+	// Register handlers before Initialize so servers that send requests during
+	// the handshake (e.g. window/workDoneProgress/create) don't crash on an
+	// unhandled response.
+	c.registerHandlers()
+
 	if err := c.client.Initialize(ctx, false); err != nil {
 		return nil, fmt.Errorf("failed to initialize the lsp client: %w", err)
 	}
@@ -119,8 +124,6 @@ func (c *Client) Initialize(ctx context.Context, workspaceDir string) (*protocol
 	result := &protocol.InitializeResult{
 		Capabilities: protocolCaps,
 	}
-
-	c.registerHandlers()
 
 	return result, nil
 }
@@ -207,6 +210,7 @@ func (c *Client) registerHandlers() {
 	c.RegisterServerRequestHandler("workspace/applyEdit", HandleApplyEdit(c.client.GetOffsetEncoding()))
 	c.RegisterServerRequestHandler("workspace/configuration", HandleWorkspaceConfiguration)
 	c.RegisterServerRequestHandler("client/registerCapability", HandleRegisterCapability)
+	c.RegisterServerRequestHandler("window/workDoneProgress/create", HandleWorkDoneProgressCreate)
 	c.RegisterNotificationHandler("window/showMessage", func(ctx context.Context, method string, params json.RawMessage) {
 		if c.debug {
 			HandleServerMessage(ctx, method, params)
@@ -245,12 +249,15 @@ func (c *Client) Restart() error {
 
 	c.SetServerState(StateStarting)
 
+	// Register handlers before Initialize so servers that send requests during
+	// the handshake (e.g. window/workDoneProgress/create) don't crash on an
+	// unhandled response.
+	c.registerHandlers()
+
 	if err := c.client.Initialize(initCtx, false); err != nil {
 		c.SetServerState(StateError)
 		return fmt.Errorf("failed to initialize lsp client: %w", err)
 	}
-
-	c.registerHandlers()
 
 	if err := c.WaitForServerReady(initCtx); err != nil {
 		slog.Error("Server failed to become ready after restart", "name", c.name, "error", err)
