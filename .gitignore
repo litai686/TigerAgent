@@ -59,8 +59,9 @@ completions/crush.*sh
 .workbuddy/
 .mimocode/
 .admAgent
-.codely-cli/
+.codely*
 .crush
 crush
-admAgent*
+/admAgent
+/admAgent_*
 CODELY*
