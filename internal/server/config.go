@@ -237,6 +237,26 @@ func (c *controllerV1) handleGetWorkspaceSkills(w http.ResponseWriter, r *http.R
 	jsonEncode(w, skills)
 }
 
+// handlePostWorkspaceSkillsReload re-runs skill discovery for the
+// workspace so skills installed/removed out-of-band (e.g. by the
+// desktop skill manager) are reflected immediately.
+//
+//	@Summary		Reload skills
+//	@Tags			skills
+//	@Param			id	path	string	true	"Workspace ID"
+//	@Success		200
+//	@Failure		404	{object}	proto.Error
+//	@Failure		500	{object}	proto.Error
+//	@Router			/workspaces/{id}/skills/reload [post]
+func (c *controllerV1) handlePostWorkspaceSkillsReload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := c.backend.ReloadSkills(id); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handlePostWorkspaceSkillRead reads a skill's content by ID.
 //
 //	@Summary		Read skill content

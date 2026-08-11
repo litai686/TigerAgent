@@ -149,6 +149,19 @@ func (m *Manager) PublishStates(states []*SkillState) {
 	}
 }
 
+// Refresh replaces the full discovery snapshot after an external change
+// (e.g. a skill was installed or removed while the workspace is alive).
+// The skill slices are otherwise immutable after construction; the
+// states snapshot and subscriber notification are handled by
+// PublishStates.
+func (m *Manager) Refresh(allSkills, activeSkills []*Skill, states []*SkillState) {
+	m.mu.Lock()
+	m.allSkills = allSkills
+	m.activeSkills = activeSkills
+	m.mu.Unlock()
+	m.PublishStates(states)
+}
+
 // SubscribeEvents returns a channel of discovery events for the
 // manager's workspace.
 func (m *Manager) SubscribeEvents(ctx context.Context) <-chan pubsub.Event[Event] {

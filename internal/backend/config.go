@@ -180,6 +180,20 @@ func (b *Backend) ListSkills(workspaceID string) ([]proto.SkillInfo, error) {
 	return result, nil
 }
 
+// ReloadSkills re-runs skill discovery for the workspace and refreshes
+// the cached snapshot. Skills are discovered once at workspace creation;
+// installs/removals performed out-of-band (e.g. by the desktop skill
+// manager) would otherwise stay invisible until the workspace is rebuilt.
+func (b *Backend) ReloadSkills(workspaceID string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	allSkills, activeSkills, states := skills.DiscoverFromConfig(skillsDiscoveryConfig(ws.Cfg))
+	ws.Skills.Refresh(allSkills, activeSkills, states)
+	return nil
+}
+
 // EnableDockerMCP validates Docker MCP availability, stages the
 // configuration, starts the MCP client, and persists the config.
 func (b *Backend) EnableDockerMCP(ctx context.Context, workspaceID string) error {

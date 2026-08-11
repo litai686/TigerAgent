@@ -77,6 +77,47 @@ func TestManager_PublishStatesUpdatesCache(t *testing.T) {
 	require.Equal(t, "new", cached[0].Name)
 }
 
+func TestManager_RefreshReplacesSnapshot(t *testing.T) {
+	// Not parallel - exercises WithGlobalMirror, which touches the
+	// package-level cache.
+	prev := GetLatestStates()
+	t.Cleanup(func() { SetLatestStates(prev) })
+
+	SetLatestStates(nil)
+
+	oldSkill := &Skill{Name: "old"}
+	mgr := NewManager([]*Skill{oldSkill}, []*Skill{oldSkill}, []*SkillState{{Name: "old"}}, WithGlobalMirror())
+	t.Cleanup(mgr.Shutdown)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ch := mgr.SubscribeEvents(ctx)
+
+	newSkill := &Skill{Name: "new"}
+	mgr.Refresh([]*Skill{newSkill}, []*Skill{newSkill}, []*SkillState{{Name: "new"}})
+
+	// The skill slices must be swapped, not just the states.
+	require.Len(t, mgr.AllSkills(), 1)
+	require.Equal(t, "new", mgr.AllSkills()[0].Name)
+	require.Len(t, mgr.ActiveSkills(), 1)
+	require.Equal(t, "new", mgr.ActiveSkills()[0].Name)
+	got := mgr.States()
+	require.Len(t, got, 1)
+	require.Equal(t, "new", got[0].Name)
+
+	// The global mirror and subscribers must observe the refresh too.
+	cached := GetLatestStates()
+	require.Len(t, cached, 1)
+	require.Equal(t, "new", cached[0].Name)
+
+	select {
+	case ev := <-ch:
+		require.Equal(t, "new", ev.Payload.States[0].Name)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for manager refresh event")
+	}
+}
+
 func TestManager_SubscribeReceivesPublishedStates(t *testing.T) {
 	t.Parallel()
 

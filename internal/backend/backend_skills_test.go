@@ -122,6 +122,71 @@ func TestBackend_WorkspaceSkillsIsolation(t *testing.T) {
 		"workspace B's Manager.States() leaked workspace A's republish")
 }
 
+// TestBackend_ReloadSkills verifies that ReloadSkills re-discovers
+// skills installed out-of-band (e.g. by the desktop skill manager)
+// after workspace creation, so the stale creation-time snapshot is
+// replaced.
+func TestBackend_ReloadSkills(t *testing.T) {
+	hostHome := t.TempDir()
+	t.Setenv("HOME", hostHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(hostHome, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(hostHome, ".local", "share"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(hostHome, ".cache"))
+	t.Setenv("ADMAGENT_SKILLS_DIR", t.TempDir())
+
+	wd := t.TempDir()
+	writeSkill(t, wd, "existing-skill", "Installed before workspace creation.")
+
+	srvCfg, err := config.Init(wd, "", false)
+	require.NoError(t, err)
+	b := backend.New(t.Context(), srvCfg, nil)
+
+	cid := uuid.New().String()
+	ws, _, err := b.CreateWorkspace(proto.Workspace{
+		ClientID: cid,
+		Path:     wd,
+		DataDir:  filepath.Join(wd, ".admAgent"),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.DeleteWorkspace(ws.ID, cid) })
+
+	// The creation-time snapshot contains only the original skill.
+	initial, err := b.ListSkills(ws.ID)
+	require.NoError(t, err)
+	require.True(t, containsSkillInfo(initial, "existing-skill"))
+	require.False(t, containsSkillInfo(initial, "fresh-skill"))
+
+	// Simulate an out-of-band install after the workspace exists.
+	writeSkill(t, wd, "fresh-skill", "Installed after workspace creation.")
+
+	require.NoError(t, b.ReloadSkills(ws.ID))
+
+	refreshed, err := b.ListSkills(ws.ID)
+	require.NoError(t, err)
+	require.True(t, containsSkillInfo(refreshed, "fresh-skill"),
+		"ReloadSkills must pick up skills installed after workspace creation")
+	require.True(t, containsSkillInfo(refreshed, "existing-skill"))
+
+	// Removal is reflected too: the snapshot must no longer contain a
+	// skill deleted from disk.
+	require.NoError(t, os.RemoveAll(filepath.Join(wd, ".agents", "skills", "existing-skill")))
+	require.NoError(t, b.ReloadSkills(ws.ID))
+	refreshed, err = b.ListSkills(ws.ID)
+	require.NoError(t, err)
+	require.False(t, containsSkillInfo(refreshed, "existing-skill"),
+		"ReloadSkills must drop skills removed after workspace creation")
+	require.True(t, containsSkillInfo(refreshed, "fresh-skill"))
+}
+
+func containsSkillInfo(infos []proto.SkillInfo, name string) bool {
+	for _, s := range infos {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func writeSkill(t *testing.T, workingDir, name, desc string) {
 	t.Helper()
 	skillDir := filepath.Join(workingDir, ".agents", "skills", name)
