@@ -366,6 +366,13 @@ type UI struct {
 		index    int
 		draft    string
 	}
+
+	// Clipboard image watcher: detects new images on the clipboard
+	// (e.g. screenshots) so they can be auto-attached without relying
+	// on terminal paste events, which are unreliable for image-only
+	// clipboard content on macOS and Windows Terminal.
+	clipboardCh     <-chan clipboard.WatchData
+	clipboardCancel context.CancelFunc
 }
 
 // New creates a new instance of the [UI] model.
@@ -531,6 +538,13 @@ func (m *UI) Init() tea.Cmd {
 	// load initial session if specified
 	if cmd := m.loadInitialSession(); cmd != nil {
 		cmds = append(cmds, cmd)
+	}
+	// On macOS, the terminal intercepts Cmd+V and sends no paste event
+	// when the clipboard holds only an image. Start a background watcher
+	// to detect new clipboard images and auto-attach them.
+	if runtime.GOOS == "darwin" {
+		m.startClipboardWatcher()
+		cmds = append(cmds, m.waitForClipboardImage)
 	}
 	return tea.Batch(cmds...)
 }
@@ -720,6 +734,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notifyWindowFocused = true
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
+	case clipboardImageMsg:
+		cmds = append(cmds, m.handleClipboardImage(msg))
 	case pubsub.Event[notify.Notification]:
 		if cmd := m.handleAgentNotification(msg.Payload); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1972,6 +1988,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		})
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionQuit:
+		m.stopClipboardWatcher()
 		cmds = append(cmds, tea.Quit)
 	case dialog.ActionEnableDockerMCP:
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -4345,6 +4362,13 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 		return m.handleDialogMsg(msg)
 	}
 
+	// On terminals that intercept Ctrl+V (e.g. Windows Terminal), pasting
+	// when the clipboard contains only an image produces an empty PasteMsg.
+	// Fall back to reading an image directly from the system clipboard.
+	if msg.Content == "" {
+		return m.pasteImageFromClipboard
+	}
+
 	// Terminal-like paste: when the chat view (or any non-editor surface)
 	// is focused, route the paste into the prompt editor so the user can
 	// paste from anywhere in the UI, just like a regular terminal.
@@ -4545,7 +4569,62 @@ func (m *UI) pasteImageFromClipboard() tea.Msg {
 	}
 }
 
-var pasteRE = regexp.MustCompile(`paste_(\d+).txt`)
+// clipboardImageMsg is sent when the clipboard watcher detects a new image.
+type clipboardImageMsg struct {
+	data []byte
+}
+
+// waitForClipboardImage blocks until the clipboard watcher reports a new
+// image, then returns a clipboardImageMsg. When the watcher channel is
+// closed (unsupported platform or shutdown), it returns nil to stop
+// re-arming.
+func (m *UI) waitForClipboardImage() tea.Msg {
+	wd, ok := <-m.clipboardCh
+	if !ok {
+		return nil
+	}
+	return clipboardImageMsg{data: wd.Bytes}
+}
+
+// startClipboardWatcher initialises the background clipboard watcher.
+// It is safe to call even on platforms without clipboard support — the
+// channel will be immediately closed and waitForClipboardImage will
+// return nil without re-arming.
+func (m *UI) startClipboardWatcher() {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.clipboardCancel = cancel
+	m.clipboardCh = clipboard.Watch(ctx)
+}
+
+// stopClipboardWatcher cancels the background clipboard watcher.
+func (m *UI) stopClipboardWatcher() {
+	if m.clipboardCancel != nil {
+		m.clipboardCancel()
+		m.clipboardCancel = nil
+	}
+}
+
+// handleClipboardImage creates an attachment from a clipboard-watcher image
+// and re-arms the watcher for the next change.
+func (m *UI) handleClipboardImage(msg clipboardImageMsg) tea.Cmd {
+	if int64(len(msg.data)) > common.MaxAttachmentSize {
+		return tea.Batch(
+			util.CmdHandler(util.InfoMsg{Type: util.InfoTypeError, Msg: "Clipboard image too large, max 5MB"}),
+			m.waitForClipboardImage,
+		)
+	}
+	name := fmt.Sprintf("paste_%d.png", m.pasteIdx())
+	att := message.Attachment{
+		FilePath: name,
+		FileName: name,
+		MimeType: mimeOf(msg.data),
+		Content:  msg.data,
+	}
+	_ = m.attachments.Update(att)
+	return m.waitForClipboardImage
+}
+
+var pasteRE = regexp.MustCompile(`paste_(\d+)\.(txt|png)`)
 
 func (m *UI) pasteIdx() int {
 	result := 0

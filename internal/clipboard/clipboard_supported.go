@@ -2,7 +2,11 @@
 
 package clipboard
 
-import "golang.design/x/clipboard"
+import (
+	"context"
+
+	"golang.design/x/clipboard"
+)
 
 func initClipboard() error {
 	return clipboard.Init()
@@ -27,4 +31,20 @@ func read(f Format) ([]byte, error) {
 		return nil, ErrEmpty
 	}
 	return data, nil
+}
+
+func watch(ctx context.Context) <-chan WatchData {
+	src := clipboard.Watch(ctx, clipboard.FmtImage)
+	out := make(chan WatchData, 1)
+	go func() {
+		defer close(out)
+		for data := range src {
+			select {
+			case out <- WatchData{Format: FormatImage, Bytes: data.Bytes}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out
 }

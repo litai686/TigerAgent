@@ -3,7 +3,10 @@
 // requiring CGO or platform-specific dependencies.
 package clipboard
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // Format identifies the kind of data to read from the clipboard.
 type Format int
@@ -41,4 +44,17 @@ func WriteText(text string) {
 // without clipboard support.
 func Read(f Format) ([]byte, error) {
 	return read(f)
+}
+
+// WatchData represents a clipboard change detected by Watch.
+type WatchData struct {
+	Format Format
+	Bytes  []byte
+}
+
+// Watch returns a channel that receives WatchData whenever the clipboard
+// content changes for the given format. The channel is closed when ctx is
+// canceled. On unsupported platforms the channel is immediately closed.
+func Watch(ctx context.Context) <-chan WatchData {
+	return watch(ctx)
 }
