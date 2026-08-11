@@ -108,9 +108,14 @@ EOF
 
 6. If pre-commit hook fails, retry ONCE. If fails again, hook preventing commit. If succeeds but files modified, MUST amend.
 
-7. Run git status to verify.
+7. Run git status to verify, then run `git show --stat --oneline HEAD` to list the committed files.
 
-Notes: Use "git commit -am" when possible, don't stage unrelated files, NEVER update config, don't push, no -i flags, no empty commits, return empty response, when rebasing always use -m.
+8. Report the committed content as a Markdown list: one bullet per committed file, each with a short description of the change, e.g.:
+   - `src/foo.js` — fix login timeout
+   - `src/bar.rs` — add export feature
+   Keep the list concise (one line per file, brief note even when the filename makes the change obvious).
+
+Notes: Use "git commit -am" when possible, don't stage unrelated files, NEVER update config, don't push, no -i flags, no empty commits, when rebasing always use -m.
 </git_commits>
 
 <pull_requests>

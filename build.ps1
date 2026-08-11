@@ -1,8 +1,17 @@
 # Build script for Windows (PowerShell).
 $ErrorActionPreference = "Stop"
+# Avoid console-host progress rendering crash (IndexOutOfRange in Write-Progress/Out-LineOutput)
+$ProgressPreference = "SilentlyContinue"
+# Ensure UTF-8 output to avoid console buffer issues with mixed encoding
+[System.Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $ROOT = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Push-Location $ROOT
+# Keep .NET APIs (e.g. [System.IO.File]) on the same directory as the script
+[Environment]::CurrentDirectory = $ROOT
+
+# Load .NET compression assembly (avoids Compress-Archive's Write-Progress crash)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $VERSION = Select-String -Path "internal/version/version.go" -Pattern 'Version = "([^"]*)"' | ForEach-Object { $_.Matches.Groups[1].Value }
 if (-not $VERSION) {
@@ -51,7 +60,9 @@ Copy-Item "admAgent.exe" "${PKG_NAME}/"
 Copy-Item "LICENSE.md", "README.md" "${PKG_NAME}/"
 Copy-Item "completions/*" "${PKG_NAME}/completions/"
 Copy-Item "manpages/*" "${PKG_NAME}/manpages/"
-Compress-Archive -Path "${PKG_NAME}" -DestinationPath "${PKG_FILE}" -Force
+# Use .NET ZipFile instead of Compress-Archive to avoid Write-Progress crash
+if (Test-Path "${PKG_FILE}") { Remove-Item -Force "${PKG_FILE}" }
+[System.IO.Compression.ZipFile]::CreateFromDirectory("${PKG_NAME}", "${PKG_FILE}")
 Write-Host "Packaged ${PKG_FILE}"
 
 # Copy to buildAgent (project root)
