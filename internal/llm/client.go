@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/admAgent/admAgent/internal/httpproxy"
 )
 
 // Default values for the client.
@@ -101,7 +103,11 @@ func New(baseURL, apiKey string, opts ...Option) *Client {
 		// must not be capped by a total deadline (slow local models can take
 		// many minutes to generate). Stalled streams are instead handled by
 		// the idle timeout in doStream.
-		httpClient: &http.Client{Timeout: 0},
+		httpClient: func() *http.Client {
+			t := http.DefaultTransport.(*http.Transport).Clone()
+			t.Proxy = httpproxy.ProxyFunc()
+			return &http.Client{Timeout: 0, Transport: t}
+		}(),
 		maxRetries: defaultMaxRetries,
 		timeout:    defaultIdleTimeout,
 	}

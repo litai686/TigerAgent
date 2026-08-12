@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/admAgent/admAgent/internal/httpproxy"
 	md "github.com/JohannesKaufmann/html-to-markdown"
 	"golang.org/x/net/html"
 )
@@ -40,6 +41,8 @@ func SharedHTTPTransport() *http.Transport {
 		t.MaxIdleConns = 100
 		t.MaxIdleConnsPerHost = 10
 		t.IdleConnTimeout = 90 * time.Second
+		// 代理回调：每次请求读最新配置，支持 /config/set 热重载
+		t.Proxy = httpproxy.ProxyFunc()
 		sharedHTTPTransport = t
 	})
 	return sharedHTTPTransport

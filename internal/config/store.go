@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/admAgent/admAgent/internal/env"
+	"github.com/admAgent/admAgent/internal/httpproxy"
 	"github.com/admAgent/admAgent/internal/lock"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -96,6 +97,12 @@ func (s *ConfigStore) setConfig(cfg *Config) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 	s.config = cfg
+	// 同步代理配置到全局 httpproxy，供所有 HTTP 客户端的 Transport.Proxy 回调读取
+	if cfg != nil && cfg.AgentProxy != nil {
+		httpproxy.Set(cfg.AgentProxy.Enabled, cfg.AgentProxy.URL)
+	} else {
+		httpproxy.Set(false, "")
+	}
 }
 
 // WorkingDir returns the current working directory.

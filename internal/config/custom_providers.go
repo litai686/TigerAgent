@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/admAgent/admAgent/internal/httpproxy"
 	"github.com/admAgent/admAgent/internal/llm"
 )
 
@@ -181,7 +182,11 @@ func startBackendModelRefresh() {
 // refresh fetches and parses the remote JSON array, then atomically swaps the
 // pooled groups. On any error the existing pool is left untouched.
 func (p *BackendPool) refresh(ctx context.Context) error {
-	client := &http.Client{Timeout: backendFetchTimeout}
+	client := func() *http.Client {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.Proxy = httpproxy.ProxyFunc()
+		return &http.Client{Timeout: backendFetchTimeout, Transport: t}
+	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, backendModelsURL, nil)
 	if err != nil {
 		return err

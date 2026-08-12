@@ -602,7 +602,18 @@ type Config struct {
 
 	Hooks map[string][]HookConfig `json:"hooks,omitempty" jsonschema:"description=User-defined shell commands that fire on hook events (e.g. PreToolUse)"`
 
+	// AgentProxy is the HTTP proxy configuration for admAgent's outbound
+	// LLM requests and agent HTTP tools. Written by the desktop settings
+	// page into admAgent.json's top-level agent_proxy field.
+	AgentProxy *AgentProxyConfig `json:"agent_proxy,omitempty"`
+
 	Agents map[string]Agent `json:"-"`
+}
+
+// AgentProxyConfig holds HTTP proxy settings for admAgent.
+type AgentProxyConfig struct {
+	Enabled bool   `json:"enabled"`
+	URL    string `json:"url"`
 }
 
 // UnmarshalJSON decodes a Config, tolerating a malformed "recent_models"

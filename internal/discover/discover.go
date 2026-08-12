@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/admAgent/admAgent/internal/httpproxy"
 )
 
 // Model is the catwalk-free representation of a discovered model. The
@@ -46,7 +48,11 @@ type Model struct {
 // httpClient is shared across all discovery and enrichment calls. It
 // has a reasonable timeout so individual requests cannot block forever
 // even if the caller forgets to set a context deadline.
-var httpClient = &http.Client{Timeout: 10 * time.Second}
+var httpClient = func() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = httpproxy.ProxyFunc()
+	return &http.Client{Timeout: 10 * time.Second, Transport: t}
+}()
 
 // stripV1Suffix removes a trailing /v1 from a base URL. Enricher
 // endpoints (e.g. Ollama's /api/show, LM Studio's /api/v1/models) are
