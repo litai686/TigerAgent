@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/admAgent/admAgent/internal/csync"
+	"github.com/admAgent/admAgent/internal/httpproxy"
 	"github.com/invopop/jsonschema"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -913,7 +914,12 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	client := &http.Client{}
+	// 挂代理回调：代理配置下验证请求走代理，本地/内网地址自动直连
+	client := func() *http.Client {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.Proxy = httpproxy.ProxyFunc()
+		return &http.Client{Transport: t}
+	}()
 	req, err := http.NewRequestWithContext(ctx, "GET", testURL, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request for provider %s: %w", c.ID, err)
