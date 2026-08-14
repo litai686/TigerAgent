@@ -392,6 +392,45 @@ func TestStream_IdleTimeoutMidChunk(t *testing.T) {
 	}
 }
 
+// A stream that closes cleanly (EOF) after delivering content chunks but
+// without ever sending [DONE] or a finish_reason chunk is indistinguishable
+// from a proxy/firewall/NAT idle timeout: the connection was cut mid-generation.
+// consumeSSE must surface ErrStreamInterrupted (not a silent FinishReasonStop)
+// so the agent loop can discard the dangling assistant message and re-queue.
+func TestStream_BareEOFWithoutDoneOrFinish(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		// Deliver real content deltas with NO finish_reason, then close.
+		// No [DONE] sentinel is written.
+		_, _ = w.Write([]byte("data: " + textChunk("Hello ", "", "") + "\n\n"))
+		_, _ = w.Write([]byte("data: " + textChunk("world", "", "") + "\n\n"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "test-key")
+	var text strings.Builder
+	h := Handlers{
+		TextDelta: func(_ string, s string) error { text.WriteString(s); return nil },
+	}
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+	err := c.Stream(context.Background(), req, h)
+	if err == nil {
+		t.Fatal("expected ErrStreamInterrupted for bare EOF without [DONE]/finish_reason")
+	}
+	if !errors.Is(err, ErrStreamInterrupted) {
+		t.Errorf("expected ErrStreamInterrupted, got %v", err)
+	}
+	// Deltas delivered before the cut still reached the handler; the error
+	// signals the step is incomplete so the caller can recover safely.
+	if got := text.String(); got != "Hello world" {
+		t.Errorf("text = %q, want %q (deltas before the cut must still arrive)", got, "Hello world")
+	}
+}
+
 func TestToWire_MessageShapes(t *testing.T) {
 	c := New("http://x", "")
 	req := &Request{

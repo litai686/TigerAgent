@@ -487,6 +487,18 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 	}
 
 	if step.FinishReason == "" {
+		if !gotDone {
+			// Stream ended (EOF) without [DONE] or finish_reason: the
+			// upstream connection was cleanly closed (proxy/firewall/NAT
+			// timeout) mid-stream. A compliant OpenAI-compatible endpoint
+			// always sends at least one of the two terminal markers, so
+			// their absence is unambiguous evidence of interruption.
+			// Return ErrStreamInterrupted so the agent loop re-queues the
+			// step with a fresh request instead of silently treating it
+			// as a normal stop (which loses the incomplete output and
+			// surfaces an empty run_complete with no error).
+			return step, fmt.Errorf("%w: stream ended without [DONE] or finish_reason", ErrStreamInterrupted)
+		}
 		step.FinishReason = FinishReasonStop
 	}
 	return step, nil
