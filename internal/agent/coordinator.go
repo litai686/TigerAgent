@@ -1203,10 +1203,14 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 		return fantasy.ToolResponse{}, errModelProviderNotConfigured
 	}
 
-	// Run the agent
+	// Run the agent. The parent run's RunID (if any) is propagated onto
+	// the sub-agent call so the sub-agent's terminal RunComplete echoes
+	// the same correlator instead of an empty RunID that clients cannot
+	// associate with the originating request.
 	run := func() (*fantasy.AgentResult, error) {
 		return params.Agent.Run(ctx, SessionAgentCall{
 			SessionID:        session.ID,
+			RunID:            RunIDFromContext(ctx),
 			Prompt:           params.Prompt,
 			MaxOutputTokens:  maxTokens,
 			ProviderOptions:  getProviderOptions(model, providerCfg),

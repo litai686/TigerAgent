@@ -130,6 +130,32 @@ func TestRunSubAgent(t *testing.T) {
 		assert.False(t, resp.IsError)
 	})
 
+	t.Run("propagates parent RunID to sub-agent call", func(t *testing.T) {
+		env := testEnv(t)
+		coord := newTestCoordinator(t, env, providerID, providerCfg)
+
+		parentSession, err := env.sessions.Create(t.Context(), "Parent")
+		require.NoError(t, err)
+
+		var gotRunID string
+		agent := newMockAgent(providerID, 4096, func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+			gotRunID = call.RunID
+			return agentResultWithText("done"), nil
+		})
+
+		ctx := WithRunID(t.Context(), "run-123")
+		_, err = coord.runSubAgent(ctx, subAgentParams{
+			Agent:          agent,
+			SessionID:      parentSession.ID,
+			AgentMessageID: "msg-1",
+			ToolCallID:     "call-1",
+			Prompt:         "do something",
+			SessionTitle:   "Test Session",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "run-123", gotRunID)
+	})
+
 	t.Run("cost update failure preserves output", func(t *testing.T) {
 		env := testEnv(t)
 		coord := newTestCoordinator(t, env, providerID, providerCfg)
