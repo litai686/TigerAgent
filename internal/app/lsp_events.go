@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/admAgent/admAgent/internal/csync"
 	"github.com/admAgent/admAgent/internal/lsp"
 	"github.com/admAgent/admAgent/internal/pubsub"
 )
@@ -36,28 +35,25 @@ type LSPClientInfo struct {
 	ConnectedAt     time.Time
 }
 
-var (
-	lspStates = csync.NewMap[string, LSPClientInfo]()
-	lspBroker = pubsub.NewBroker[LSPEvent]()
-)
-
-// SubscribeLSPEvents returns a channel for LSP events
-func SubscribeLSPEvents(ctx context.Context) <-chan pubsub.Event[LSPEvent] {
-	return lspBroker.Subscribe(ctx)
+// SubscribeLSPEvents returns a channel for LSP events scoped to this
+// application (workspace) instance. Each workspace only receives the
+// events published by its own LSP manager.
+func (app *App) SubscribeLSPEvents(ctx context.Context) <-chan pubsub.Event[LSPEvent] {
+	return app.lspBroker.Subscribe(ctx)
 }
 
-// GetLSPStates returns the current state of all LSP clients
-func GetLSPStates() map[string]LSPClientInfo {
-	return lspStates.Copy()
+// GetLSPStates returns the current state of all LSP clients.
+func (app *App) GetLSPStates() map[string]LSPClientInfo {
+	return app.lspStates.Copy()
 }
 
-// GetLSPState returns the state of a specific LSP client
-func GetLSPState(name string) (LSPClientInfo, bool) {
-	return lspStates.Get(name)
+// GetLSPState returns the state of a specific LSP client.
+func (app *App) GetLSPState(name string) (LSPClientInfo, bool) {
+	return app.lspStates.Get(name)
 }
 
 // updateLSPState updates the state of an LSP client and publishes an event
-func updateLSPState(name string, state lsp.ServerState, err error, client *lsp.Client, diagnosticCount int) {
+func (app *App) updateLSPState(name string, state lsp.ServerState, err error, client *lsp.Client, diagnosticCount int) {
 	info := LSPClientInfo{
 		Name:            name,
 		State:           state,
@@ -67,13 +63,13 @@ func updateLSPState(name string, state lsp.ServerState, err error, client *lsp.C
 	}
 	if state == lsp.StateReady {
 		info.ConnectedAt = time.Now()
-	} else if existing, ok := lspStates.Get(name); ok {
+	} else if existing, ok := app.lspStates.Get(name); ok {
 		info.ConnectedAt = existing.ConnectedAt
 	}
-	lspStates.Set(name, info)
+	app.lspStates.Set(name, info)
 
 	// Publish state change event
-	lspBroker.Publish(pubsub.UpdatedEvent, LSPEvent{
+	app.lspBroker.Publish(pubsub.UpdatedEvent, LSPEvent{
 		Type:            LSPEventStateChanged,
 		Name:            name,
 		State:           state,
@@ -83,13 +79,13 @@ func updateLSPState(name string, state lsp.ServerState, err error, client *lsp.C
 }
 
 // updateLSPDiagnostics updates the diagnostic count for an LSP client and publishes an event
-func updateLSPDiagnostics(name string, diagnosticCount int) {
-	if info, exists := lspStates.Get(name); exists {
+func (app *App) updateLSPDiagnostics(name string, diagnosticCount int) {
+	if info, exists := app.lspStates.Get(name); exists {
 		info.DiagnosticCount = diagnosticCount
-		lspStates.Set(name, info)
+		app.lspStates.Set(name, info)
 
 		// Publish diagnostics change event
-		lspBroker.Publish(pubsub.UpdatedEvent, LSPEvent{
+		app.lspBroker.Publish(pubsub.UpdatedEvent, LSPEvent{
 			Type:            LSPEventDiagnosticsChanged,
 			Name:            name,
 			State:           info.State,

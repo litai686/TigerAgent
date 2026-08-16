@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -22,14 +23,17 @@ func (b *Backend) SubscribeEvents(ctx context.Context, workspaceID string) (<-ch
 	return ws.Events(ctx), nil
 }
 
-// GetLSPStates returns the state of all LSP clients.
+// GetLSPStates returns the state of all LSP clients in the workspace.
 func (b *Backend) GetLSPStates(workspaceID string) (map[string]app.LSPClientInfo, error) {
-	_, err := b.GetWorkspace(workspaceID)
+	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
 	}
+	if ws.App == nil {
+		return nil, errors.New("workspace has no application instance")
+	}
 
-	return app.GetLSPStates(), nil
+	return ws.App.GetLSPStates(), nil
 }
 
 // GetLSPDiagnostics returns diagnostics for a specific LSP client in

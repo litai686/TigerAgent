@@ -15,6 +15,7 @@ import (
 	"github.com/admAgent/admAgent/internal/agent/notify"
 	"github.com/admAgent/admAgent/internal/agent/tools/mcp"
 	"github.com/admAgent/admAgent/internal/clipboard"
+	"github.com/admAgent/admAgent/internal/csync"
 	"github.com/admAgent/admAgent/internal/config"
 	"github.com/admAgent/admAgent/internal/db"
 	"github.com/admAgent/admAgent/internal/event"
@@ -50,6 +51,13 @@ type App struct {
 	eventsCtx       context.Context
 	events          *pubsub.Broker[tea.Msg]
 	tuiWG           *sync.WaitGroup
+
+	// lspStates / lspBroker are scoped per application (workspace)
+	// instance: each workspace's LSP manager publishes to its own
+	// broker, so workspace SSE streams never receive other
+	// workspaces' LSP events.
+	lspStates *csync.Map[string, LSPClientInfo]
+	lspBroker *pubsub.Broker[LSPEvent]
 
 	// global context and cleanup functions
 	globalCtx          context.Context
@@ -98,6 +106,8 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		config: store,
 
 		events:             pubsub.NewBroker[tea.Msg](),
+		lspStates:          csync.NewMap[string, LSPClientInfo](),
+		lspBroker:          pubsub.NewBroker[LSPEvent](),
 		serviceEventsWG:    &sync.WaitGroup{},
 		tuiWG:              &sync.WaitGroup{},
 		agentNotifications: pubsub.NewBroker[notify.Notification](),
@@ -144,11 +154,11 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// Set up callback for LSP state updates.
 	app.LSPManager.SetCallback(func(name string, client *lsp.Client) {
 		if client == nil {
-			updateLSPState(name, lsp.StateUnstarted, nil, nil, 0)
+			app.updateLSPState(name, lsp.StateUnstarted, nil, nil, 0)
 			return
 		}
-		client.SetDiagnosticsCallback(updateLSPDiagnostics)
-		updateLSPState(name, client.GetServerState(), nil, client, 0)
+		client.SetDiagnosticsCallback(app.updateLSPDiagnostics)
+		app.updateLSPState(name, client.GetServerState(), nil, client, 0)
 	})
 	go app.LSPManager.TrackConfigured()
 
@@ -216,7 +226,7 @@ func (app *App) setupEvents() {
 	setupSubscriber(ctx, app.serviceEventsWG, "agent-notifications", app.agentNotifications.Subscribe, app.events)
 	setupSubscriberMustDeliver(ctx, app.serviceEventsWG, "run-completions", app.runCompletions.Subscribe, app.events)
 	setupSubscriber(ctx, app.serviceEventsWG, "mcp", mcp.SubscribeEvents, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "lsp", SubscribeLSPEvents, app.events)
+	setupSubscriber(ctx, app.serviceEventsWG, "lsp", app.SubscribeLSPEvents, app.events)
 	if app.Skills != nil {
 		setupSubscriber(ctx, app.serviceEventsWG, "skills", app.Skills.SubscribeEvents, app.events)
 	}
@@ -224,6 +234,7 @@ func (app *App) setupEvents() {
 		cancel()
 		app.serviceEventsWG.Wait()
 		app.events.Shutdown()
+		app.lspBroker.Shutdown()
 		return nil
 	}
 	app.cleanupFuncs = append(app.cleanupFuncs, cleanupFunc)
