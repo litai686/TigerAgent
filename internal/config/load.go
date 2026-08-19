@@ -667,9 +667,13 @@ func resolveActiveModel(cfg *Config) (SelectedModel, bool, error) {
 // regardless of the boundary.
 func lookupConfigs(cwd string) []string {
 	// prepend default config paths
-	configPaths := []string{
-		GlobalConfig(),
-		GlobalConfigData(),
+	// Skip GlobalConfigData when it resolves to the same file as GlobalConfig
+	// (e.g. macOS, where ADMAGENT_GLOBAL_DATA is pointed at ~/.config/admAgent):
+	// loading the same file twice self-merges it, and go-jsons concatenates
+	// arrays, so every provider's models list ends up duplicated.
+	configPaths := []string{GlobalConfig()}
+	if data := GlobalConfigData(); data != GlobalConfig() {
+		configPaths = append(configPaths, data)
 	}
 
 	configNames := []string{appName + ".json", "." + appName + ".json"}

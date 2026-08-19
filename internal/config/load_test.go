@@ -130,6 +130,28 @@ func TestLookupConfigs_BoundedByProject(t *testing.T) {
 		require.Contains(t, got, GlobalConfig())
 		require.Contains(t, got, GlobalConfigData())
 	})
+
+	t.Run("same global config and data path is not loaded twice", func(t *testing.T) {
+		// macOS can point ADMAGENT_GLOBAL_DATA at the ADMAGENT_GLOBAL_CONFIG
+		// dir (Rust injects it to keep server writes in sync). The file must
+		// still be listed only once: loading it twice self-merges it and
+		// go-jsons concatenates arrays, duplicating every provider's models.
+		dir := t.TempDir()
+		t.Setenv("ADMAGENT_GLOBAL_CONFIG", dir)
+		t.Setenv("ADMAGENT_GLOBAL_DATA", dir)
+
+		project := filepath.Join(dir, "project")
+		require.NoError(t, os.Mkdir(project, 0o755))
+
+		got := lookupConfigs(project)
+		var globalCount int
+		for _, p := range got {
+			if p == GlobalConfig() || p == GlobalConfigData() {
+				globalCount++
+			}
+		}
+		require.Equal(t, 1, globalCount, "global config listed more than once: %v", got)
+	})
 }
 
 func TestLoadFromConfigPaths_InvalidJSON(t *testing.T) {
