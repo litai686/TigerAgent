@@ -10,6 +10,7 @@ import (
 	"github.com/admAgent/admAgent/internal/agent/tools"
 	"github.com/admAgent/admAgent/internal/i18n"
 	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/ui/common"
 	"github.com/admAgent/admAgent/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -68,6 +69,9 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		cmd = strings.ReplaceAll(cmd, "\n", " ")
 	}
 	cmd = strings.ReplaceAll(cmd, "\t", "    ")
+	if highlighted, err := common.SyntaxHighlightLexerName(sty, cmd, "bash", nil); err == nil {
+		cmd = highlighted
+	}
 	toolParams := []string{cmd}
 	if params.RunInBackground {
 		toolParams = append(toolParams, "background", "true")
