@@ -578,6 +578,16 @@ func toolIcon(sty *styles.Styles, status ToolStatus) string {
 	}
 }
 
+// ansiCloseSGR appends a reset sequence when s contains ANSI escapes and does
+// not already end with one, so truncated (or wrapped) highlighted content
+// cannot bleed colour into the surrounding UI.
+func ansiCloseSGR(s string) string {
+	if s != "" && strings.Contains(s, "\x1b[") && !strings.HasSuffix(s, "\x1b[0m") {
+		return s + "\x1b[0m"
+	}
+	return s
+}
+
 // toolParamList formats tool parameters as "main (key=value, ...)" with truncation.
 // When opts.ExpandedContent is true, the output wraps instead of truncating.
 func toolParamList(sty *styles.Styles, params []string, width int, opts *ToolRenderOpts) string {
@@ -608,9 +618,9 @@ func toolParamList(sty *styles.Styles, params []string, width int, opts *ToolRen
 	}
 
 	if width >= 0 && (opts == nil || !opts.ExpandedContent) {
-		output = ansi.Truncate(output, width, "…")
+		output = ansiCloseSGR(ansi.Truncate(output, width, "…"))
 	} else if opts != nil && opts.ExpandedContent && width > 0 && lipgloss.Width(output) > width {
-		output = ansi.Hardwrap(output, width, false)
+		output = ansiCloseSGR(ansi.Hardwrap(output, width, false))
 	}
 	return sty.Tool.ParamMain.Render(output)
 }
@@ -709,7 +719,7 @@ func toolOutputCodeContent(sty *styles.Styles, path, content string, offset, wid
 		lineNum := sty.Tool.ContentLineNumber.Render(fmt.Sprintf(numFmt, i+1+offset))
 
 		// Truncate accounting for padding that will be added.
-		ln = ansi.Truncate(ln, codeWidth-sty.Tool.ContentCodeLine.GetHorizontalPadding(), "…")
+		ln = ansiCloseSGR(ansi.Truncate(ln, codeWidth-sty.Tool.ContentCodeLine.GetHorizontalPadding(), "…"))
 
 		codeLine := sty.Tool.ContentCodeLine.
 			Width(codeWidth).
