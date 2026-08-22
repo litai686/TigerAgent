@@ -11,11 +11,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/admAgent/admAgent/internal/agent/notify"
 	"github.com/admAgent/admAgent/internal/agent/tools"
 	railctx "github.com/admAgent/admAgent/internal/context"
 	"github.com/admAgent/admAgent/internal/llm"
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/pubsub"
 	"github.com/admAgent/admAgent/internal/session"
 )
 
@@ -92,6 +94,20 @@ const maxReasoningOverrunRetries = 1
 // recovery: the interrupted attempt's partial content is discarded along with
 // its dangling assistant message, so nothing is replayed or duplicated.
 const maxStreamInterruptRetries = 2
+
+// thinkingNotifyInterval is how often the agent may publish a TypeAgentThinking
+// event while a step streams reasoning without yet producing any visible
+// output (text or tool call). Interactive clients use it to show "still
+// thinking…" instead of looking frozen on multi-minute silent generations.
+const thinkingNotifyInterval = 60 * time.Second
+
+// emptyTextNudgeAfter is how long a step may stream reasoning with zero
+// usable output before the loop aborts it and retries once with a nudge. It
+// bounds the degenerate "all output goes to thinking" case that otherwise
+// renders as an endless blank bubble (e.g. a thinking model on an oversized
+// long context). Generous on purpose: legitimate deep thinking regularly
+// takes 60-90s before the first text token.
+const emptyTextNudgeAfter = 120 * time.Second
 
 // reasoningOverrunThreshold maps the reasoning effort applied to this run to
 // the maximum chars of output (reasoning + text) a single step may stream
@@ -561,11 +577,54 @@ stepLoop:
 		// client.Stream handling further down), which triggers a nudge retry.
 		det := &outputDegradationDetector{maxChars: reasoningOverrunThreshold(reasoningEffort)}
 
+		// No-visible-output watchdog state for this step: stepStart anchors
+		// the timing checks, thinkingNotifyAt throttles TypeAgentThinking
+		// publishes, emptyTextNudged guarantees the abort+nudge fires at
+		// most once per step attempt.
+		stepStart := time.Now()
+		thinkingNotifyAt := stepStart
+		emptyTextNudged := false
+		// notifyThinking publishes a "still thinking" event for interactive
+		// clients when a step has been reasoning without visible output for
+		// at least thinkingNotifyInterval. Non-blocking and lossy by design.
+		notifyThinking := func() {
+			if call.NonInteractive || a.notify == nil {
+				return
+			}
+			elapsed := int(time.Since(stepStart).Seconds())
+			a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+				SessionID: call.SessionID,
+				Type:      notify.TypeAgentThinking,
+				Message:   fmt.Sprintf("模型仍在思考… 已持续 %d 秒", elapsed),
+			})
+		}
+
 		handlers := llm.Handlers{
 			ReasoningDelta: func(_ string, text string) error {
 				(*currentAssistant).AppendReasoningContent(text)
 				if det.feed(text, stepText.Len() > 0 || len(stepToolCallOrder) > 0) {
 					return errOutputDegraded
+				}
+				// The model is emitting reasoning but no text or tool call
+				// yet. Periodically reassure the UI, and once the step has
+				// spun past emptyTextNudgeAfter abort it so the loop retries
+				// with a nudge (the retry path discards the reasoning-only
+				// message; see errOutputDegraded handling). This bounds the
+				// "all output goes to thinking" blank-bubble case.
+				if stepText.Len() == 0 && len(stepToolCallOrder) == 0 {
+					if elapsed := time.Since(stepStart); elapsed >= thinkingNotifyInterval &&
+						time.Since(thinkingNotifyAt) >= thinkingNotifyInterval {
+						thinkingNotifyAt = time.Now()
+						notifyThinking()
+					}
+					if !emptyTextNudged && time.Since(stepStart) >= emptyTextNudgeAfter {
+						emptyTextNudged = true
+						slog.Warn("Agent loop: step streamed reasoning with no visible output, retrying with nudge",
+							"step", stepIdx+1, "model", modelID,
+							"elapsed", time.Since(stepStart).Truncate(time.Second),
+							"reasoning_chars", det.buf.Len())
+						return errOutputDegraded
+					}
 				}
 				return a.messages.Update(genCtx, **currentAssistant)
 			},

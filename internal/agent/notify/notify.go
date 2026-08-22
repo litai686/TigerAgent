@@ -12,6 +12,12 @@ const (
 	// TypeAgentError indicates the agent's turn terminated with an
 	// error. The error text is carried in Notification.Message.
 	TypeAgentError Type = "error"
+	// TypeAgentThinking indicates the agent is still streaming reasoning
+	// without any visible output (text or tool call) yet. Message carries
+	// a human-readable progress hint (e.g. how long it has been thinking)
+	// so interactive clients can reassure the user instead of looking
+	// frozen. Emitted at most once per interval while the condition holds.
+	TypeAgentThinking Type = "thinking"
 )
 
 // Notification represents a domain event published by the agent.
@@ -57,4 +63,11 @@ type RunComplete struct {
 	Text      string
 	Error     string
 	Cancelled bool
+	// EmptyOutput is true when the run ended normally (no error, not
+	// cancelled) but produced no usable output at all: no narrative text
+	// and no tool call on the final assistant message (or the message was
+	// dropped because it only carried reasoning). Clients use it to tell
+	// the user "the model produced nothing" instead of treating the turn
+	// as a silent success.
+	EmptyOutput bool
 }

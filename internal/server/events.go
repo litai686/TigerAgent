@@ -96,6 +96,10 @@ func wrapEvent(ev any) *pubsub.Payload {
 			payload.Type = proto.AgentEventTypeError
 			payload.Error = errors.New(e.Payload.Message)
 		}
+		if e.Payload.Type == notify.TypeAgentThinking {
+			payload.Type = proto.AgentEventTypeThinking
+			payload.Progress = e.Payload.Message
+		}
 		return envelope(pubsub.PayloadTypeAgentEvent, pubsub.Event[proto.AgentEvent]{
 			Type:    e.Type,
 			Payload: payload,
@@ -104,12 +108,13 @@ func wrapEvent(ev any) *pubsub.Payload {
 		return envelope(pubsub.PayloadTypeRunComplete, pubsub.Event[proto.RunComplete]{
 			Type: e.Type,
 			Payload: proto.RunComplete{
-				SessionID: e.Payload.SessionID,
-				RunID:     e.Payload.RunID,
-				MessageID: e.Payload.MessageID,
-				Text:      e.Payload.Text,
-				Error:     e.Payload.Error,
-				Cancelled: e.Payload.Cancelled,
+				SessionID:   e.Payload.SessionID,
+				RunID:       e.Payload.RunID,
+				MessageID:   e.Payload.MessageID,
+				Text:        e.Payload.Text,
+				Error:       e.Payload.Error,
+				Cancelled:   e.Payload.Cancelled,
+				EmptyOutput: e.Payload.EmptyOutput,
 			},
 		})
 	case pubsub.Event[proto.ConfigChanged]:

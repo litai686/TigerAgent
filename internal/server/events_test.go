@@ -180,3 +180,66 @@ func TestRunCompleteToProto_Error(t *testing.T) {
 	require.Equal(t, "context canceled", decoded.Payload.Error)
 	require.True(t, decoded.Payload.Cancelled)
 }
+
+// TestRunCompleteToProto_EmptyOutput verifies that the empty-output flag
+// set on a normally-ended but output-less run survives the SSE envelope,
+// so interactive clients can tell the user "the model produced nothing"
+// instead of treating the turn as a silent success.
+func TestRunCompleteToProto_EmptyOutput(t *testing.T) {
+	t.Parallel()
+
+	src := pubsub.Event[notify.RunComplete]{
+		Type: pubsub.UpdatedEvent,
+		Payload: notify.RunComplete{
+			SessionID:   "S",
+			RunID:       "run-empty",
+			EmptyOutput: true,
+		},
+	}
+
+	env := wrapEvent(src)
+	require.NotNil(t, env)
+	require.Equal(t, pubsub.PayloadTypeRunComplete, env.Type)
+
+	var decoded pubsub.Event[proto.RunComplete]
+	require.NoError(t, json.Unmarshal(env.Payload, &decoded))
+	require.Equal(t, "run-empty", decoded.Payload.RunID)
+	require.Empty(t, decoded.Payload.Error)
+	require.False(t, decoded.Payload.Cancelled)
+	require.True(t, decoded.Payload.EmptyOutput,
+		"EmptyOutput must survive the SSE envelope so clients can surface it")
+
+	// Error/cancel-shaped completions must never carry the flag.
+	raw, err := json.Marshal(decoded.Payload)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"empty_output":true`)
+}
+
+// TestAgentThinkingToProto verifies that a "still thinking" notification
+// maps to the SSE agent_event with its progress hint preserved, so the
+// UI can reassure the user during long silent reasoning phases.
+func TestAgentThinkingToProto(t *testing.T) {
+	t.Parallel()
+
+	src := pubsub.Event[notify.Notification]{
+		Type: pubsub.CreatedEvent,
+		Payload: notify.Notification{
+			SessionID: "S",
+			RunID:     "run-77",
+			Type:      notify.TypeAgentThinking,
+			Message:   "模型仍在思考… 已持续 60 秒",
+		},
+	}
+
+	env := wrapEvent(src)
+	require.NotNil(t, env)
+	require.Equal(t, pubsub.PayloadTypeAgentEvent, env.Type)
+
+	var decoded pubsub.Event[proto.AgentEvent]
+	require.NoError(t, json.Unmarshal(env.Payload, &decoded))
+	require.Equal(t, proto.AgentEventTypeThinking, decoded.Payload.Type)
+	require.Equal(t, "S", decoded.Payload.SessionID)
+	require.Equal(t, "run-77", decoded.Payload.RunID)
+	require.Equal(t, "模型仍在思考… 已持续 60 秒", decoded.Payload.Progress)
+	require.Nil(t, decoded.Payload.Error)
+}

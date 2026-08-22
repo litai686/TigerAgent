@@ -68,6 +68,10 @@ type RunComplete struct {
 	Text      string `json:"text,omitempty"`
 	Error     string `json:"error,omitempty"`
 	Cancelled bool   `json:"cancelled,omitempty"`
+	// EmptyOutput is true when the run ended normally but produced no
+	// usable output (no text, no tool call). Clients surface it instead
+	// of treating the turn as a silent success.
+	EmptyOutput bool `json:"empty_output,omitempty"`
 }
 
 // SkillInfo describes a visible skill exposed to a frontend.

@@ -1003,6 +1003,18 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		} else if ctx.Err() != nil {
 			complete.Cancelled = true
 		}
+		// A turn that ended "successfully" yet produced no usable output —
+		// no narrative text and no tool call, or the assistant message was
+		// dropped entirely because it only ever carried reasoning — is a
+		// silent failure. Flag it so clients can tell the user instead of
+		// treating the run as a normal completion.
+		if complete.Error == "" && !complete.Cancelled {
+			if currentAssistant == nil {
+				complete.EmptyOutput = true
+			} else if complete.Text == "" && len(currentAssistant.ToolCalls()) == 0 {
+				complete.EmptyOutput = true
+			}
+		}
 		// Prefer the per-call hook when supplied so the coordinator
 		// can coalesce retries (e.g. unauthorized → re-auth → retry)
 		// into a single user-visible terminal event. The fallback

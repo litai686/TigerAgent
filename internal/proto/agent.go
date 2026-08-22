@@ -12,6 +12,10 @@ const (
 	AgentEventTypeError     AgentEventType = "error"
 	AgentEventTypeResponse  AgentEventType = "response"
 	AgentEventTypeSummarize AgentEventType = "summarize"
+	// AgentEventTypeThinking signals the agent is still streaming
+	// reasoning without visible output; Progress carries a hint such as
+	// how long it has been thinking.
+	AgentEventTypeThinking AgentEventType = "thinking"
 )
 
 // MarshalText implements the [encoding.TextMarshaler] interface.
