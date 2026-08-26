@@ -396,6 +396,12 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// streamInterruptRetries counts recoveries from a provider SSE stream that
 	// was cut mid-generation (see maxStreamInterruptRetries).
 	streamInterruptRetries := 0
+	// loopErr carries a terminal error for a turn that exhausted its nudge
+	// retries while the model produced no usable output (output degradation
+	// or max_tokens truncation with zero text/tool calls). Surfacing it on
+	// the RunComplete event turns the previous silent stop into a clear
+	// client-visible message instead of an unexplained interruption.
+	var loopErr error
 
 stepLoop:
 	for stepIdx := 0; stepIdx < maxAgentSteps; stepIdx++ {
@@ -797,6 +803,7 @@ stepLoop:
 					"output_chars", det.buf.Len(),
 					"text_bytes", stepText.Len(),
 					"tool_calls", len(stepToolCallOrder))
+				loopErr = fmt.Errorf("model output degradation: the model kept streaming reasoning without producing any text or tool call after %d attempt(s); the task is left incomplete", reasoningOverrunRetries+1)
 				break stepLoop
 			}
 			if errors.Is(err, llm.ErrStreamInterrupted) {
@@ -1066,6 +1073,7 @@ stepLoop:
 					"attempts", reasoningOverrunRetries,
 					"step", stepIdx+1, "model", modelID,
 					"reasoning_effort", reasoningEffort)
+				loopErr = fmt.Errorf("model consumed its entire output budget without producing any text or tool call after %d attempt(s); the task is left incomplete", reasoningOverrunRetries+1)
 				endTurn = true
 			}
 		case fantasy.FinishReasonStop:
@@ -1431,7 +1439,7 @@ stepLoop:
 		Response:   lastResponse,
 		TotalUsage: totalUsage,
 	}
-	return result, shouldSummarize, nil
+	return result, shouldSummarize, loopErr
 }
 
 // buildCurrentUserMessage turns the current user prompt (plus any image
