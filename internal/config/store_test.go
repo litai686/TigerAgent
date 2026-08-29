@@ -559,3 +559,100 @@ func TestConfigStore_SetConfigFields_concurrentInProcess(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------
+// 回归测试：admAgent.json 被并发写清空的修复
+//
+// 背景：桌面端（Rust）曾用非原子的 std::fs::write 先截断 admAgent.json，
+// 本进程正好读到 0 字节，而 sjson.Set 会把空文档当成一张新表，写回后整份
+// 配置只剩本次设置的字段（云端 provider / agent_proxy / options 全部丢失）。
+// 修复后：空文件或非法 JSON 一律拒绝写入；写后统一重整为 2 空格缩进。
+// ---------------------------------------------------------------------------
+
+func TestWriteConfigFields_RejectsEmptyFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admAgent.json")
+	require.NoError(t, os.WriteFile(path, []byte(""), 0o600))
+
+	store := &ConfigStore{config: &Config{}, globalDataPath: path}
+	err := store.writeConfigFields(ScopeGlobal, map[string]any{"model": "x"})
+	require.Error(t, err, "空文件必须拒绝写入，否则整份配置会被只剩单个字段的残片覆盖")
+
+	// 文件必须原样保留，绝不能被写成 {"model":"x"}
+	data, readErr := os.ReadFile(path)
+	require.NoError(t, readErr)
+	require.Empty(t, string(data), "写入失败时不得改动原文件")
+}
+
+func TestWriteConfigFields_RejectsWhitespaceOnlyFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admAgent.json")
+	require.NoError(t, os.WriteFile(path, []byte("\n\t   \n"), 0o600))
+
+	store := &ConfigStore{config: &Config{}, globalDataPath: path}
+	require.Error(t, store.writeConfigFields(ScopeGlobal, map[string]any{"model": "x"}))
+}
+
+func TestWriteConfigFields_RejectsInvalidJSON(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admAgent.json")
+	// 模拟截断到一半的文件
+	require.NoError(t, os.WriteFile(path, []byte(`{"providers": {"local": {"nam`), 0o600))
+
+	store := &ConfigStore{config: &Config{}, globalDataPath: path}
+	require.Error(t, store.writeConfigFields(ScopeGlobal, map[string]any{"model": "x"}))
+}
+
+func TestWriteConfigFields_PreservesFieldsAndReformats(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admAgent.json")
+
+	// 模拟被 sjson 破坏过的真实文件：缩进里混着紧凑单行（"model" 那一行）
+	initial := "{\n  \"agent_proxy\": {\n    \"enabled\": true\n  },\n  \"providers\": {\n    \"local\": {\n      \"name\": \"Local\"\n    }\n  }\n,\"model\":{\"model\":\"m\",\"provider\":\"p\"}}"
+	require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+
+	store := &ConfigStore{config: &Config{}, globalDataPath: path}
+	require.NoError(t, store.writeConfigFields(ScopeGlobal, map[string]any{
+		"recent_models": []map[string]string{{"model": "m2", "provider": "p2"}},
+	}))
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	out := string(data)
+
+	// 已有字段必须全部保留（历史上正是这些被覆盖掉的）
+	require.True(t, gjson.Get(out, "agent_proxy.enabled").Bool(), "agent_proxy 必须保留")
+	require.Equal(t, "Local", gjson.Get(out, "providers.local.name").String(), "providers.local 必须保留")
+	require.Equal(t, "m", gjson.Get(out, "model.model").String(), "model 必须保留")
+
+	// 新字段必须写入
+	require.Equal(t, "p2", gjson.Get(out, "recent_models.0.provider").String())
+
+	// 输出必须是 2 空格缩进的规整格式，不能再出现 sjson 的紧凑单行
+	require.Contains(t, out, "\n  \"recent_models\": [", "新写入的字段必须缩进")
+	require.NotContains(t, out, ",\"recent_models\":", "不得出现紧凑单行插入")
+}
+
+func TestWriteConfigFields_CreatesBackupBeforeWrite(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admAgent.json")
+	original := `{"providers":{"local":{"name":"Local"}}}`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+	store := &ConfigStore{config: &Config{}, globalDataPath: path}
+	require.NoError(t, store.writeConfigFields(ScopeGlobal, map[string]any{"model": "x"}))
+
+	bak, err := os.ReadFile(path + ".bak")
+	require.NoError(t, err, "写入前应留一份可回滚的备份")
+	require.JSONEq(t, original, string(bak))
+}

@@ -36,9 +36,9 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	// Migrate deprecated disable_notifications before loading config.
 	migrateDisableNotifications()
 
-	// Migrate work directories from old format (projects.json or single cwd)
-	// to the new options.work_directories array in the global config.
-	migrateWorkDirectories()
+	// 删除历史遗留的 options.work_directories：工作目录的唯一数据源是
+	// ADM 桌面端 config.json 的 agent_workdirs，这里留着只会造成两份数据不一致。
+	removeLegacyWorkDirectories()
 
 	configPaths := lookupConfigs(workingDir)
 
@@ -775,83 +775,40 @@ func hasAWSCredentials(env env.Env) bool {
 	return false
 }
 
-// migrateWorkDirectories migrates from the old format (projects.json or no
-// work_directories field) to the new options.work_directories array in the
-// global data config file. If work_directories already exists, it is a no-op.
-// When projects.json has entries but work_directories is absent, those
-// projects are imported and the most recently accessed one is marked default.
-func migrateWorkDirectories() {
-	dataConfig := GlobalConfigData()
+// removeLegacyWorkDirectories 删除 admAgent.json 里历史遗留的
+// options.work_directories。
+//
+// 工作目录现在只有一份数据源：ADM 桌面端自己 config.json 的 agent_workdirs
+// （Rust 侧读写，前端经 get_workdirs / add_workdir / remove_workdir /
+// set_default_workdir 访问）。admAgent.json 里的副本是早期从 projects.json
+// 迁移进来的，没有任何读取方，留着只会和 agent_workdirs 逐渐跑偏。
+//
+// 与 migrateDisableNotifications 同样的"清理型迁移"写法：字段不存在即 no-op，
+// 失败只记日志，不影响启动。
+func removeLegacyWorkDirectories() {
+	const legacyKey = "options.work_directories"
 
+	dataConfig := GlobalConfigData()
 	data, err := os.ReadFile(dataConfig)
 	if err != nil {
-		// Config file doesn't exist yet — nothing to migrate.
+		// 配置文件还不存在 —— 无历史字段可清。
+		return
+	}
+	if !gjson.GetBytes(data, legacyKey).Exists() {
 		return
 	}
 
-	// If work_directories already exists, skip migration.
-	if gjson.Get(string(data), "options.work_directories").Exists() {
-		return
-	}
-
-	// Try to import from projects.json.
-	type projectEntry struct {
-		Path         string    `json:"path"`
-		DataDir      string    `json:"data_dir"`
-		LastAccessed time.Time `json:"last_accessed"`
-	}
-	type projectList struct {
-		Projects []projectEntry `json:"projects"`
-	}
-
-	projectsPath := filepath.Join(filepath.Dir(dataConfig), "projects.json")
-	projData, err := os.ReadFile(projectsPath)
+	updated, err := sjson.Delete(string(data), legacyKey)
 	if err != nil {
-		return
-	}
-
-	var pl projectList
-	if err := json.Unmarshal(projData, &pl); err != nil {
-		return
-	}
-
-	if len(pl.Projects) == 0 {
-		return
-	}
-
-	// Build work_directories array from projects, sorted by LastAccessed desc.
-	// The most recently accessed project becomes the default.
-	slices.SortFunc(pl.Projects, func(a, b projectEntry) int {
-		if a.LastAccessed.After(b.LastAccessed) {
-			return -1
-		}
-		if a.LastAccessed.Before(b.LastAccessed) {
-			return 1
-		}
-		return 0
-	})
-
-	workDirs := make([]WorkDirectory, 0, len(pl.Projects))
-	for i, p := range pl.Projects {
-		workDirs = append(workDirs, WorkDirectory{
-			Path:      p.Path,
-			IsDefault: i == 0,
-		})
-	}
-
-	// sjson.Set creates intermediate objects automatically, so no need to
-	// pre-create the "options" key — it would destroy the existing config.
-	updated, err := sjson.Set(string(data), "options.work_directories", workDirs)
-	if err != nil {
-		slog.Warn("Failed to set work_directories during migration", "error", err)
+		slog.Warn("Failed to remove legacy work_directories from config", "path", dataConfig, "error", err)
 		return
 	}
 
 	if err := atomicWriteFile(dataConfig, []byte(updated), 0o600); err != nil {
-		slog.Warn("Failed to write migrated work_directories config", "error", err)
-	} else {
-		slog.Info("Migrated work directories from projects.json", "count", len(workDirs))
+		slog.Warn("Failed to write config after removing legacy work_directories", "path", dataConfig, "error", err)
+		return
 	}
+	slog.Info("Removed legacy options.work_directories; agent workdirs are owned by the desktop app config", "path", dataConfig)
 }
 
 // migrateDisableNotifications migrates the deprecated disable_notifications

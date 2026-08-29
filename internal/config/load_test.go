@@ -16,6 +16,7 @@ import (
 	"github.com/admAgent/admAgent/internal/env"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestMain(m *testing.M) {
@@ -1913,4 +1914,71 @@ func TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider(t *testing.T)
 	require.Equal(t, 0, cfg.Providers.Len(), "azure provider with unset endpoint must be skipped")
 	_, exists := cfg.Providers.Get("azure")
 	require.False(t, exists)
+}
+
+// ---------------------------------------------------------------------------
+// options.work_directories 只保留一端（ADM config.json 的 agent_workdirs）
+//
+// admAgent.json 里的 options.work_directories 是早期从 projects.json 迁移进来的
+// 历史副本，Go 与前端都不读取，只有 Rust 侧 agent_workdirs 才是工作目录的
+// 唯一数据源。启动时应把残留字段清掉，避免两份数据不一致。
+// ---------------------------------------------------------------------------
+
+func TestRemoveLegacyWorkDirectories_DeletesField(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admAgent.json")
+	initial := `{
+  "agent_proxy": {"enabled": true, "url": "http://127.0.0.1:10809"},
+  "options": {
+    "tui": {"compact_mode": true},
+    "work_directories": [
+      {"path": "F:\\proj\\a", "is_default": true},
+      {"path": "F:\\proj\\b"}
+    ]
+  },
+  "providers": {"local": {"name": "Local"}}
+}`
+	require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+
+	t.Setenv("ADMAGENT_GLOBAL_DATA", dir)
+	removeLegacyWorkDirectories()
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	// 历史字段必须消失
+	require.False(t, gjson.GetBytes(data, "options.work_directories").Exists(),
+		"options.work_directories 必须被清除")
+
+	// 其它字段一个都不能动
+	require.True(t, gjson.GetBytes(data, "agent_proxy.enabled").Bool(), "agent_proxy 必须保留")
+	require.Equal(t, "http://127.0.0.1:10809", gjson.GetBytes(data, "agent_proxy.url").String())
+	require.True(t, gjson.GetBytes(data, "options.tui.compact_mode").Bool(), "options.tui 必须保留")
+	require.Equal(t, "Local", gjson.GetBytes(data, "providers.local.name").String(), "providers 必须保留")
+}
+
+func TestRemoveLegacyWorkDirectories_NoOpWhenAbsent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admAgent.json")
+	initial := `{"options": {"tui": {"compact_mode": true}}}`
+	require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+
+	t.Setenv("ADMAGENT_GLOBAL_DATA", dir)
+	removeLegacyWorkDirectories()
+
+	// 无历史字段时不得改动文件
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.JSONEq(t, initial, string(data), "字段不存在时应保持原样")
+}
+
+func TestRemoveLegacyWorkDirectories_NoOpWhenFileMissing(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ADMAGENT_GLOBAL_DATA", dir)
+
+	// 配置文件不存在时不能创建文件，也不能 panic
+	removeLegacyWorkDirectories()
+
+	_, err := os.Stat(filepath.Join(dir, "admAgent.json"))
+	require.True(t, os.IsNotExist(err), "配置文件不存在时不应被创建")
 }

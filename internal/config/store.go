@@ -1,9 +1,11 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -195,12 +197,58 @@ func (s *ConfigStore) atomicWrite(scope Scope, fn func(current []byte) ([]byte, 
 		}
 	}
 
+	// 空文件或非法 JSON 一律拒绝写入。sjson.Set 会把空文档当成一张新表，
+	// 写回后整份配置只剩本次设置的字段——历史上 admAgent.json 的 providers
+	// 被清空就是这个路径：桌面端（Rust）用非原子的 std::fs::write 先截断
+	// 文件，本进程正好读到 0 字节，随后把只有 model/recent_models 的内容
+	// 原子落盘，云端 provider 与 agent_proxy 全部丢失。
+	// 宁可让这一次写入失败，也不能用残片覆盖用户的完整配置。
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return fmt.Errorf("config file %s is empty; refusing to write (possible concurrent truncation)", path)
+	}
+	if !json.Valid(trimmed) {
+		return fmt.Errorf("config file %s contains invalid JSON; refusing to write", path)
+	}
+
 	newData, err := fn(data)
 	if err != nil {
 		return err
 	}
 
+	// 写前留一份可回滚的快照。备份失败不阻断主流程。
+	if fi, statErr := os.Stat(path); statErr == nil && fi.Size() > 0 {
+		if bErr := copyFile(path, path+".bak"); bErr != nil {
+			slog.Warn("Failed to back up config before write", "path", path, "error", bErr)
+		}
+	}
+
 	return atomicWriteFile(path, newData, 0o600)
+}
+
+// copyFile copies src to dst, preserving the source file mode. Used for the
+// pre-write config backup; the destination is overwritten if it exists.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
+
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // configPath returns the file path for the given scope.
@@ -284,7 +332,14 @@ func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
 				return nil, fmt.Errorf("failed to set config field %s: %w", key, sErr)
 			}
 		}
-		return []byte(v), nil
+		// sjson 以紧凑单行插入新键，会把文件既有的缩进撕开（每次切模型
+		// model / recent_models 就多烂一点）。统一重整为 2 空格缩进。
+		// json.Indent 只做格式化，不改变键顺序。
+		var buf bytes.Buffer
+		if err := json.Indent(&buf, []byte(v), "", "  "); err != nil {
+			return nil, fmt.Errorf("failed to reformat config: %w", err)
+		}
+		return append(buf.Bytes(), '\n'), nil
 	})
 }
 

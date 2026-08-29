@@ -231,19 +231,14 @@ func (Attribution) JSONSchemaExtend(schema *jsonschema.Schema) {
 	}
 }
 
-// WorkDirectory represents a tracked working directory with a default flag.
-type WorkDirectory struct {
-	Path      string `json:"path" jsonschema:"description=Project working directory path,required"`
-	IsDefault bool   `json:"is_default,omitempty" jsonschema:"description=Whether this is the default working directory"`
-}
+// 注：原先的 WorkDirectory / Options.WorkDirectories 已移除。
+// 工作目录的唯一数据源是 ADM 桌面端自己的 config.json 中的 agent_workdirs
+// （Rust 侧 load_workdirs / save_workdirs_internal 读写），前端通过
+// get_workdirs / add_workdir / remove_workdir / set_default_workdir 访问。
+// admAgent.json 里的 options.work_directories 是历史遗留的重复副本，
+// 没有任何读取方，保留只会造成两份数据不一致。
 
 type Options struct {
-	// WorkDirectories is the list of known working directories managed by
-	// the TUI dropdown. The entry with IsDefault=true is shown in the
-	// sidebar by default. This replaces the old single-cwd model for the
-	// UI layer; the process cwd is still derived from the selected entry.
-	WorkDirectories []WorkDirectory `json:"work_directories,omitempty" jsonschema:"description=List of working directories managed by the TUI"`
-
 	ContextPaths       []string    `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=ADMAGENT.md"`
 	GlobalContextPaths []string    `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/admAgent/ADMAGENT.md,default=~/.config/AGENTS.md"`
 	SkillsPaths        []string    `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/admAgent/skills,example=./skills"`
@@ -660,7 +655,6 @@ func (c *Config) cloneForWrite() *Config {
 	nc.MCP = maps.Clone(c.MCP)
 	if c.Options != nil {
 		opts := *c.Options
-		opts.WorkDirectories = slices.Clone(c.Options.WorkDirectories)
 		if c.Options.TUI != nil {
 			tui := *c.Options.TUI
 			opts.TUI = &tui
