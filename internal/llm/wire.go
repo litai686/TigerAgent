@@ -29,7 +29,16 @@ type wireRequest struct {
 type wireMessage struct {
 	Role       string           `json:"role"`
 	Content    any              `json:"content"`
-	Reasoning  string           `json:"reasoning_content,omitempty"`
+	// Reasoning carries the assistant's chain-of-thought (reasoning_content)
+	// from a thinking-mode response. nil → field omitted (default behaviour for
+	// non-thinking providers); non-nil → field always emitted, including an
+	// explicit empty string when the assistant turn produced no reasoning text.
+	// The latter is required by DeepSeek-style gateways in thinking mode: when
+	// an assistant message carries tool_calls, the wire request must include
+	// reasoning_content verbatim, otherwise the gateway rejects the request
+	// with HTTP 400 / code 400001 ("reasoning_content must be passed back to
+	// the API"). See toWireMessage for the emission rule.
+	Reasoning  *string          `json:"reasoning_content,omitempty"`
 	ToolCalls  []wireToolCall   `json:"tool_calls,omitempty"`
 	ToolCallID string           `json:"tool_call_id,omitempty"`
 }
@@ -101,7 +110,26 @@ func (c *Client) toWire(req *Request) *wireRequest {
 }
 
 func (c *Client) toWireMessage(m Message) wireMessage {
-	wm := wireMessage{Role: string(m.Role), ToolCallID: m.ToolCallID, Reasoning: m.Reasoning}
+	wm := wireMessage{Role: string(m.Role), ToolCallID: m.ToolCallID}
+
+	// Reasoning: always emit on the wire for an assistant message that carries
+	// tool_calls, even when its reasoning text is empty. DeepSeek-style
+	// gateways (and any provider that serves a "thinking" model through the
+	// OpenAI /chat/completions surface) reject tool-call requests with HTTP 400
+	// / code 400001 unless reasoning_content is present verbatim for every
+	// assistant message in the conversation — not just the ones that streamed
+	// reasoning before their tool calls. Using *string lets us emit an explicit
+	// "" (non-nil pointer) when the field would otherwise be omitted by the
+	// "omitempty" tag, while still leaving non-assistant or tool-less messages
+	// alone. See wireMessage Reasoning docs for the full rationale.
+	switch {
+	case m.Role == RoleAssistant && len(m.ToolCalls) > 0:
+		r := m.Reasoning
+		wm.Reasoning = &r
+	case m.Reasoning != "":
+		r := m.Reasoning
+		wm.Reasoning = &r
+	}
 
 	// Content: prefer RawText, else a single text part becomes a string,
 	// otherwise an array (needed when images are present).
