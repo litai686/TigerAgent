@@ -77,6 +77,37 @@ func derefMaxTokens(p *int64) int64 {
 // It is a plain error (not *llm.Error), so client.Stream will not retry it.
 var errOutputDegraded = errors.New("agent loop: output degradation detected")
 
+// errStepCap is surfaced on the RunComplete event when the step loop exhausts
+// its entire maxAgentSteps budget while the model was still actively working
+// (emitting tool calls). Previously this path ended the turn with no error, so
+// the desktop UI showed an unexplained silent stop. Returning it here makes the
+// interruption visible so clients can ask the user whether to continue. The
+// "max_steps_reached" token is a stable classifier key the frontends match on;
+// keep it verbatim when rewording the message.
+var errStepCap = fmt.Errorf(
+	"max_steps_reached: the agent used its entire %d-step budget for this turn "+
+		"while still working; the task is likely incomplete; send \"继续\" to resume", maxAgentSteps)
+
+// stepCapError reports errStepCap when the step loop exhausted its budget while
+// no more specific terminal condition already applies. It is a pure function so
+// the exhaustion decision can be unit-tested without driving a real model turn.
+//
+// Exhaustion is signalled by stepIdx reaching maxAgentSteps: every explicit
+// exit (normal end-of-turn, stopTurn, hard tool failure, repeat-loop, the 70%
+// summarize hand-off) breaks the loop with stepIdx below that bound, so they
+// never trip this check. A pre-existing loopErr, an active summarize request, or
+// a cancelled context also suppress it, since those already carry their own
+// client-visible terminal signal.
+func stepCapError(stepIdx int, loopErr error, summarize bool, ctxErr error) error {
+	if stepIdx < maxAgentSteps {
+		return nil
+	}
+	if loopErr != nil || summarize || ctxErr != nil {
+		return nil
+	}
+	return errStepCap
+}
+
 // outputDegradationWindowChars is the size of the trailing window the
 // degradation detector compares against earlier output to spot a verbatim
 // repeat (the model echoing itself). A 2048-char exact repeat is almost always
@@ -403,8 +434,14 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// client-visible message instead of an unexplained interruption.
 	var loopErr error
 
+	// stepIdx is declared outside the loop so that, after it finishes, we can
+	// tell a natural budget exhaustion (stepIdx reaches maxAgentSteps) apart
+	// from an explicit `break` (the model ended its turn, a tool failed hard,
+	// a repeat loop was caught, or the 70% guard handed off to summarize).
+	// Only exhaustion is surfaced as errStepCap.
+	stepIdx := 0
 stepLoop:
-	for stepIdx := 0; stepIdx < maxAgentSteps; stepIdx++ {
+	for ; stepIdx < maxAgentSteps; stepIdx++ {
 		// Check for cancellation before starting a new step. Cancel()
 		// cancels genCtx; without this check the loop continues to the
 		// next step even after the user cancelled (the previous step's
@@ -1418,6 +1455,18 @@ stepLoop:
 		if shouldSummarize {
 			break
 		}
+	}
+
+	// A turn that ran the step loop to exhaustion while the model was still
+	// working is a silent interruption in disguise: surface it as errStepCap so
+	// clients can prompt the user to continue. All other exits break out of the
+	// loop with stepIdx < maxAgentSteps, so they are never mislabelled here.
+	// Cancellation and summarize hand-off already have their own terminal
+	// signals and must not be reported as a step cap.
+	if capErr := stepCapError(stepIdx, loopErr, shouldSummarize, genCtx.Err()); capErr != nil {
+		slog.Warn("Agent loop: reached max step cap while the model was still working",
+			"steps", stepIdx, "max_steps", maxAgentSteps, "model", modelID)
+		loopErr = capErr
 	}
 
 	// Assemble the fantasy.AgentResult expected by the coordinator / backend.
