@@ -165,3 +165,33 @@ func TestRunAgent_CancellationPublishesNoErrorTerminal(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+// TestRunAgent_SessionGonePublishesNothing verifies that a foreign-key
+// violation from RunAccepted (the session row was deleted while the run
+// was still active) is treated as a silent end: no TypeAgentError
+// notification and no errored fallback RunComplete reaches clients.
+func TestRunAgent_SessionGonePublishesNothing(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	runErr := errors.New("constraint failed: FOREIGN KEY constraint failed (787)")
+	ws := insertRunCompleteWorkspace(t, b, context.Background(),
+		&errorCoordinator{err: runErr})
+
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rcCh := ws.RunCompletions().Subscribe(subCtx)
+	notifCh := ws.AgentNotifications().Subscribe(subCtx)
+
+	err := b.SendMessage(ws.ID, proto.AgentMessage{SessionID: "S1", RunID: "run-1", Prompt: "hi"})
+	require.NoError(t, err)
+
+	ws.runWG.Wait()
+
+	select {
+	case ev := <-rcCh:
+		t.Fatalf("session-gone error must not publish a terminal RunComplete: %+v", ev.Payload)
+	case ev := <-notifCh:
+		t.Fatalf("session-gone error must not publish an agent error notification: %+v", ev.Payload)
+	case <-time.After(200 * time.Millisecond):
+	}
+}

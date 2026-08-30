@@ -717,6 +717,16 @@ func (a *sessionAgent) canceledBySeq(sessionID string, seq uint64) bool {
 	return seq == 0 || seq <= mark
 }
 
+// IsSessionGoneErr reports whether err is a SQLite foreign-key violation.
+// The message/file tables' only foreign key targets sessions, so during run
+// persistence this can only mean the session row was deleted (e.g. the user
+// removed the conversation while the run was still active). Matched on error
+// text because the codebase builds against two swappable SQLite drivers
+// (modernc and ncruces); same signal as internal/shell.PersistOutput.
+func IsSessionGoneErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
+}
+
 // persistCanceledTurn writes the user/assistant records for a turn that
 // was canceled before (or just as) streaming would have produced them.
 // It creates the user message only when it was not already created by an
@@ -729,6 +739,9 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 	defer cancel()
 	if !userMsgCreated {
 		if _, err := a.createUserMessage(writeCtx, call); err != nil {
+			if IsSessionGoneErr(err) {
+				return nil
+			}
 			return err
 		}
 	}
@@ -740,10 +753,17 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 		Provider: largeModel.ModelCfg.Provider,
 	})
 	if err != nil {
+		if IsSessionGoneErr(err) {
+			return nil
+		}
 		return err
 	}
 	assistant.AddFinish(message.FinishReasonCanceled, "User canceled request", "")
-	return a.messages.Update(writeCtx, assistant)
+	err = a.messages.Update(writeCtx, assistant)
+	if IsSessionGoneErr(err) {
+		return nil
+	}
+	return err
 }
 
 // publishRunComplete emits the authoritative terminal event for a turn.
@@ -998,8 +1018,17 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			complete.Text = currentAssistant.Content().String()
 		}
 		if retErr != nil {
-			complete.Error = retErr.Error()
-			complete.Cancelled = errors.Is(retErr, context.Canceled)
+			if IsSessionGoneErr(retErr) {
+				// The session was deleted while the run was still active, so
+				// the final persistence writes had no parent row to attach to.
+				// There is nothing left to report to the user: end the turn as
+				// cancelled instead of surfacing the raw constraint failure.
+				slog.Debug("Ending run after session deletion instead of reporting constraint error", "session_id", call.SessionID, "error", retErr)
+				complete.Cancelled = true
+			} else {
+				complete.Error = retErr.Error()
+				complete.Cancelled = errors.Is(retErr, context.Canceled)
+			}
 		} else if ctx.Err() != nil {
 			complete.Cancelled = true
 		}

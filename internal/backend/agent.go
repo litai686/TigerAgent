@@ -94,7 +94,10 @@ func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.
 	ctx = agent.WithRunCompleteMarker(ctx)
 
 	_, err := ws.AgentCoordinator.RunAccepted(ctx, accept, msg.SessionID, msg.Prompt, proto.AttachmentsToMessage(msg.Attachments)...)
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.Canceled) || agent.IsSessionGoneErr(err) {
+		// IsSessionGoneErr: the session was deleted while the run was still
+		// active (its own RunComplete was already published as cancelled by
+		// sessionAgent.Run), so there is nothing left to report to clients.
 		return
 	}
 

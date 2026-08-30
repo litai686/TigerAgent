@@ -569,6 +569,14 @@ func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.
 func (c *controllerV1) handleDeleteWorkspaceSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
+	// Stop any in-flight run for this session before deleting its rows.
+	// Otherwise the run would keep going and fail its final persistence
+	// writes with a foreign-key violation once the session row is gone.
+	// CancelSession is a no-op when no run is active for the session.
+	if err := c.backend.CancelSession(id, sid); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
 	if err := c.backend.DeleteSession(r.Context(), id, sid); err != nil {
 		c.handleError(w, r, err)
 		return
