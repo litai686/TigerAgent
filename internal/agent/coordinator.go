@@ -719,8 +719,8 @@ func (c *coordinator) buildAgentModels(ctx context.Context, isSubAgent bool) (Mo
 		return Model{}, errActiveModelNotFound
 	}
 	// A display model whose backend group is empty (remote pool fetch failed
-	// and no fallback exists) must not be selected: the round-robin runner
-	// would only fail with "model pool empty" at request time.
+	// and no fallback exists) must not be selected: the runner would only
+	// fail with "model pool empty" at request time.
 	if modelInfo.Disabled {
 		return Model{}, errActiveModelUnavailable
 	}
@@ -730,10 +730,11 @@ func (c *coordinator) buildAgentModels(ctx context.Context, isSubAgent bool) (Mo
 		modelID += ":exacto"
 	}
 
-	// Display models backed by the remote backend pool round-robin each
-	// request across their group and never use a plain client, so their
-	// provider has no base_url by design. Locally configured models build
-	// the plain client here, and must specify base_url.
+	// Display models backed by the remote backend pool pick one sticky
+	// backend per client (random first pick, switched only after a request
+	// fails) and never use a plain client, so their provider has no base_url
+	// by design. Locally configured models build the plain client here, and
+	// must specify base_url.
 	if modelInfo.BackendPool != nil {
 		model := Model{
 			Client:    config.NewRoundRobinRunner(*modelInfo, c.llmClientOpts(providerCfg)...),
@@ -771,7 +772,7 @@ func (c *coordinator) newLLMClient(providerCfg config.ProviderConfig, modelCfg c
 }
 
 // llmClientOpts builds the per-provider client options shared by the direct
-// client and the round-robin runner.
+// client and the sticky-backend pool runner.
 func (c *coordinator) llmClientOpts(providerCfg config.ProviderConfig) []llm.Option {
 	opts := []llm.Option{}
 	if len(providerCfg.ExtraHeaders) > 0 {

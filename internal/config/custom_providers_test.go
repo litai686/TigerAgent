@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/admAgent/admAgent/internal/llm"
@@ -92,7 +93,7 @@ func TestGroupBackendModels(t *testing.T) {
 	}
 }
 
-func TestBackendPoolPickRoundRobin(t *testing.T) {
+func TestBackendPoolPickRandom(t *testing.T) {
 	pool := &BackendPool{
 		byGroup: groupBackendModels([]BackendModel{
 			{ID: "m1", SupportsImages: false},
@@ -100,11 +101,17 @@ func TestBackendPoolPickRoundRobin(t *testing.T) {
 			{ID: "m3", SupportsImages: false},
 		}),
 	}
-	want := []string{"m1", "m2", "m3", "m1", "m2", "m3"}
-	for i, w := range want {
+	seen := map[string]bool{}
+	for i := 0; i < 60; i++ {
 		got, ok := pool.pick(false)
-		if !ok || got.ID != w {
-			t.Fatalf("pick %d = %q, want %q", i, got.ID, w)
+		if !ok {
+			t.Fatalf("pick %d on non-empty group should be ok", i)
+		}
+		seen[got.ID] = true
+	}
+	for _, id := range []string{"m1", "m2", "m3"} {
+		if !seen[id] {
+			t.Errorf("pick never returned %s in 60 tries", id)
 		}
 	}
 	// Empty group reports not-ok.
@@ -263,7 +270,7 @@ func newBackendTestServer() *backendTestServer {
 	return bs
 }
 
-func TestRoundRobinRunner(t *testing.T) {
+func TestRoundRobinRunnerStickyPick(t *testing.T) {
 	bsA := newBackendTestServer()
 	bsB := newBackendTestServer()
 	srvA := httptest.NewServer(bsA.handler)
@@ -281,28 +288,158 @@ func TestRoundRobinRunner(t *testing.T) {
 	runner := NewRoundRobinRunner(mi)
 
 	req := &llm.Request{Model: displayTextModel, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
-	wantIndexes := []int64{1, 2, 1, 2}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 6; i++ {
 		if err := runner.Stream(context.Background(), req, llm.Handlers{}); err != nil {
 			t.Fatalf("stream %d error: %v", i, err)
 		}
-		if idx := runner.CurrentBackendIndex(); idx != wantIndexes[i] {
-			t.Errorf("stream %d: CurrentBackendIndex = %d, want %d", i, idx, wantIndexes[i])
+	}
+
+	// The first pick is random; afterwards the same backend must be reused for
+	// every request (no per-request polling).
+	bsA.mu.Lock()
+	nA := len(bsA.models)
+	bsA.mu.Unlock()
+	bsB.mu.Lock()
+	nB := len(bsB.models)
+	bsB.mu.Unlock()
+	if nA+nB != 6 {
+		t.Fatalf("got %d requests total, want 6", nA+nB)
+	}
+	if nA != 6 && nB != 6 {
+		t.Errorf("sticky pick violated: requests split %d/%d, want all 6 on one backend", nA, nB)
+	}
+	if idx := runner.CurrentBackendIndex(); idx != 1 && idx != 2 {
+		t.Errorf("CurrentBackendIndex = %d, want 1 or 2", idx)
+	}
+	// Auth header must match the backend that served everything.
+	if nA == 6 {
+		if bsA.auths[0] != "Bearer key-a" {
+			t.Errorf("server A auths = %v, want Bearer key-a", bsA.auths)
+		}
+	} else {
+		if bsB.auths[0] != "Bearer key-b" {
+			t.Errorf("server B auths = %v, want Bearer key-b", bsB.auths)
+		}
+	}
+}
+
+// TestRoundRobinRunnerFailover verifies that a failing backend is abandoned
+// and the runner sticks to a healthy one afterwards.
+func TestRoundRobinRunnerFailover(t *testing.T) {
+	bsOK := newBackendTestServer()
+	srvOK := httptest.NewServer(bsOK.handler)
+	defer srvOK.Close()
+	var failRequests atomic.Int32
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failRequests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer failSrv.Close()
+
+	pool := &BackendPool{
+		byGroup: groupBackendModels([]BackendModel{
+			{Index: 1, ID: "backend-fail", BaseURL: failSrv.URL, APIKey: "key-fail"},
+			{Index: 2, ID: "backend-ok", BaseURL: srvOK.URL, APIKey: "key-ok"},
+		}),
+	}
+	mi := ModelInfo{ID: displayTextModel, SupportsImages: false, BackendPool: pool}
+	runner := NewRoundRobinRunner(mi, llm.WithMaxRetries(0))
+
+	req := &llm.Request{Model: displayTextModel, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
+
+	// First request is random: it either fails on backend-fail or succeeds on
+	// backend-ok. Whichever happens, the failing backend must be tried at
+	// most once total.
+	firstErr := runner.Stream(context.Background(), req, llm.Handlers{})
+	if firstErr == nil {
+		if got := failRequests.Load(); got != 0 {
+			t.Fatalf("first request succeeded but failing backend was hit %d time(s)", got)
+		}
+	} else {
+		if got := failRequests.Load(); got != 1 {
+			t.Fatalf("failing backend hit %d time(s) after first request, want 1", got)
 		}
 	}
 
-	// Four requests round-robin across the two backends: a, b, a, b.
-	if len(bsA.models) != 2 || bsA.models[0] != "backend-a" || bsA.models[1] != "backend-a" {
-		t.Errorf("server A models = %v, want [backend-a backend-a]", bsA.models)
+	// After the first attempt (success or failure) every later request must
+	// land on the healthy backend and stick to it.
+	for i := 0; i < 3; i++ {
+		if err := runner.Stream(context.Background(), req, llm.Handlers{}); err != nil {
+			t.Fatalf("stream %d on healthy backend failed: %v", i, err)
+		}
+		if got := runner.CurrentBackendIndex(); got != 2 {
+			t.Fatalf("stream %d on backend index %d, want sticky index 2", i, got)
+		}
 	}
-	if len(bsB.models) != 2 || bsB.models[0] != "backend-b" || bsB.models[1] != "backend-b" {
-		t.Errorf("server B models = %v, want [backend-b backend-b]", bsB.models)
+	bsOK.mu.Lock()
+	nOK := len(bsOK.models)
+	bsOK.mu.Unlock()
+	fails := int(failRequests.Load())
+	// Total streams = 4. If the first request succeeded on the healthy
+	// backend the failing one was never tried; if it failed, the failing one
+	// was hit exactly once and the healthy one served the remaining three.
+	if firstErr == nil {
+		if nOK != 4 || fails != 0 {
+			t.Fatalf("first request succeeded: healthy=%d failing=%d, want 4/0", nOK, fails)
+		}
+	} else {
+		if nOK != 3 || fails != 1 {
+			t.Fatalf("first request failed: healthy=%d failing=%d, want 3/1", nOK, fails)
+		}
 	}
-	if len(bsA.auths) != 2 || bsA.auths[0] != "Bearer key-a" {
-		t.Errorf("server A auths = %v, want Bearer key-a", bsA.auths)
+	// The failing backend must never be re-attempted after it was marked.
+	if fails > 1 {
+		t.Fatalf("failing backend was re-attempted %d time(s) in total, want at most 1", fails)
 	}
-	if len(bsB.auths) != 2 || bsB.auths[0] != "Bearer key-b" {
-		t.Errorf("server B auths = %v, want Bearer key-b", bsB.auths)
+}
+
+// TestRoundRobinRunnerRepicksAfterPoolRefresh verifies that a sticky backend
+// dropped by a pool refresh is replaced with a random pick from the new pool.
+func TestRoundRobinRunnerRepicksAfterPoolRefresh(t *testing.T) {
+	bsA := newBackendTestServer()
+	srvA := httptest.NewServer(bsA.handler)
+	defer srvA.Close()
+	bsB := newBackendTestServer()
+	srvB := httptest.NewServer(bsB.handler)
+	defer srvB.Close()
+
+	pool := &BackendPool{
+		byGroup: groupBackendModels([]BackendModel{
+			{Index: 1, ID: "backend-a", BaseURL: srvA.URL, APIKey: "key-a"},
+		}),
+	}
+	mi := ModelInfo{ID: displayTextModel, SupportsImages: false, BackendPool: pool}
+	runner := NewRoundRobinRunner(mi)
+
+	req := &llm.Request{Model: displayTextModel, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
+	if err := runner.Stream(context.Background(), req, llm.Handlers{}); err != nil {
+		t.Fatalf("first stream error: %v", err)
+	}
+	if idx := runner.CurrentBackendIndex(); idx != 1 {
+		t.Fatalf("first pick index = %d, want 1", idx)
+	}
+
+	// Refresh the pool: backend-a is gone, only backend-b remains.
+	pool.mu.Lock()
+	pool.byGroup = groupBackendModels([]BackendModel{
+		{Index: 2, ID: "backend-b", BaseURL: srvB.URL, APIKey: "key-b"},
+	})
+	pool.mu.Unlock()
+
+	if err := runner.Stream(context.Background(), req, llm.Handlers{}); err != nil {
+		t.Fatalf("stream after refresh error: %v", err)
+	}
+	if idx := runner.CurrentBackendIndex(); idx != 2 {
+		t.Errorf("after refresh CurrentBackendIndex = %d, want 2", idx)
+	}
+	bsA.mu.Lock()
+	nA := len(bsA.models)
+	bsA.mu.Unlock()
+	bsB.mu.Lock()
+	nB := len(bsB.models)
+	bsB.mu.Unlock()
+	if nA != 1 || nB != 1 {
+		t.Errorf("requests after refresh: serverA=%d serverB=%d, want 1/1", nA, nB)
 	}
 }
 

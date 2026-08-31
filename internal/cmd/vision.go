@@ -27,7 +27,7 @@ model, and prints a concise plain-text description to stdout. Used by the
 agent (vision-bridge skill) so a text-only main model can "see" image
 attachments.
 
-Defaults to the built-in admImage-model (round-robin across available image
+Defaults to the built-in admImage-model (random pick across available image
 backends). Override with "agent_vision_model" in admAgent.json:
 
   { "agent_vision_model": { "provider": "admAgent", "model": "admImage-model" } }

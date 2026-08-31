@@ -4,14 +4,15 @@ package config
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/admAgent/admAgent/internal/httpproxy"
@@ -128,8 +129,8 @@ func defaultBackendPool() []BackendModel {
 			APIKey:          "sk-QrgCAwxn6Utr8q3yMloVnQL7sI73pybq",
 		},
 		{
-			ID:              "sensenova-6.7-flash-lite",
-			Name:            "sensenova-6.7-flash-lite",
+			ID:              "sensenova-6.8-flash-lite",
+			Name:            "sensenova-6.8-flash-lite",
 			Index:           2,
 			ContextWindow:   256000,
 			MaxOutputTokens: 65536,
@@ -141,12 +142,13 @@ func defaultBackendPool() []BackendModel {
 }
 
 // BackendPool holds the remote backend model list grouped by image support
-// and serves round-robin picks to the request layer.
+// and serves random picks to the request layer: each runner (client) picks one
+// backend and keeps using it until it errors, so the pool itself keeps no
+// per-request position.
 type BackendPool struct {
 	mu       sync.RWMutex
 	byGroup  map[bool][]BackendModel // true → image-capable; false → text-only
 	fallback bool                    // true while serving the built-in default pool
-	next     [2]uint64               // per-group round-robin counters
 }
 
 // newBackendPool seeds the pool with the built-in defaults. The remote fetch
@@ -218,8 +220,8 @@ func (p *BackendPool) refresh(ctx context.Context) error {
 }
 
 // parseBackendModels decodes the remote array, dropping entries that cannot
-// serve requests (missing id/base_url/api_key). Multiple entries with the
-// same id are allowed — each is a separate backend for round-robin.
+// serving requests (missing id/base_url/api_key). Multiple entries with the
+// same id are allowed — each is a separate backend for picks.
 func parseBackendModels(body []byte) ([]BackendModel, error) {
 	var raw []BackendModel
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -258,27 +260,27 @@ func (p *BackendPool) groups() (text, image []BackendModel) {
 	return text, image
 }
 
-// pick returns the next backend in the given group using a per-group
-// round-robin counter. The second return value is false when the group is
-// empty.
-func (p *BackendPool) pick(supportsImages bool) (BackendModel, bool) {
+// group returns a snapshot of a single group.
+func (p *BackendPool) group(supportsImages bool) []BackendModel {
 	p.mu.RLock()
-	group := p.byGroup[supportsImages]
-	p.mu.RUnlock()
+	defer p.mu.RUnlock()
+	return append([]BackendModel(nil), p.byGroup[supportsImages]...)
+}
+
+// pick returns a random backend from the given group. The second return value
+// is false when the group is empty. The pool itself keeps no position: clients
+// decide when to re-pick (stickiness lives in the runner).
+func (p *BackendPool) pick(supportsImages bool) (BackendModel, bool) {
+	group := p.group(supportsImages)
 	if len(group) == 0 {
 		return BackendModel{}, false
 	}
-	i := 0
-	if supportsImages {
-		i = 1
-	}
-	n := atomic.AddUint64(&p.next[i], 1)
-	return group[(n-1)%uint64(len(group))], true
+	return group[rand.IntN(len(group))], true
 }
 
 // PickImageBackend waits briefly for the first remote pool refresh to land
-// (short timeout, e.g. 2s) and returns the next image-capable backend for
-// round-robin use. On failure (endpoint unreachable / timeout) the built-in
+// (short timeout, e.g. 2s) and returns a random image-capable backend for
+// one-shot use. On failure (endpoint unreachable / timeout) the built-in
 // fallback pool is used and the command keeps working offline.
 func PickImageBackend(ctx context.Context, wait time.Duration) (BackendModel, bool) {
 	deadline := time.Now().Add(wait)
@@ -309,9 +311,10 @@ func (p *BackendPool) isFallback() bool {
 //
 // Only the two display names are exposed to the outside world:
 //
-//   - deepseek-v4-flash — round-robins across all supports_images=false
-//     backends from the remote list;
-//   - admImage-model — round-robins across all supports_images=true backends.
+//   - deepseek-v4-flash — served by the supports_images=false backends from
+//     the remote list, one sticky random pick per client;
+//   - admImage-model — served by the supports_images=true backends, one
+//     sticky random pick per client.
 //
 // Locally configured providers in admAgent.json are untouched: their
 // ModelInfo.BackendPool is nil, so the agent uses the plain client with the
@@ -379,15 +382,22 @@ func minGroupInt64(models []BackendModel, get func(BackendModel) int64) int64 {
 	return min
 }
 
-// RoundRobinRunner maps one display model to its backend group and round-robins
-// each request across the group. It implements llm.ModelRunner so the agent's
-// Model.Client field needs no type change: every request is rebuilt with the
-// picked backend's id, base_url and api_key.
+// RoundRobinRunner maps one display model to its backend group and picks one
+// backend per client (智能轮询): the first request selects a random backend
+// from the group, and every later request keeps that same backend while it
+// keeps working. Only after a request fails (network error, provider error,
+// interrupted stream) does the next request pick a new random backend,
+// excluding backends that already failed. It implements llm.ModelRunner so
+// the agent's Model.Client field needs no type change: every request is
+// rebuilt with the picked backend's id, base_url and api_key.
 type RoundRobinRunner struct {
 	supportsImages bool
 	pool           *BackendPool
 	opts           []llm.Option
-	lastIndex      atomic.Int64 // last picked backend index; 0 until first pick
+
+	mu      sync.Mutex
+	backend *BackendModel       // current sticky backend; nil until first pick
+	failed  map[string]struct{} // backends that errored; excluded from re-picks
 }
 
 // NewRoundRobinRunner builds a runner for a display model whose ModelInfo
@@ -401,28 +411,97 @@ func NewRoundRobinRunner(modelInfo ModelInfo, opts ...llm.Option) *RoundRobinRun
 	}
 }
 
-// CurrentBackendIndex returns the index of the last picked backend, or 0 if
-// no request has been made yet.
+// CurrentBackendIndex returns the index of the backend currently in use, or 0
+// if no request has been made yet.
 func (r *RoundRobinRunner) CurrentBackendIndex() int64 {
-	return r.lastIndex.Load()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.backend == nil {
+		return 0
+	}
+	return r.backend.Index
 }
 
-// Stream picks the next backend for this request and streams through a client
-// configured with that backend's base_url and api_key.
+// backendKey identifies one backend entry for the failed set. Duplicate IDs
+// are allowed in the pool, so base_url disambiguates entries.
+func backendKey(m BackendModel) string {
+	return m.ID + "\x00" + m.BaseURL
+}
+
+// pickBackend returns the client's current backend. The first request (or any
+// request after the sticky backend was dropped or failed) picks a random one.
+func (r *RoundRobinRunner) pickBackend() (BackendModel, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	group := r.pool.group(r.supportsImages)
+	if len(group) == 0 {
+		return BackendModel{}, false
+	}
+	// Stick with the current backend as long as it is still served by the
+	// pool (a refresh may have dropped it).
+	if r.backend != nil {
+		for _, m := range group {
+			if m.ID == r.backend.ID && m.BaseURL == r.backend.BaseURL {
+				r.backend = &m
+				return m, true
+			}
+		}
+		r.backend = nil
+	}
+	// Random initial/failover pick, skipping known-failed backends. When every
+	// backend has failed, drop the exclusions and try the full group again.
+	candidates := group
+	if len(r.failed) > 0 {
+		candidates = nil
+		for _, m := range group {
+			if _, bad := r.failed[backendKey(m)]; !bad {
+				candidates = append(candidates, m)
+			}
+		}
+		if len(candidates) == 0 {
+			r.failed = nil
+			candidates = group
+		}
+	}
+	m := candidates[rand.IntN(len(candidates))]
+	r.backend = &m
+	return m, true
+}
+
+// markFailed records a backend error so the next request re-picks.
+func (r *RoundRobinRunner) markFailed(m BackendModel) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.failed == nil {
+		r.failed = map[string]struct{}{}
+	}
+	r.failed[backendKey(m)] = struct{}{}
+	if r.backend != nil && r.backend.ID == m.ID && r.backend.BaseURL == m.BaseURL {
+		r.backend = nil
+	}
+}
+
+// Stream streams through a client configured with the current backend's
+// base_url and api_key. A failed request is marked so the next request moves
+// to a different backend; caller-side cancellations do not count as backend
+// failure.
 func (r *RoundRobinRunner) Stream(ctx context.Context, req *llm.Request, h llm.Handlers) error {
 	if r.pool == nil {
-		return fmt.Errorf("round-robin runner has no backend pool")
+		return fmt.Errorf("backend runner has no backend pool")
 	}
-	backend, ok := r.pool.pick(r.supportsImages)
+	backend, ok := r.pickBackend()
 	if !ok {
 		return fmt.Errorf("model pool empty")
 	}
-	r.lastIndex.Store(backend.Index)
-	slog.Info("round-robin backend picked", "index", backend.Index)
+	slog.Info("backend picked", "index", backend.Index, "id", backend.ID)
 	req2 := *req
 	req2.Model = backend.ID
 	client := llm.New(backend.BaseURL, backend.APIKey, r.opts...)
-	return client.Stream(ctx, &req2, h)
+	err := client.Stream(ctx, &req2, h)
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		r.markFailed(backend)
+	}
+	return err
 }
 
 // boolPtr returns a pointer to b. Used for the *bool provider fields.

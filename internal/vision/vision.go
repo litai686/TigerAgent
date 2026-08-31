@@ -64,7 +64,7 @@ var supportedMimes = map[string]bool{
 }
 
 // Describe 读取并降采样图片，调用配置的多模态模型，返回文本描述。
-// cfg 可为 nil：此时使用内置 admAgent/admImage-model（图片后端池 round-robin）。
+// cfg 可为 nil：此时使用内置 admAgent/admImage-model（图片后端池随机选择一个）。
 func Describe(ctx context.Context, cfg *config.ConfigStore, imagePath, hint string) (string, error) {
 	if hint == "" {
 		hint = "无"

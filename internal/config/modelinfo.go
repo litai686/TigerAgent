@@ -37,9 +37,9 @@ type ModelInfo struct {
 	CanReason bool `json:"can_reason,omitempty"`
 
 	// BackendPool marks a display model backed by the remote backend pool.
-	// Non-nil means requests for this model are round-robined across the
-	// pool (see RoundRobinRunner). Locally configured models always have a
-	// nil pool and are served exactly as configured.
+	// Non-nil means requests for this model are served by the pool with one
+	// sticky random backend per client (see RoundRobinRunner). Locally
+	// configured models always have a nil pool and are served as configured.
 	BackendPool *BackendPool `json:"-"`
 	// Disabled marks a display model whose backend group is currently empty.
 	// It stays visible in menus but must not be selected.
