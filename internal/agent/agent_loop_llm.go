@@ -117,7 +117,7 @@ const outputDegradationWindowChars = 2048
 // maxReasoningOverrunRetries is how many times a single turn may recover from
 // a reasoning overrun (soft-cap trip or a max_tokens truncation with zero
 // output) via a nudge retry before the turn is ended.
-const maxReasoningOverrunRetries = 1
+const maxReasoningOverrunRetries = 2
 
 // maxStreamInterruptRetries is how many times a turn may re-queue a step whose
 // SSE stream was cut short (connection reset, idle timeout, proxy drop) before
@@ -133,12 +133,14 @@ const maxStreamInterruptRetries = 2
 const thinkingNotifyInterval = 60 * time.Second
 
 // emptyTextNudgeAfter is how long a step may stream reasoning with zero
-// usable output before the loop aborts it and retries once with a nudge. It
+// usable output before the loop aborts it and retries with a nudge. It
 // bounds the degenerate "all output goes to thinking" case that otherwise
 // renders as an endless blank bubble (e.g. a thinking model on an oversized
 // long context). Generous on purpose: legitimate deep thinking regularly
-// takes 60-90s before the first text token.
-const emptyTextNudgeAfter = 120 * time.Second
+// takes well over a minute before the first text token, and most providers'
+// per-turn reasoning caps land comfortably below this value (so reaching it
+// almost always means the model is genuinely stuck, not still thinking).
+const emptyTextNudgeAfter = 300 * time.Second
 
 // reasoningOverrunThreshold maps the reasoning effort applied to this run to
 // the maximum chars of output (reasoning + text) a single step may stream
