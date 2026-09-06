@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"html/template"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
@@ -67,22 +65,6 @@ func GetSupportsImagesFromContext(ctx context.Context) bool {
 // GetModelNameFromContext retrieves the model name from the context.
 func GetModelNameFromContext(ctx context.Context) string {
 	return getContextValue(ctx, ModelNameContextKey, "")
-}
-
-// visionExecutable returns the full path to the admAgent binary so the model
-// can run the vision subcommand. In server mode the sidecar binary is not on
-// PATH, so a bare `admAgent` would fail with "command not found". Fall back to
-// the bare name when os.Executable fails (e.g. tests).
-func visionExecutable() string {
-	if testing.Testing() {
-		return "admAgent"
-	}
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		// Windows 反斜杠会被 bash 当转义符吞掉导致 "not found"（exit 127），
-		// 统一转正斜杠，模型在 shell 中原样执行即可
-		return filepath.ToSlash(exe)
-	}
-	return "admAgent"
 }
 
 // NewPermissionDeniedResponse returns a tool response indicating the user

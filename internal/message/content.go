@@ -538,10 +538,10 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			})
 		}
 		text = PromptWithTextAttachments(text, textAttachments)
-		// 历史图片缓存路径提示：base64 不逐轮重放（避免上下文爆炸性增长），
-		// 模型需要再次查看原图时（用户再次要求 / 上次识别效果不理想）可执行
-		// vision 命令对本地缓存重新识别。缓存被会话附件上限清理后不再提示，
-		// 否则模型会对已不存在的文件执行 vision 拿到报错。
+		// 历史图片缓存占位提示：base64 不逐轮重放（避免上下文膨胀），图片
+		// Data 落库恒为空、路径随消息持久化；模型需要再次引用该图片时只能
+		// 由用户重新发送（vision 子命令已删除），此处仅保留轻量占位避免
+		// 纯图片消息重放成空 content（部分 LLM API 拒绝）。
 		for _, content := range m.BinaryContent() {
 			if IsTextMime(content.MIMEType) || len(content.Data) > 0 || content.Path == "" {
 				continue
@@ -552,8 +552,8 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			if _, err := os.Stat(content.Path); err != nil {
 				continue
 			}
-			hint := fmt.Sprintf("[图片 '%s' 已缓存于 %s，本次请求若已直接附上该图则无需处理；仅当看不到原图且需要再次查看时执行 %s 重新识别]",
-				filepath.Base(content.Path), filepath.ToSlash(content.Path), VisionCommand(content.Path))
+			hint := fmt.Sprintf("[图片 '%s' 已发送（历史轮次，缓存于 %s）；如需再次识别请由用户重新发送图片]",
+				filepath.Base(content.Path), filepath.ToSlash(content.Path))
 			if text != "" {
 				text += "\n" + hint
 			} else {
@@ -577,9 +577,9 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			if IsTextMime(content.MIMEType) {
 				continue
 			}
-			// 历史图片 Data 恒为空（落盘路径模式，见 ingestAttachments /
-			// createUserMessage）：不构造空 FilePart（否则模型会收到空的
-			// data:image 部分），识别路径提示已在上方文本中注入。
+// 历史图片 Data 恒为空（落盘路径模式，见 ingestAttachments /
+		// createUserMessage）：不构造空 FilePart（否则模型会收到空的
+		// data:image 部分），识别已在服务端 ingest 时直调处理。
 			if len(content.Data) == 0 {
 				continue
 			}

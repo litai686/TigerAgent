@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 
 	"github.com/admAgent/admAgent/internal/agent/tools/mcp"
@@ -133,22 +132,10 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 
 	switch result.Type {
 	case "image", "media":
-		// 统一视觉链路：MCP 返回的图片一律落盘后引导走 admAgent vision 识别，
-		// 不再直接内联 media 给主模型（与附件/view 的图片处理保持一致）。
-		tmp, err := os.CreateTemp("", "adm-mcp-image-*")
-		if err != nil {
-			return fantasy.NewTextErrorResponse("failed to save MCP image for vision bridge: " + err.Error()), nil
-		}
-		tmpPath := tmp.Name()
-		if _, werr := tmp.Write(result.Data); werr != nil {
-			tmp.Close()
-			os.Remove(tmpPath)
-			return fantasy.NewTextErrorResponse("failed to save MCP image for vision bridge: " + werr.Error()), nil
-		}
-		tmp.Close()
-		return fantasy.NewTextErrorResponse(fmt.Sprintf(
-			"MCP returned an image (saved to %s). Analyze it via the vision bridge: run this exact command as-is `%s vision %q` (do not construct or guess the executable path yourself), then continue based on the description.",
-			tmpPath, visionExecutable(), tmpPath)), nil
+		// MCP 返回图片：不内联 media，也不再有 vision 子命令可引导。
+		// 直接返回错误文本，提示用户改以附件发送图片。
+		return fantasy.NewTextErrorResponse(
+			"MCP returned an image that cannot be displayed to a text-only model. Ask the user to send the image as an attachment if recognition is needed."), nil
 	default:
 		return fantasy.NewTextResponse(result.Content), nil
 	}

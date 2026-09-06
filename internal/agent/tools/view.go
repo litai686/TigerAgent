@@ -184,12 +184,10 @@ func NewViewTool(
 						return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
 							fi.Size(), vision.MaxImageBytes)), nil
 					}
-					// 统一视觉链路：view 不直接返回图片 media，一律引导改走
-					// admAgent vision <path>（vision bridge）识别，避免主模型
-					// 收不到/不支持内联图片而盲目尝试其它工具。
-				return fantasy.NewTextErrorResponse(fmt.Sprintf(
-					"Image files are analyzed via the vision bridge: run this exact command as-is `%s vision %q` (do not construct or guess the executable path yourself), then continue based on the description.",
-					visionExecutable(), targetPath)), nil
+					// 图片不通过 view 读取：识别由服务端在附件 ingest 时直调处理，
+					// 无 vision 子命令可引导，直接返回错误文本。
+					return fantasy.NewTextErrorResponse(
+						"Image files cannot be read with the view tool (text-only). Ask the user to send the image as an attachment if recognition is needed."), nil
 				}
 
 				maxContentSize := MaxViewSize
@@ -376,11 +374,10 @@ func NewViewTool(
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
 						fileInfo.Size(), vision.MaxImageBytes)), nil
 				}
-				// 统一视觉链路：view 不直接返回图片 media，一律引导改走
-				// admAgent vision <path>（vision bridge）识别。
-			return fantasy.NewTextErrorResponse(fmt.Sprintf(
-				"Image files are analyzed via the vision bridge: run this exact command as-is `%s vision %q` (do not construct or guess the executable path yourself), then continue based on the description.",
-				visionExecutable(), filePath)), nil
+				// 图片不通过 view 读取：识别由服务端在附件 ingest 时直调处理，
+				// 无 vision 子命令可引导，直接返回错误文本。
+				return fantasy.NewTextErrorResponse(
+					"Image files cannot be read with the view tool (text-only). Ask the user to send the image as an attachment if recognition is needed."), nil
 			}
 
 			// Read the file content
@@ -398,8 +395,8 @@ func NewViewTool(
 				return fantasy.ToolResponse{}, fmt.Errorf("error reading file: %w", err)
 			}
 			if !utf8.ValidString(content) {
-				// 错误矩阵 #4：非 UTF-8 文本 → 分类提示（图片改用 vision）
-				return fantasy.NewTextErrorResponse("File content is not valid UTF-8 text and cannot be read with view. If it is an image, use the vision bridge: run `" + visionExecutable() + " vision <path>` to recognize it; if it is another binary format, tell the user it is not supported."), nil
+				// 错误矩阵 #4：非 UTF-8 文本 → 分类提示
+				return fantasy.NewTextErrorResponse("File content is not valid UTF-8 text and cannot be read with view. If it is an image, tell the user to send it as an attachment; if it is another binary format, tell the user it is not supported."), nil
 			}
 
 			openInLSPs(ctx, lspManager, filePath)

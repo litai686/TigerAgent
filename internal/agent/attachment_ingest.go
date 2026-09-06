@@ -21,8 +21,7 @@ import (
 //     FilePath；路径可用 → 直接复用，不重复写盘。路径随 user 消息持久化
 //     （历史轮次仍可见）；文本附件保持路径模式（前端落盘传 path）。
 //   - 主模型 supports_images=true：当轮图片 base64 内联给模型（wire-only，
-//     不落库），后续轮次上下文不含 base64，需要时模型可对本地缓存路径
-//     执行 admAgent vision <path> 再次识别；
+//     不落库），后续轮次上下文不含 base64；
 //   - 主模型 supports_images=false：服务端进程内直接调用多模态模型识别图片
 //     （describe 注入点，生产为 vision.Describe），把文字描述注入
 //     <system_info>，模型无需执行任何命令。hint 取当轮用户 prompt（截断

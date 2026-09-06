@@ -448,9 +448,9 @@ func TestDiscoverBuiltin(t *testing.T) {
 	require.True(t, foundHooks, "admAgent-hooks builtin skill not found")
 
 	// 回归：vision-bridge 已删除（主模型支持图片时 base64 内联；纯文本主模型由
-	// 服务端直调多模态模型识别、描述注入 <system_info>，不再需要 skill）。
-	// 若有人恢复该 skill，此测试报警——它的描述会诱导多模态主模型冗余执行
-	// admAgent vision 命令。
+	// 服务端直调多模态模型识别、描述注入 <system_info>，不再需要 skill，且
+	// vision 子命令已不存在）。
+	// 若有人恢复该 skill，此测试报警——它的描述会诱导主模型执行不存在的命令。
 	for _, s := range discovered {
 		if s.Name == "vision-bridge" {
 			t.Errorf("vision-bridge skill must not exist (deleted; see attachment_ingest.go)")

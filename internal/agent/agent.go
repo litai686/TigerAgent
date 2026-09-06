@@ -1844,9 +1844,9 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 	parts := []message.ContentPart{message.TextContent{Text: text}}
 	var attachmentParts []message.ContentPart
 	for _, attachment := range call.Attachments {
-		// 统一视觉链路：图片附件持久化时只存 Path，不内联 Data：
-		// 图片识别统一走 vision bridge（<exe> vision <path>），模型对图的
-		// 文字描述已作为 assistant 文本留存，足以跨轮记忆。
+		// 图片附件持久化时只存 Path，不内联 Data（避免逐轮重放 base64）：
+		// 识别由服务端在附件 ingest 时直调，文字描述已作为 assistant 文本留存，
+		// 足以跨轮记忆。
 		data := attachment.Content
 		if strings.HasPrefix(attachment.MimeType, "image/") {
 			data = nil
@@ -2135,8 +2135,8 @@ If not, please feel free to ignore. Again do not mention this message to the use
 		aiMsgs := m.ToAIMessage()
 		// 历史图片不携带 FilePart：落库的图片附件 Data 恒为空（见
 		// ingestAttachments / createUserMessage），ToAIMessage 不会构造
-		// FilePart，只会在历史消息文本里追加本地缓存路径提示（可再次
-		// vision 识别）。此处 filterFileParts 为纯防御性兜底（幂等）。
+		// FilePart，只追加轻量占位提示（vision 子命令已删除，不能再次
+		// 本地识别）。此处 filterFileParts 为纯防御性兜底（幂等）。
 		for i := range aiMsgs {
 			if aiMsgs[i].Role == fantasy.MessageRoleUser {
 				aiMsgs[i].Content = filterFileParts(aiMsgs[i].Content)
@@ -2147,8 +2147,7 @@ If not, please feel free to ignore. Again do not mention this message to the use
 
 	// 历史轮次图片一律不重放 base64（files 仅承载当轮 tool-result 媒体与
 	// call.InlineFiles，见 Run 里 files = append(files, call.InlineFiles...)）；
-	// 需要再次查看原图时，模型按历史 user 消息中的缓存路径提示执行
-	// `<exe> vision <path>` 做二次识别。
+	// 需要再次查看原图时需由用户重新发送图片（vision 子命令已删除）。
 	return history, nil
 }
 

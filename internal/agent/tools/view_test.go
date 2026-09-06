@@ -179,7 +179,7 @@ func TestViewToolBlocksOversizedReturnedSections(t *testing.T) {
 	require.Contains(t, resp.Content, "Content section is too large")
 }
 
-func TestViewToolGuidesImageToVisionBridge(t *testing.T) {
+func TestViewToolRejectsImages(t *testing.T) {
 	t.Parallel()
 
 	workingDir := t.TempDir()
@@ -189,15 +189,15 @@ func TestViewToolGuidesImageToVisionBridge(t *testing.T) {
 
 	tool := newViewToolForTest(workingDir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
-	// 统一视觉链路：无论模型是否支持图片，view 一律引导走 admAgent vision
 	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
 	resp := runViewTool(t, tool, ctx, ViewParams{
 		FilePath: filePath,
 	})
 
-	require.True(t, resp.IsError, "image view should be routed to vision bridge")
-	require.Contains(t, resp.Content, "vision bridge")
-	require.Contains(t, resp.Content, "admAgent vision")
+	// 图片不通过 view 读取（识别由服务端在附件 ingest 时直调处理），
+	// 直接返回错误文本，不再引导任何识别命令。
+	require.True(t, resp.IsError, "image view should be rejected")
+	require.Contains(t, resp.Content, "send the image as an attachment")
 }
 
 func TestViewToolRejectsImagesOver20MB(t *testing.T) {

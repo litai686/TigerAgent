@@ -1,7 +1,8 @@
-// Package vision implements the admAgent vision subcommand: reading an image
+// Package vision implements server-side image recognition: reading an image
 // file, downscaling it, and sending it to a configured multimodal model to
 // obtain a concise text description. It is the "vision bridge" that lets a
-// text-only main model "see" image attachments via `admAgent vision <path>`.
+// text-only main model "see" image attachments; the agent loop calls Describe
+// directly at attachment ingest time (no subcommand involved).
 package vision
 
 import (
