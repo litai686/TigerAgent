@@ -34,6 +34,7 @@ import (
 	"github.com/admAgent/admAgent/internal/session"
 	"github.com/admAgent/admAgent/internal/skills"
 	"github.com/admAgent/admAgent/internal/undo"
+	"github.com/admAgent/admAgent/internal/vision"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/qjebbs/go-jsons"
@@ -249,14 +250,28 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 	// 统一附件处理（落盘缓存 + 按主模型能力的双路径图片识别）：
 	//   - Content 非空的附件（桌面端图片 base64 / TUI 等）统一落盘缓存；
 	//   - 图片附件按模型能力分流：supportsImages=true → 当轮 base64 内联
-	//     （wire-only 走 inlineFiles，不落库）；false → 注入 vision 命令引导
-	//     （vision bridge，模型执行 <exe> vision <path> 拿到文字描述）。
+	//     （wire-only 走 inlineFiles，不落库）；false → 服务端进程内直调
+	//     多模态模型识别（hint 取当轮 prompt），描述注入 <system_info>。
 	// 全部附件路径注入 system_info 读取引导（文本 → view）。
 	var attachHint string
 	var inlineFiles []fantasy.FilePart
 	if len(attachments) > 0 {
+		// 纯文本主模型 + 图片：识别需调 B 模型（有耗时），先发进度提示让前端
+		// 显示“正在识别图片…”（复用 thinking 事件通道，前端零改动）。
+		if !model.ModelInfo.SupportsImages && hasImageAttachments(attachments) {
+			c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+				SessionID: sessionID,
+				Type:      notify.TypeAgentThinking,
+				Message:   "正在识别图片…",
+			})
+		}
 		dataDir := c.cfg.Config().Options.DataDirectory
-		attachments, attachHint, inlineFiles = ingestAttachments(dataDir, sessionID, attachments, model.ModelInfo.SupportsImages)
+		attachments, attachHint, inlineFiles = ingestAttachments(
+			ctx, dataDir, sessionID, attachments,
+			model.ModelInfo.SupportsImages, prompt,
+			func(ctx context.Context, path, hint string) (string, error) {
+				return vision.Describe(ctx, c.cfg, path, hint)
+			})
 		if attachHint != "" {
 			prompt = prompt + "\n\n" + attachHint
 		}

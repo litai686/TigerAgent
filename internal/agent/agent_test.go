@@ -693,7 +693,7 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	require.Contains(t, text.Text, "important notes")
 
 	// 统一视觉链路：无论 supportsImages 取值，图片附件一律从历史剥离
-	// （识别统一走 vision bridge，见 ingestAttachments 注入的引导）。
+	// （识别由服务端直调 describe / base64 内联，见 ingestAttachments）。
 	history, _ = agent.preparePrompt(ctx, msgs)
 	require.Len(t, history, 2)
 	require.Len(t, history[1].Content, 1)

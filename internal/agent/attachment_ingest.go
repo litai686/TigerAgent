@@ -1,15 +1,18 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/message"
+	"golang.org/x/sync/errgroup"
 )
 
 // 附件统一处理（落盘缓存 + 按主模型能力的双路径图片识别）：
@@ -20,19 +23,35 @@ import (
 //   - 主模型 supports_images=true：当轮图片 base64 内联给模型（wire-only，
 //     不落库），后续轮次上下文不含 base64，需要时模型可对本地缓存路径
 //     执行 admAgent vision <path> 再次识别；
-//   - 主模型 supports_images=false：图片走 admAgent vision <path>（vision
-//     bridge）识别，注入完整识别命令引导（现状不变）；
+//   - 主模型 supports_images=false：服务端进程内直接调用多模态模型识别图片
+//     （describe 注入点，生产为 vision.Describe），把文字描述注入
+//     <system_info>，模型无需执行任何命令。hint 取当轮用户 prompt（截断
+//     maxDescribeHintRunes 字，空则默认 defaultDescribeHint）；识别失败按
+//     错误矩阵降级为提示，不让单图失败拖垮整轮；
 //   - 收集全部附件路径 + 按类型分类的读取引导，注入 <system_info>。
 //
 // 附件文件保留至 session 生命周期（不能 run 结束时删除，否则历史轮次路径失效）；
 // session 删除时由 workspace.DeleteSession 清理；每 session 有数量/大小上限，超限清理最旧。
 
-// 每 session 附件上限
+// 每 session 附件上限 / 图片服务端直调识别参数
 const (
 	maxSessionAttachments = 50
 	maxSessionAttachBytes = 200 * 1024 * 1024 // 200MB
 	attachmentSubdir      = "attachments"
+
+	// 图片直调识别：单轮数量上限 / 并发上限 / hint 截断长度 / 整体超时
+	// 与桌面端 agent_http_request 的 HTTP 超时（180s）保持一致，
+	// 确保识别在 HTTP 断开前返回或降级，不出现“前端报错、后台继续跑”的错位。
+	maxImagesPerTurn            = 5
+	maxImageDescribeConcurrency = 3
+	maxDescribeHintRunes        = 200
+	describeOverallTimeout      = 180 * time.Second
+	defaultDescribeHint         = "描述图片内容"
 )
+
+// imageDescriber 服务端图片识别注入点：生产传 vision.Describe（绑 cfg），
+// 测试传桩实现。
+type imageDescriber func(ctx context.Context, path, hint string) (string, error)
 
 // safeSessionComponent 把 sessionID 转成安全的目录名（防路径穿越）。
 func safeSessionComponent(s string) string {
@@ -73,7 +92,7 @@ func safeAttachmentName(name string) string {
 // needsPersist 判断附件是否需要由服务端落盘：FilePath 为空（纯 base64 附件）、
 // 非绝对路径（TUI 剪贴板粘贴的虚拟名如 paste_N.png、相对路径），或路径在磁盘上
 // 不存在（引用了已被删除的临时文件）时，只要带 Content 就统一落盘到 session 附件
-// 目录，保证后续 view/vision 能读到真实文件。filepath.IsAbs 按运行平台规则判断，
+// 目录，保证后续识别能读到真实文件。filepath.IsAbs 按运行平台规则判断，
 // Windows 下 C:\x、C:/x、\\server\share 为绝对路径，C:x 驱动相对路径为相对路径。
 func needsPersist(path string) bool {
 	if path == "" || !filepath.IsAbs(path) {
@@ -97,13 +116,37 @@ func sessionAttachmentDir(dataDir, sessionID string) string {
 	return filepath.Join(dataDir, attachmentSubdir, safeSessionComponent(sessionID))
 }
 
+// hasImageAttachments 判断附件列表里是否含图片（识别前发进度事件用）。
+func hasImageAttachments(attachments []message.Attachment) bool {
+	for i := range attachments {
+		if strings.HasPrefix(attachments[i].MimeType, "image/") {
+			return true
+		}
+	}
+	return false
+}
+
+// describeJob 记录一个待服务端识别的图片附件。
+type describeJob struct {
+	name string
+	path string
+	mime string
+}
+
 // ingestAttachments 统一处理本轮附件的落盘与提示注入：
 //   - Content 非空的附件落盘到 session 附件目录并设置 FilePath（落盘失败按错误矩阵 #2 注入提示）；
 //   - 返回 (处理后的 attachments, 注入 prompt 的 system_info 文本, 当轮内联的图片 FilePart)；
 //   - 图片附件按主模型能力分流：supportsImages=true 时 base64 当轮内联（wire-only
-//     走 inlineFiles），不注入 vision 引导；supportsImages=false 时注入
-//     admAgent vision 完整命令引导（vision bridge，现状不变）。
-func ingestAttachments(dataDir, sessionID string, attachments []message.Attachment, supportsImages bool) ([]message.Attachment, string, []fantasy.FilePart) {
+//     走 inlineFiles），不注入识别引导；supportsImages=false 时服务端直调 describe
+//     识别，描述文本注入 <system_info>（失败降级为错误提示）。
+func ingestAttachments(
+	ctx context.Context,
+	dataDir, sessionID string,
+	attachments []message.Attachment,
+	supportsImages bool,
+	prompt string,
+	describe imageDescriber,
+) ([]message.Attachment, string, []fantasy.FilePart) {
 	if len(attachments) == 0 {
 		return attachments, "", nil
 	}
@@ -111,6 +154,7 @@ func ingestAttachments(dataDir, sessionID string, attachments []message.Attachme
 
 	var hints []string
 	var inlineFiles []fantasy.FilePart
+	var jobs []describeJob
 	for i := range attachments {
 		att := &attachments[i]
 		name := att.FileName
@@ -146,8 +190,8 @@ func ingestAttachments(dataDir, sessionID string, attachments []message.Attachme
 				}
 			}
 			// 2) 主模型支持图片识别？→ 支持：base64 当轮内联给 LLM（落在
-			//    inlineFiles，wire-only 不持久化），不注入 vision 引导；
-			//    supportsImages=false 或内容不可用 → 走下方 vision 引导分支。
+			//    inlineFiles，wire-only 不持久化），不注入识别引导；
+			//    supportsImages=false 或内容不可用 → Content 清空，进入下方分类。
 			if supportsImages && strings.HasPrefix(att.MimeType, "image/") && isUsablePath(att.FilePath) {
 				inlineFiles = append(inlineFiles, fantasy.FilePart{
 					Filename:  name,
@@ -157,8 +201,6 @@ func ingestAttachments(dataDir, sessionID string, attachments []message.Attachme
 				att.Content = nil
 				continue
 			}
-			// 3) 纯文本主模型（或图片不可用）：content 清空，只留路径，由模型按
-			//    下方 vision 引导执行 admAgent vision <path> 识别（现状不变）。
 			att.Content = nil
 			if !isUsablePath(att.FilePath) {
 				// 错误矩阵 #2：落盘失败/路径不可用，模型可见提示
@@ -168,25 +210,23 @@ func ingestAttachments(dataDir, sessionID string, attachments []message.Attachme
 			}
 		}
 
-		// 2) 分类引导（错误矩阵 #1 / #1b / 文本 / 图片）
+		// 3) 分类引导（错误矩阵 #1 / #1b / 文本 / 图片）
 		switch {
 		case message.IsTextMime(att.MimeType):
 			hints = append(hints, fmt.Sprintf(
 				"- 附件 '%s'（%s，路径: %s）: 用 view 工具分段读取（可用 offset/limit 控制行范围），不要一次读完整个文件。",
 				name, mimeOrUnknown(att.MimeType), filepath.ToSlash(att.FilePath)))
 		case strings.HasPrefix(att.MimeType, "image/"):
-			// Vision Bridge：图片走 admAgent vision <path>（message.VisionCommand
-			// 提供完整命令）识别。模型拿到完整命令后执行，用返回的文字描述继续处理。
-			// （多模态主模型场景已在上面内联分支 continue，不走到这里。）
-			// 防御：图片既无 Base64 内容也无可用路径时（极端场景），不生成无效命令。
-			if att.FilePath == "" {
+			// 服务端直调识别：图片不交给模型执行命令，由服务端调用多模态模型
+			// 识别后把文字描述注入 <system_info>。路径不可用时（纯路径附件引用了
+			// 已删除/非法文件）注入错误提示。（多模态主模型场景已在上面内联
+			// 分支 continue，不走到这里。）
+			if !isUsablePath(att.FilePath) {
 				hints = append(hints, fmt.Sprintf(
 					"⚠ 附件 '%s' 保存失败，无法分析。请告知用户重试，不要尝试用工具读取。", name))
 				continue
 			}
-			hints = append(hints, fmt.Sprintf(
-				"- 附件 '%s'（%s，路径: %s）: 请直接原样执行本条给出的完整命令（%s），不要自行拼接或猜测 admAgent 路径/图片路径，识别图片后基于描述内容继续处理。",
-				name, att.MimeType, filepath.ToSlash(att.FilePath), message.VisionCommand(att.FilePath)))
+			jobs = append(jobs, describeJob{name: name, path: att.FilePath, mime: att.MimeType})
 		case att.MimeType == "":
 			// 错误矩阵 #1b：MIME 未知
 			hints = append(hints, fmt.Sprintf(
@@ -200,6 +240,9 @@ func ingestAttachments(dataDir, sessionID string, attachments []message.Attachme
 		}
 	}
 
+	// 4) 并发识别图片，描述按附件顺序追加
+	hints = append(hints, describeImages(ctx, describe, prompt, jobs)...)
+
 	enforceSessionAttachmentCap(sessionDir)
 
 	block := strings.Join(hints, "\n")
@@ -208,6 +251,79 @@ func ingestAttachments(dataDir, sessionID string, attachments []message.Attachme
 	}
 	systemInfo := "<system_info>\n" + block + "\n</system_info>"
 	return attachments, systemInfo, inlineFiles
+}
+
+// describeImages 并发调用图片识别（限并发 maxImageDescribeConcurrency、单轮
+// 上限 maxImagesPerTurn），返回按 jobs 顺序的注入提示行。hint 取当轮用户
+// prompt 截断（空则默认 defaultDescribeHint）。单图失败降级为错误提示，
+// 不影响其它图片，也不影响整轮运行。
+func describeImages(ctx context.Context, describe imageDescriber, prompt string, jobs []describeJob) []string {
+	if len(jobs) == 0 {
+		return nil
+	}
+	out := make([]string, len(jobs))
+	if describe == nil {
+		// 防御：无识别实现时按降级处理，不允许 panic
+		for i, job := range jobs {
+			out[i] = fmt.Sprintf(
+				"⚠ 附件 '%s' 图片识别失败（识别服务未配置）。请直接告知用户图片识别服务暂不可用，建议重新截图上传后重试，不要尝试用工具读取该图片。",
+				job.name)
+		}
+		return out
+	}
+
+	hint := truncateRunes(strings.TrimSpace(prompt), maxDescribeHintRunes)
+	if hint == "" {
+		hint = defaultDescribeHint
+	}
+
+	jobsToRun := jobs
+	var overLimit []describeJob
+	if len(jobs) > maxImagesPerTurn {
+		jobsToRun = jobs[:maxImagesPerTurn]
+		overLimit = jobs[maxImagesPerTurn:]
+	}
+
+	dctx, cancel := context.WithTimeout(ctx, describeOverallTimeout)
+	defer cancel()
+
+	g, gctx := errgroup.WithContext(dctx)
+	g.SetLimit(maxImageDescribeConcurrency)
+	for i, job := range jobsToRun {
+		g.Go(func() error {
+			desc, err := describe(gctx, job.path, hint)
+			switch {
+			case err != nil:
+				out[i] = fmt.Sprintf(
+					"⚠ 附件 '%s' 图片识别失败（%s）。请直接告知用户图片识别服务暂不可用，建议重新截图上传后重试，不要尝试用工具读取该图片。",
+					job.name, err)
+			case strings.TrimSpace(desc) == "":
+				out[i] = fmt.Sprintf(
+					"⚠ 附件 '%s' 图片识别失败（识别模型未返回内容）。请直接告知用户重新截图上传后重试，不要尝试用工具读取该图片。",
+					job.name)
+			default:
+				out[i] = fmt.Sprintf("- 附件 '%s'（%s，路径: %s）: 图片内容描述: %s",
+					job.name, job.mime, filepath.ToSlash(job.path), desc)
+			}
+			return nil
+		})
+	}
+	_ = g.Wait()
+	for _, job := range overLimit {
+		out = append(out, fmt.Sprintf(
+			"⚠ 附件 '%s' 未识别（单轮图片上限 %d 张）。请告知用户分批发送图片。",
+			job.name, maxImagesPerTurn))
+	}
+	return out
+}
+
+// truncateRunes 按 rune 截断字符串（中文等多字节安全）。
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }
 
 // mimeOrUnknown 显示 MIME，空值回退 "unknown"。

@@ -23,9 +23,12 @@ var visionCmd = &cobra.Command{
 	Long: `Describe an image file using the configured multimodal model (agent_vision_model).
 
 Reads the image, downscales it to at most 2048px, sends it to the multimodal
-model, and prints a concise plain-text description to stdout. Used by the
-agent (vision-bridge skill) so a text-only main model can "see" image
-attachments.
+model, and prints a concise plain-text description to stdout.
+
+The main recognition path is handled server-side (attachment ingest calls
+vision.Describe directly and injects the description into the context). This
+subcommand remains as a manual debugging entry point and as the re-recognition
+channel for cached history images (see message/content.go history hints).
 
 Defaults to the built-in admImage-model (random pick across available image
 backends). Override with "agent_vision_model" in admAgent.json:
