@@ -3,6 +3,8 @@ package message
 import (
 	"encoding/base64"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -143,16 +145,21 @@ func BenchmarkPromptWithTextAttachments(b *testing.B) {
 
 // 多模态用户图片持久化时只存 Path、不内联 Data（createUserMessage 行为）：
 // 历史重放 ToAIMessage 对 Data 为空的图片 BinaryContent 不得重建 FilePart，
-// 否则每轮历史图片会被重发、上下文逐轮膨胀。
+// 否则每轮历史图片会被重发、上下文逐轮膨胀。改为注入本地缓存路径提示，
+// 模型需要时可对缓存执行 vision 二次识别。
 func TestToAIMessage_UserImageBinaryContentEmptyDataNotReplayed(t *testing.T) {
 	t.Parallel()
+
+	dir := t.TempDir()
+	img := filepath.Join(dir, "img.png")
+	require.NoError(t, os.WriteFile(img, []byte("PNG"), 0o644))
 
 	msg := &Message{
 		Role: User,
 		Parts: []ContentPart{
 			TextContent{Text: "分析这张图"},
 			// 图片仅保留 Path，Data 为空（与 createUserMessage 多模态图片一致）
-			BinaryContent{Path: "/sess/img.png", MIMEType: "image/png", Data: nil},
+			BinaryContent{Path: img, MIMEType: "image/png", Data: nil},
 		},
 	}
 
@@ -164,4 +171,45 @@ func TestToAIMessage_UserImageBinaryContentEmptyDataNotReplayed(t *testing.T) {
 			t.Fatalf("image with empty Data must not be replayed as FilePart: %+v", p)
 		}
 	}
+	// 历史图片应注入本地缓存路径提示（模型需要时可对缓存执行 vision 二次识别）
+	textPart, ok := messages[0].Content[0].(fantasy.TextPart)
+	require.True(t, ok, "first part should be text")
+	require.Contains(t, textPart.Text, "img.png")
+	require.Contains(t, textPart.Text, "vision")
+	require.Contains(t, textPart.Text, "重新识别")
+	// 纯图片消息（无正文文本）也应注入提示：text 直接等于提示内容
+	msgOnlyImg := &Message{
+		Role: User,
+		Parts: []ContentPart{
+			BinaryContent{Path: filepath.Join(dir, "b.png"), MIMEType: "image/png", Data: nil},
+		},
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.png"), []byte("PNG"), 0o644))
+	messages2 := msgOnlyImg.ToAIMessage()
+	require.Len(t, messages2, 1)
+	tp, ok := messages2[0].Content[0].(fantasy.TextPart)
+	require.True(t, ok, "pure-image message should still carry the replay hint")
+	require.Contains(t, tp.Text, "b.png")
+	require.Contains(t, tp.Text, "vision")
+}
+
+// 缓存被会话附件上限清理后，历史图片不得再注入 vision 提示，
+// 否则模型会对不存在的文件执行识别命令拿到报错。
+func TestToAIMessage_StaleImageCacheSkipsReplayHint(t *testing.T) {
+	t.Parallel()
+
+	msg := &Message{
+		Role: User,
+		Parts: []ContentPart{
+			TextContent{Text: "看下这张图"},
+			BinaryContent{Path: filepath.Join(t.TempDir(), "gone.png"), MIMEType: "image/png", Data: nil},
+		},
+	}
+
+	messages := msg.ToAIMessage()
+	require.Len(t, messages, 1)
+	textPart, ok := messages[0].Content[0].(fantasy.TextPart)
+	require.True(t, ok)
+	require.Equal(t, "看下这张图", textPart.Text)
+	require.NotContains(t, textPart.Text, "vision")
 }

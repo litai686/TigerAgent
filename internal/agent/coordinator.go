@@ -246,13 +246,17 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 
 	model := c.currentAgent.Model()
 
-	// 统一附件处理（Vision Bridge）：Content 非空的附件（TUI 等）落盘为文件、
-	// 全部附件路径注入 system_info 读取引导、图片附件不再因纯文本主模型被丢弃。
-	// 多模态主模型同样注入路径（模型可 view 直读，行为与现状等价）。
+	// 统一附件处理（落盘缓存 + 按主模型能力的双路径图片识别）：
+	//   - Content 非空的附件（桌面端图片 base64 / TUI 等）统一落盘缓存；
+	//   - 图片附件按模型能力分流：supportsImages=true → 当轮 base64 内联
+	//     （wire-only 走 inlineFiles，不落库）；false → 注入 vision 命令引导
+	//     （vision bridge，模型执行 <exe> vision <path> 拿到文字描述）。
+	// 全部附件路径注入 system_info 读取引导（文本 → view）。
 	var attachHint string
+	var inlineFiles []fantasy.FilePart
 	if len(attachments) > 0 {
 		dataDir := c.cfg.Config().Options.DataDirectory
-		attachments, attachHint = ingestAttachments(dataDir, sessionID, attachments)
+		attachments, attachHint, inlineFiles = ingestAttachments(dataDir, sessionID, attachments, model.ModelInfo.SupportsImages)
 		if attachHint != "" {
 			prompt = prompt + "\n\n" + attachHint
 		}
@@ -309,6 +313,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 			RunID:            runID,
 			Prompt:           prompt,
 			Attachments:      attachments,
+			InlineFiles:      inlineFiles,
 			MaxOutputTokens:  maxTokens,
 			ProviderOptions:  mergedOptions,
 			Temperature:      temp,

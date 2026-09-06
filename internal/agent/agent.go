@@ -225,10 +225,14 @@ type SessionAgentCall struct {
 	// reliable completion contract (e.g. non-interactive clients against a
 	// session that may be busy) MUST set it; SessionID alone is
 	// ambiguous when concurrent turns share the same session.
-	RunID            string
-	Prompt           string
-	ProviderOptions  fantasy.ProviderOptions
-	Attachments      []message.Attachment
+	RunID           string
+	Prompt          string
+	ProviderOptions fantasy.ProviderOptions
+	Attachments     []message.Attachment
+	// InlineFiles 当轮内联（wire-only）的图片附件（多模态主模型直接看图）；
+	// 不持久化，下轮不重放。由 coordinator 在 ingestAttachments 按
+	// ModelInfo.SupportsImages 生成。
+	InlineFiles      []fantasy.FilePart
 	MaxOutputTokens  int64
 	Temperature      *float64
 	TopP             *float64
@@ -1055,6 +1059,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}()
 
 	history, files := a.preparePrompt(ctx, msgs)
+	// 当轮图片内联（wire-only）：多模态主模型直接从本请求的 image parts
+	// 看图；通过独立的 wire-only 通道传递，不写入本轮 user 消息的持久化
+	// parts，随轮结束即丢弃、下轮不重放。
+	files = append(files, call.InlineFiles...)
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID)
@@ -2125,8 +2133,10 @@ If not, please feel free to ignore. Again do not mention this message to the use
 			}
 		}
 		aiMsgs := m.ToAIMessage()
-		// 统一视觉链路：任何模型都不从历史消息接收图片 FilePart（图片一律走
-		// admAgent vision 识别，见 ingestAttachments 注入的 <system_info> 引导）。
+		// 历史图片不携带 FilePart：落库的图片附件 Data 恒为空（见
+		// ingestAttachments / createUserMessage），ToAIMessage 不会构造
+		// FilePart，只会在历史消息文本里追加本地缓存路径提示（可再次
+		// vision 识别）。此处 filterFileParts 为纯防御性兜底（幂等）。
 		for i := range aiMsgs {
 			if aiMsgs[i].Role == fantasy.MessageRoleUser {
 				aiMsgs[i].Content = filterFileParts(aiMsgs[i].Content)
@@ -2135,9 +2145,10 @@ If not, please feel free to ignore. Again do not mention this message to the use
 		history = append(history, aiMsgs...)
 	}
 
-	// 统一视觉链路：图片附件不再内联为 image_url（files 恒为空），
-	// 识别统一交给 vision bridge——coordinator 已在 prompt 注入
-	// `<exe> vision <path>` 引导，模型执行后拿到文字描述继续处理。
+	// 历史轮次图片一律不重放 base64（files 仅承载当轮 tool-result 媒体与
+	// call.InlineFiles，见 Run 里 files = append(files, call.InlineFiles...)）；
+	// 需要再次查看原图时，模型按历史 user 消息中的缓存路径提示执行
+	// `<exe> vision <path>` 做二次识别。
 	return history, nil
 }
 

@@ -460,7 +460,7 @@ stepLoop:
 			if _, createErr := a.createUserMessage(genCtx, queued); createErr != nil {
 				return nil, shouldSummarize, createErr
 			}
-			messages = append(messages, a.buildCurrentUserMessage(queued, nil))
+			messages = append(messages, a.wireMessageForFolded(queued))
 		}
 
 		// Compose the request: a SINGLE leading system message (optional
@@ -1491,6 +1491,15 @@ stepLoop:
 		TotalUsage: totalUsage,
 	}
 	return result, shouldSummarize, loopErr
+}
+
+// wireMessageForFolded builds the wire user message for a queued prompt folded
+// into the active turn. It must carry the call's InlineFiles: for a
+// vision-capable main model ingestAttachments already moved the image base64
+// out of the attachment content (and injects no vision guidance), so dropping
+// it here would make a folded-in image completely invisible to the model.
+func (a *sessionAgent) wireMessageForFolded(queued SessionAgentCall) llm.Message {
+	return a.buildCurrentUserMessage(queued, queued.InlineFiles)
 }
 
 // buildCurrentUserMessage turns the current user prompt (plus any image

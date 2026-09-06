@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -536,6 +538,28 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			})
 		}
 		text = PromptWithTextAttachments(text, textAttachments)
+		// 历史图片缓存路径提示：base64 不逐轮重放（避免上下文爆炸性增长），
+		// 模型需要再次查看原图时（用户再次要求 / 上次识别效果不理想）可执行
+		// vision 命令对本地缓存重新识别。缓存被会话附件上限清理后不再提示，
+		// 否则模型会对已不存在的文件执行 vision 拿到报错。
+		for _, content := range m.BinaryContent() {
+			if IsTextMime(content.MIMEType) || len(content.Data) > 0 || content.Path == "" {
+				continue
+			}
+			if !strings.HasPrefix(content.MIMEType, "image/") {
+				continue
+			}
+			if _, err := os.Stat(content.Path); err != nil {
+				continue
+			}
+			hint := fmt.Sprintf("[图片 '%s' 已缓存于 %s，本次请求若已直接附上该图则无需处理；仅当看不到原图且需要再次查看时执行 %s 重新识别]",
+				filepath.Base(content.Path), filepath.ToSlash(content.Path), VisionCommand(content.Path))
+			if text != "" {
+				text += "\n" + hint
+			} else {
+				text = hint
+			}
+		}
 		// Include bang-mode shell commands as context for the agent.
 		for _, sc := range m.ShellCommands() {
 			shellText := fmt.Sprintf("$ %s\n%s\n(exit code %d)", sc.Command, ansi.Strip(sc.Output), sc.ExitCode)
@@ -553,9 +577,9 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			if IsTextMime(content.MIMEType) {
 				continue
 			}
-			// 统一视觉链路：附件已落盘、Data 为空，历史轮次同样不构造
-			// 空 FilePart（否则模型会收到空的 data:image 部分），图片识别
-			// 统一由 ingestAttachments 注入的 system_info 引导走 admAgent vision。
+			// 历史图片 Data 恒为空（落盘路径模式，见 ingestAttachments /
+			// createUserMessage）：不构造空 FilePart（否则模型会收到空的
+			// data:image 部分），识别路径提示已在上方文本中注入。
 			if len(content.Data) == 0 {
 				continue
 			}

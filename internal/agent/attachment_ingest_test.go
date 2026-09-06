@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -36,7 +37,7 @@ func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 		{FileName: "paste_1.png", MimeType: "image/png", FilePath: "paste_1.png", Content: []byte("PNGDATA2")},
 	}
 
-	got, hint := ingestAttachments(dataDir, "sess-1", attachments)
+	got, hint, _ := ingestAttachments(dataDir, "sess-1", attachments, false)
 
 	if len(got) != 4 {
 		t.Fatalf("want 4 attachments, got %d", len(got))
@@ -98,7 +99,7 @@ func TestIngestAttachments_VirtualClipboardPathPersisted(t *testing.T) {
 		{FileName: "paste_1.png", MimeType: "image/png", FilePath: "paste_1.png", Content: []byte("PNGDATA")},
 	}
 
-	got, hint := ingestAttachments(dataDir, "sess-1", attachments)
+	got, hint, _ := ingestAttachments(dataDir, "sess-1", attachments, false)
 
 	if len(got) != 1 {
 		t.Fatalf("want 1 attachment, got %d", len(got))
@@ -127,7 +128,7 @@ func TestIngestAttachments_NonexistentAbsolutePathPersisted(t *testing.T) {
 		{FileName: "gone.png", MimeType: "image/png", FilePath: deadPath, Content: []byte("PNGDATA")},
 	}
 
-	got, _ := ingestAttachments(dataDir, "sess-1", attachments)
+	got, _, _ := ingestAttachments(dataDir, "sess-1", attachments, false)
 
 	wantDir := filepath.Join(dataDir, "attachments", "sess-1")
 	if !strings.HasPrefix(got[0].FilePath, wantDir+string(os.PathSeparator)) {
@@ -138,14 +139,14 @@ func TestIngestAttachments_NonexistentAbsolutePathPersisted(t *testing.T) {
 	}
 }
 
-func TestIngestAttachments_AllModelsUseVisionBridge(t *testing.T) {
+// 纯文本主模型（supportsImages=false）：图片清空 Content + 注入 vision 引导
+// + 落盘缓存（vision bridge，现状）。
+func TestIngestAttachments_TextModelForcesVisionBridge(t *testing.T) {
 	dataDir := t.TempDir()
 	attachments := []message.Attachment{
 		tuiImageAttachment("shot.png", []byte("PNGDATA")),
 	}
-	// 统一视觉链路：图片一律注入 vision 引导、清空 Content（不再内联 image_url，
-	// 也不再区分主模型是否多模态）。
-	got, hint := ingestAttachments(dataDir, "sess-1", attachments)
+	got, hint, inlineFiles := ingestAttachments(dataDir, "sess-1", attachments, false)
 	if hint == "" {
 		t.Errorf("hint should contain vision guidance, got empty")
 	}
@@ -154,6 +155,155 @@ func TestIngestAttachments_AllModelsUseVisionBridge(t *testing.T) {
 	}
 	if len(got) != 1 || len(got[0].Content) != 0 {
 		t.Errorf("image Content should be cleared (no inlining), got: %+v", got)
+	}
+	if len(inlineFiles) != 0 {
+		t.Errorf("text model should not produce inlineFiles, got %d", len(inlineFiles))
+	}
+	if got[0].FilePath == "" {
+		t.Errorf("image should be cached to disk")
+	}
+}
+
+// 多模态主模型（supportsImages=true）：base64 当轮内联（inlineFiles，wire-only
+// 不落库）、不注入 vision 引导、仍落盘缓存（供后续轮次二次识别）。
+func TestIngestAttachments_VisionModelInlinesContent(t *testing.T) {
+	dataDir := t.TempDir()
+	attachments := []message.Attachment{
+		tuiImageAttachment("shot.png", []byte("PNGDATA")),
+	}
+	got, hint, inlineFiles := ingestAttachments(dataDir, "sess-1", attachments, true)
+	if len(inlineFiles) != 1 {
+		t.Fatalf("want 1 inline file, got %d", len(inlineFiles))
+	}
+	if !bytes.Equal(inlineFiles[0].Data, []byte("PNGDATA")) {
+		t.Errorf("inline data mismatch: %q", inlineFiles[0].Data)
+	}
+	if inlineFiles[0].MediaType != "image/png" {
+		t.Errorf("inline mime mismatch: %s", inlineFiles[0].MediaType)
+	}
+	if hint != "" {
+		t.Errorf("vision model should not get vision hint, got: %s", hint)
+	}
+	if len(got) != 1 || len(got[0].Content) != 0 {
+		t.Errorf("content should be cleared (not persisted), got: %+v", got)
+	}
+	if got[0].FilePath == "" {
+		t.Errorf("image should still be cached to disk")
+	}
+	if _, err := os.Stat(got[0].FilePath); err != nil {
+		t.Errorf("cached file missing: %v", err)
+	}
+}
+
+// 下轮重放：同一附件（FilePath 已存在、Content 空）→ 不重放 base64（无新
+// inlineFiles），识别回退 vision 引导（模型需要时对本地缓存执行 vision 命令
+// 二次识别，即"再次识别"入口）。
+func TestIngestAttachments_VisionModelInlinesContent_OnlyThisTurn(t *testing.T) {
+	dataDir := t.TempDir()
+	attachments := []message.Attachment{
+		tuiImageAttachment("shot.png", []byte("PNGDATA")),
+	}
+	got, _, inlineFiles := ingestAttachments(dataDir, "sess-1", attachments, true)
+	if len(inlineFiles) != 1 {
+		t.Fatalf("first ingest should inline, got %d", len(inlineFiles))
+	}
+	// 模拟下轮：客户端只传 file_path（Content 空）
+	next := []message.Attachment{
+		{FileName: "shot.png", MimeType: "image/png", FilePath: got[0].FilePath},
+	}
+	_, hint2, inline2 := ingestAttachments(dataDir, "sess-1", next, true)
+	if len(inline2) != 0 {
+		t.Errorf("second ingest should not inline (no base64), got %d", len(inline2))
+	}
+	if !strings.Contains(hint2, "vision") {
+		t.Errorf("second ingest should fall back to vision guidance for re-recognition, got: %s", hint2)
+	}
+}
+
+// 混合附件：多模态模型下图片进 inlineFiles、文本走 view 引导，均落盘。
+func TestIngestAttachments_MixedAttachmentsVisionModel(t *testing.T) {
+	dataDir := t.TempDir()
+	attachments := []message.Attachment{
+		tuiImageAttachment("shot.png", []byte("PNGDATA")),
+		{FileName: "notes.txt", MimeType: "text/plain", Content: []byte("hello")},
+	}
+	got, hint, inlineFiles := ingestAttachments(dataDir, "sess-1", attachments, true)
+	if len(inlineFiles) != 1 {
+		t.Fatalf("want 1 inline file, got %d", len(inlineFiles))
+	}
+	if !strings.Contains(hint, "view 工具分段读取") || !strings.Contains(hint, "notes.txt") {
+		t.Errorf("text guidance missing: %s", hint)
+	}
+	if strings.Contains(hint, "vision") {
+		t.Errorf("vision model should not get vision guidance, got: %s", hint)
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 2 attachments, got %d", len(got))
+	}
+	for i := range got {
+		if got[i].FilePath == "" {
+			t.Errorf("attachment %d not persisted", i)
+		}
+	}
+}
+
+// 粘贴场景：FilePath 真实存在 + base64 → 不重复写盘（保留原路径）、仍内联。
+func TestIngestAttachments_VisionModelExistingPathInline(t *testing.T) {
+	dataDir := t.TempDir()
+	existing := filepath.Join(t.TempDir(), "already.png")
+	if err := os.WriteFile(existing, []byte("ORIGINAL"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	attachments := []message.Attachment{
+		{FileName: "already.png", MimeType: "image/png", FilePath: existing, Content: []byte("COMPRESSED")},
+	}
+	got, _, inlineFiles := ingestAttachments(dataDir, "sess-1", attachments, true)
+	if got[0].FilePath != existing {
+		t.Errorf("existing path should be kept, got %q want %q", got[0].FilePath, existing)
+	}
+	if len(inlineFiles) != 1 || string(inlineFiles[0].Data) != "COMPRESSED" {
+		t.Errorf("should inline the base64 content, got %+v", inlineFiles)
+	}
+}
+
+// 极端：supportsImages=true 但 Content 为空（纯路径兼容场景）→ 回退 vision 引导。
+func TestIngestAttachments_VisionModelEmptyContentFallsBack(t *testing.T) {
+	dataDir := t.TempDir()
+	existing := filepath.Join(t.TempDir(), "x.png")
+	if err := os.WriteFile(existing, []byte("X"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	attachments := []message.Attachment{
+		{FileName: "x.png", MimeType: "image/png", FilePath: existing},
+	}
+	_, hint, inlineFiles := ingestAttachments(dataDir, "sess-1", attachments, true)
+	if len(inlineFiles) != 0 {
+		t.Errorf("no base64 → no inline, got %d", len(inlineFiles))
+	}
+	if !strings.Contains(hint, "vision") {
+		t.Errorf("should fall back to vision guidance, got: %s", hint)
+	}
+}
+
+// 极端：图片既无 Content 也无 FilePath → 不生成无效 vision 命令，
+// 注入错误矩阵 #2 提示（附件保存失败）。
+func TestIngestAttachments_ImageWithNoContentNoPath(t *testing.T) {
+	dataDir := t.TempDir()
+	attachments := []message.Attachment{
+		{FileName: "ghost.png", MimeType: "image/png"},
+	}
+	got, hint, inlineFiles := ingestAttachments(dataDir, "sess-1", attachments, true)
+	if len(inlineFiles) != 0 {
+		t.Errorf("no content → no inline, got %d", len(inlineFiles))
+	}
+	if !strings.Contains(hint, "保存失败") {
+		t.Errorf("should report save failure instead of an invalid vision command, got: %s", hint)
+	}
+	if strings.Contains(hint, "vision") {
+		t.Errorf("must not emit a vision command with an empty path, got: %s", hint)
+	}
+	if len(got) != 1 {
+		t.Fatalf("want 1 attachment, got %d", len(got))
 	}
 }
 
@@ -168,7 +318,7 @@ func TestIngestAttachments_VisionCommandCopyPasteSafe(t *testing.T) {
 	attachments := []message.Attachment{
 		{FileName: "shot.png", MimeType: "image/png", FilePath: rawPath},
 	}
-	_, hint := ingestAttachments(dataDir, "sess-1", attachments)
+	_, hint, _ := ingestAttachments(dataDir, "sess-1", attachments, false)
 
 	// Windows：反斜杠必须被转成正斜杠，否则 bash 吞掉 → exit 127
 	if runtime.GOOS == "windows" && strings.Contains(hint, `\`) {
@@ -191,7 +341,7 @@ func TestIngestAttachments_UnsupportedAndUnknownMime(t *testing.T) {
 		{FileName: "archive.zip", MimeType: "application/zip", FilePath: "C:/a.zip"},
 		{FileName: "mystery.bin", MimeType: "", FilePath: "C:/m.bin"},
 	}
-	_, hint := ingestAttachments(dataDir, "sess-1", attachments)
+	_, hint, _ := ingestAttachments(dataDir, "sess-1", attachments, false)
 	if !strings.Contains(hint, "暂不支持") || !strings.Contains(hint, "archive.zip") {
 		t.Errorf("unsupported mime hint missing: %s", hint)
 	}
@@ -205,7 +355,7 @@ func TestIngestAttachments_PathTraversalName(t *testing.T) {
 	attachments := []message.Attachment{
 		tuiImageAttachment("../../evil.png", []byte("X")),
 	}
-	got, _ := ingestAttachments(dataDir, "sess-1", attachments)
+	got, _, _ := ingestAttachments(dataDir, "sess-1", attachments, false)
 	// 文件名被安全化（路径分隔符替换为 _），文件落在 session 目录内，无法逃逸
 	dir := filepath.Dir(got[0].FilePath)
 	if filepath.Clean(dir) != filepath.Clean(filepath.Join(dataDir, "attachments", "sess-1")) {
