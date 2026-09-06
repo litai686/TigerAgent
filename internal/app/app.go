@@ -15,8 +15,9 @@ import (
 	"github.com/admAgent/admAgent/internal/agent/notify"
 	"github.com/admAgent/admAgent/internal/agent/tools/mcp"
 	"github.com/admAgent/admAgent/internal/clipboard"
-	"github.com/admAgent/admAgent/internal/csync"
 	"github.com/admAgent/admAgent/internal/config"
+	railctx "github.com/admAgent/admAgent/internal/context"
+	"github.com/admAgent/admAgent/internal/csync"
 	"github.com/admAgent/admAgent/internal/db"
 	"github.com/admAgent/admAgent/internal/event"
 	"github.com/admAgent/admAgent/internal/filetracker"
@@ -74,6 +75,22 @@ type App struct {
 	// herdrClient reports agent state to herdr when running inside
 	// a herdr-managed pane. Nil when not in a herdr environment.
 	herdrClient *herdr.Client
+}
+
+// DeleteSessionCascade 删除会话及其全部附属物：Rail 3 归档、undo 检查点与
+// git refs、Vision Bridge 统一落盘的附件目录（<data_dir>/attachments/<sessionID>）。
+// 各项清理均为 best-effort（失败仅记录日志，不阻断 DB 删除）。
+func (a *App) DeleteSessionCascade(ctx context.Context, sessionID string) error {
+	dataDir := a.config.Config().Options.DataDirectory
+	if err := railctx.PurgeSessionArchive(dataDir, sessionID); err != nil {
+		slog.Error("Failed to purge rail3 archive; continuing with session delete",
+			"session", sessionID, "error", err)
+	}
+	if a.AgentCoordinator != nil {
+		a.AgentCoordinator.PurgeUndoData(sessionID)
+	}
+	agent.CleanupSessionAttachments(dataDir, sessionID)
+	return a.Sessions.Delete(ctx, sessionID)
 }
 
 // New initializes a new application instance. skillsMgr carries the

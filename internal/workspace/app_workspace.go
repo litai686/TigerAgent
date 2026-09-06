@@ -13,7 +13,6 @@ import (
 	"github.com/admAgent/admAgent/internal/app"
 	"github.com/admAgent/admAgent/internal/commands"
 	"github.com/admAgent/admAgent/internal/config"
-	railctx "github.com/admAgent/admAgent/internal/context"
 	"github.com/admAgent/admAgent/internal/history"
 	"github.com/admAgent/admAgent/internal/lsp"
 	"github.com/admAgent/admAgent/internal/message"
@@ -60,20 +59,7 @@ func (w *AppWorkspace) SaveSession(ctx context.Context, sess session.Session) (s
 }
 
 func (w *AppWorkspace) DeleteSession(ctx context.Context, sessionID string) error {
-	// Cascade: purge this session's Rail 3 archive (best-effort). A failure
-	// here must never block deleting the conversation itself, so the
-	// main-DB delete below always proceeds even if the archive purge errors.
-	if err := railctx.PurgeSessionArchive(w.store.Config().Options.DataDirectory, sessionID); err != nil {
-		slog.Error("Failed to purge rail3 archive; continuing with session delete",
-			"session", sessionID, "error", err)
-	}
-	// Purge undo checkpoints + git refs for the session (best-effort).
-	if w.app.AgentCoordinator != nil {
-		w.app.AgentCoordinator.PurgeUndoData(sessionID)
-	}
-	// Purge session attachment files (Vision Bridge 统一落盘目录，best-effort)。
-	agent.CleanupSessionAttachments(w.store.Config().Options.DataDirectory, sessionID)
-	return w.app.Sessions.Delete(ctx, sessionID)
+	return w.app.DeleteSessionCascade(ctx, sessionID)
 }
 
 func (w *AppWorkspace) CreateAgentToolSessionID(messageID, toolCallID string) string {
