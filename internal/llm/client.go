@@ -11,12 +11,14 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/admAgent/admAgent/internal/httpproxy"
+	"github.com/google/uuid"
 )
 
 // Default values for the client.
@@ -45,6 +47,19 @@ type Client struct {
 	httpClient *http.Client
 	maxRetries int
 	timeout    time.Duration
+
+	// opencodeSessionHeader is the HTTP header name this client injects on
+	// every request when the endpoint requires a stable session identifier
+	// for routing. Empty means no auto-injection. Currently set to
+	// "x-opencode-session" for providers pointing at opencode Console Go
+	// (https://opencode.ai/zen/go/...) — that gateway rejects requests
+	// without the header (MissingSessionID error).
+	opencodeSessionHeader string
+	// opencodeSessionID is the stable per-Client session identifier used as
+	// a fallback when the caller does not provide a per-request override via
+	// Request.Headers. Generated once at Client construction so all requests
+	// from this Client route to the same backend instance for cache/affinity.
+	opencodeSessionID string
 }
 
 // Option configures a Client.
@@ -89,6 +104,21 @@ func WithMaxRetries(n int) Option { return func(c *Client) { c.maxRetries = n } 
 // stream may run for any length of time. Pass <=0 to disable the idle timeout.
 func WithTimeout(d time.Duration) Option { return func(c *Client) { c.timeout = d } }
 
+// needsOpenCodeSession reports whether requests to rawURL should carry the
+// x-opencode-session header. The header is required by opencode's gateway
+// (host opencode.ai, e.g. Console Go at opencode.ai/zen/go) for sticky
+// routing; without it the gateway rejects requests with MissingSessionID.
+// Detection is host-based rather than path-based so it keeps working if
+// opencode adds new path prefixes or users route through a proxy whose URL
+// shape differs from the canonical /zen/go/v1 form.
+func needsOpenCodeSession(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(u.Host), "opencode.ai")
+}
+
 // New constructs an OpenAI-compatible Client. baseURL should be the API root
 // (e.g. https://api.openai.com/v1); apiKey may be empty for unauthenticated
 // local endpoints.
@@ -111,11 +141,31 @@ func New(baseURL, apiKey string, opts ...Option) *Client {
 		maxRetries: defaultMaxRetries,
 		timeout:    defaultIdleTimeout,
 	}
+	// Auto-enable x-opencode-session for any endpoint hosted on opencode.ai.
+	// The gateway rejects requests without the header (MissingSessionID).
+	// Generate a stable per-Client UUID as the fallback value so callers
+	// that don't override per-request still get a valid header (at the cost
+	// of coarser-than-per-conversation affinity).
+	if needsOpenCodeSession(c.baseURL) {
+		c.opencodeSessionHeader = "x-opencode-session"
+		c.opencodeSessionID = uuid.NewString()
+	}
 	for _, o := range opts {
 		o(c)
 	}
 	return c
 }
+
+// SessionHeaderName returns the HTTP header name this Client auto-injects
+// for opencode Console Go routing (currently "x-opencode-session"), or ""
+// if the endpoint does not need it. Callers that have a stable
+// per-conversation identifier (e.g. the agent session ID) should write it
+// into Request.Headers under this name to get per-conversation affinity.
+func (c *Client) SessionHeaderName() string { return c.opencodeSessionHeader }
+
+// SessionID returns the stable per-Client fallback value used when the
+// caller does not supply a per-request session header override.
+func (c *Client) SessionID() string { return c.opencodeSessionID }
 
 // Stream sends req and invokes the handlers as events arrive. It blocks until
 // the stream completes, is cancelled via ctx, or a handler/transport error
@@ -147,7 +197,7 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 			}
 		}
 
-		step, err := c.doStream(ctx, body, h)
+		step, err := c.doStream(ctx, body, h, req.Headers)
 		if err != nil {
 			lastErr = err
 			if !isRetryable(err) {
@@ -254,7 +304,11 @@ func (r *idleTimeoutReader) Read(p []byte) (int, error) {
 }
 
 // doStream performs a single HTTP request and processes the SSE stream.
-func (c *Client) doStream(ctx context.Context, body []byte, h Handlers) (StepResult, error) {
+// extraHeaders are per-request headers merged on top of the client's static
+// headers (req.Headers take precedence over c.headers); if the Client is
+// configured for opencode Console Go and no override is supplied, the
+// stable per-Client opencode session ID is injected as a last resort.
+func (c *Client) doStream(ctx context.Context, body []byte, h Handlers, extraHeaders map[string]string) (StepResult, error) {
 	url := c.baseURL + c.apiPath
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
@@ -271,6 +325,15 @@ func (c *Client) doStream(ctx context.Context, body []byte, h Handlers) (StepRes
 	}
 	for k, v := range c.headers {
 		httpReq.Header.Set(k, v)
+	}
+	for k, v := range extraHeaders {
+		httpReq.Header.Set(k, v)
+	}
+	// Auto-inject opencode Console Go session header last so the caller's
+	// per-request value (when present) wins. Without this the gateway
+	// rejects the request with MissingSessionID.
+	if c.opencodeSessionHeader != "" && httpReq.Header.Get(c.opencodeSessionHeader) == "" {
+		httpReq.Header.Set(c.opencodeSessionHeader, c.opencodeSessionID)
 	}
 
 	resp, err := c.httpClient.Do(httpReq)

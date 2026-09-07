@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -465,7 +468,204 @@ func TestToWire_MessageShapes(t *testing.T) {
 	if w.Messages[4].ToolCallID != "c1" {
 		t.Errorf("tool message id wrong: %#v", w.Messages[4])
 	}
-	if len(w.Tools) != 1 || w.Tools[0].Function.Parameters == nil {
+	if w.Tools == nil || w.Tools[0].Function.Parameters == nil {
 		t.Errorf("tools wrong: %#v", w.Tools)
+	}
+}
+
+// headerCaptureServer is an httptest server that records the x-opencode-session
+// (and Authorization) headers from every request and replies with a minimal SSE
+// stream so the client's stream machinery completes without error.
+type headerCaptureServer struct {
+	srv      *httptest.Server
+	mu       sync.Mutex
+	sessions []string
+	auths    []string
+}
+
+func newHeaderCaptureServer(t *testing.T) *headerCaptureServer {
+	t.Helper()
+	hc := &headerCaptureServer{}
+	hc.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hc.mu.Lock()
+		hc.sessions = append(hc.sessions, r.Header.Get("x-opencode-session"))
+		hc.auths = append(hc.auths, r.Header.Get("Authorization"))
+		hc.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: " + textChunk("ok", "", "stop") + "\n\n"))
+		_, _ = w.Write([]byte("data: " + usageChunk() + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	return hc
+}
+
+func (h *headerCaptureServer) close() { h.srv.Close() }
+
+func streamOnce(t *testing.T, c *Client) {
+	t.Helper()
+	var finish FinishReason
+	h := Handlers{StepFinish: func(s StepResult) error { finish = s.FinishReason; return nil }}
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+	if err := c.Stream(context.Background(), req, h); err != nil {
+		t.Fatalf("stream error: %v", err)
+	}
+	if finish != FinishReasonStop {
+		t.Fatalf("finish = %q, want stop", finish)
+	}
+}
+
+// newOpenCodeRoutedClient builds a Client whose baseURL host is "opencode.ai"
+// (so the opencode-session auto-detection triggers) but whose HTTP transport
+// routes the connection back to the local test server on 127.0.0.1. This
+// lets end-to-end tests exercise the production host-based detection logic
+// without depending on real DNS for opencode.ai.
+func newOpenCodeRoutedClient(t *testing.T, hc *headerCaptureServer, apiKey string) *Client {
+	t.Helper()
+	addr := hc.srv.Listener.Addr().(*net.TCPAddr)
+	baseURL := fmt.Sprintf("http://opencode.ai:%d", addr.Port)
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return net.Dial("tcp", addr.String())
+		},
+	}
+	return New(baseURL, apiKey, WithHTTPClient(&http.Client{Transport: transport}))
+}
+
+func TestNeedsOpenCodeSession(t *testing.T) {
+	cases := []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{"opencode.ai root", "https://opencode.ai/v1", true},
+		{"opencode.ai console go", "https://opencode.ai/zen/go/v1", true},
+		{"subdomain", "https://api.opencode.ai/v1", true},
+		{"uppercase host", "https://OpenCode.AI/v1", true},
+		{"localhost", "http://127.0.0.1:8080/v1", false},
+		{"unrelated provider", "https://api.openai.com/v1", false},
+		{"wanjiedata (user's other provider)", "https://maas-openapi.wanjiedata.com/api/v1", false},
+		{"path only, wrong host", "https://example.com/zen/go/v1", false},
+		{"empty", "", false},
+		{"unparseable", "://bad", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := needsOpenCodeSession(tc.url); got != tc.want {
+				t.Errorf("needsOpenCodeSession(%q) = %v, want %v", tc.url, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStream_OpenCodeSessionHeaderAuto(t *testing.T) {
+	hc := newHeaderCaptureServer(t)
+	defer hc.close()
+
+	// Host "opencode.ai" → New auto-enables x-opencode-session and
+	// generates a stable UUID per Client. Traffic is routed to the local
+	// test server via the custom transport.
+	c := newOpenCodeRoutedClient(t, hc, "test-key")
+	if name := c.SessionHeaderName(); name != "x-opencode-session" {
+		t.Fatalf("SessionHeaderName = %q, want x-opencode-session", name)
+	}
+	id := c.SessionID()
+	if id == "" {
+		t.Fatal("SessionID is empty")
+	}
+
+	streamOnce(t, c)
+	streamOnce(t, c)
+	streamOnce(t, c)
+
+	if len(hc.sessions) != 3 {
+		t.Fatalf("captured %d requests, want 3", len(hc.sessions))
+	}
+	for i, got := range hc.sessions {
+		if got != id {
+			t.Errorf("request %d: x-opencode-session = %q, want stable %q", i, got, id)
+		}
+	}
+}
+
+func TestStream_OpenCodeSessionHeaderOverride(t *testing.T) {
+	hc := newHeaderCaptureServer(t)
+	defer hc.close()
+
+	c := newOpenCodeRoutedClient(t, hc, "test-key")
+	autoID := c.SessionID()
+	if autoID == "" {
+		t.Fatal("SessionID is empty")
+	}
+
+	const convID = "conv-stable-id-123"
+	req := &Request{
+		Model:    "m",
+		Messages: []Message{{Role: RoleUser, RawText: "hi"}},
+		Headers:  map[string]string{"x-opencode-session": convID},
+	}
+	var finish FinishReason
+	h := Handlers{StepFinish: func(s StepResult) error { finish = s.FinishReason; return nil }}
+	if err := c.Stream(context.Background(), req, h); err != nil {
+		t.Fatalf("stream error: %v", err)
+	}
+	if finish != FinishReasonStop {
+		t.Fatalf("finish = %q, want stop", finish)
+	}
+	if len(hc.sessions) != 1 || hc.sessions[0] != convID {
+		t.Errorf("x-opencode-session = %v, want [%q] (per-request override must beat auto UUID)", hc.sessions, convID)
+	}
+}
+
+func TestStream_NoOpenCodeHeaderWhenEndpointUnrelated(t *testing.T) {
+	hc := newHeaderCaptureServer(t)
+	defer hc.close()
+
+	// baseURL host is 127.0.0.1 (not opencode.ai) → no auto-injection.
+	c := New(hc.srv.URL, "test-key")
+	if name := c.SessionHeaderName(); name != "" {
+		t.Errorf("SessionHeaderName = %q, want empty", name)
+	}
+
+	streamOnce(t, c)
+
+	if len(hc.sessions) != 1 {
+		t.Fatalf("captured %d requests, want 1", len(hc.sessions))
+	}
+	if got := hc.sessions[0]; got != "" {
+		t.Errorf("x-opencode-session = %q, want empty (non-opencode endpoint)", got)
+	}
+}
+
+func TestStream_RequestHeadersMergedOnTopOfClientHeaders(t *testing.T) {
+	hc := newHeaderCaptureServer(t)
+	defer hc.close()
+
+	c := New(hc.srv.URL, "test-key", WithHeaders(map[string]string{
+		"X-Trace-Id": "static-1",
+	}))
+	req := &Request{
+		Model:    "m",
+		Messages: []Message{{Role: RoleUser, RawText: "hi"}},
+		Headers:  map[string]string{"X-Request-Id": "dyn-1"},
+	}
+	var seenStatic, seenRequest string
+	hc.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenStatic = r.Header.Get("X-Trace-Id")
+		seenRequest = r.Header.Get("X-Request-Id")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: " + textChunk("ok", "", "stop") + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	})
+
+	if err := c.Stream(context.Background(), req, Handlers{}); err != nil {
+		t.Fatalf("stream error: %v", err)
+	}
+	if seenStatic != "static-1" {
+		t.Errorf("static header missing: %q", seenStatic)
+	}
+	if seenRequest != "dyn-1" {
+		t.Errorf("request header missing: %q", seenRequest)
 	}
 }

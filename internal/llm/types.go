@@ -145,6 +145,12 @@ type Request struct {
 	ReasoningEffort   string       `json:"reasoning_effort,omitempty"`
 	Stream            bool         `json:"stream"`
 	StreamOptions     *StreamOptions `json:"stream_options,omitempty"`
+
+	// Headers are per-request HTTP headers merged on top of the client's
+	// static headers. They are NOT serialised into the JSON body. Providers
+	// that need per-conversation routing keys (e.g. opencode Console Go
+	// requires x-opencode-session) use this to inject the value.
+	Headers map[string]string `json:"-"`
 }
 
 // StreamOptions controls usage reporting on the final streamed chunk.

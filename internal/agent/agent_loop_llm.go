@@ -279,6 +279,36 @@ func (d *outputDegradationDetector) feed(chunk string, usable bool) bool {
 // shouldSummarize mirrors the original StopWhen behaviour: when the context
 // window is near full it is set and the caller (Run) performs the summarise
 // hand-off.
+
+// applyOpenCodeSessionHeader attaches the per-conversation x-opencode-session
+// header to req when the underlying llm client targets opencode Console Go.
+// sessionID should be the agent session/conversation ID; it stays stable
+// across turns and retries so the gateway can route every request in the
+// same conversation to the same backend (prompt-cache + sticky affinity).
+// A no-op for clients that do not advertise a session header (the
+// opencode-go endpoint is the only one today).
+func applyOpenCodeSessionHeader(req *llm.Request, client llm.ModelRunner, sessionID string) {
+	if client == nil || sessionID == "" {
+		return
+	}
+	// The interface has no SessionHeaderName method; tests use fakes that
+	// don't need the header. A type assertion keeps the contract narrow
+	// without leaking provider-specific concepts into the llm.ModelRunner
+	// interface (which would force every fake to implement it).
+	oc, ok := client.(*llm.Client)
+	if !ok {
+		return
+	}
+	name := oc.SessionHeaderName()
+	if name == "" {
+		return
+	}
+	if req.Headers == nil {
+		req.Headers = map[string]string{}
+	}
+	req.Headers[name] = sessionID
+}
+
 func (a *sessionAgent) runMainLoopWithLLM(
 	genCtx context.Context,
 	call SessionAgentCall,
@@ -610,6 +640,11 @@ stepLoop:
 			// local output-length cap; empty means the parameter is omitted.
 			ReasoningEffort: reasoningEffort,
 		}
+		// opencode Console Go (https://opencode.ai/zen/go/...) requires a
+		// stable x-opencode-session header per conversation for routing.
+		// Without it the gateway rejects every request with
+		// MissingSessionID and the run aborts before any output.
+		applyOpenCodeSessionHeader(req, largeModel.Client, call.SessionID)
 
 		pendingToolCalls := map[string]llm.ToolCall{}
 		stepToolCallOrder := []string{}
