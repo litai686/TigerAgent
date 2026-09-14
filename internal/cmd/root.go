@@ -285,8 +285,7 @@ func setupLocalWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error
 		return nil, nil, err
 	}
 
-	logFile := filepath.Join(cfg.Options.DataDirectory, "logs", "admAgent.log")
-	admlog.Setup(logFile, debug)
+	admlog.Setup(config.GlobalLogPath(), debug)
 
 	// Discover skills once before app.New. Local mode hosts a single
 	// workspace per process, so WithGlobalMirror keeps the package
@@ -407,8 +406,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	}
 
 	if ws.Config != nil {
-		logFile := filepath.Join(ws.Config.Options.DataDirectory, "logs", "admAgent.log")
-		admlog.Setup(logFile, debug)
+		admlog.Setup(config.GlobalLogPath(), debug)
 	}
 
 	// Retiring the client releases every claim it holds, so it covers
@@ -470,12 +468,13 @@ func replaceExitingServer(cmd *cobra.Command, hostURL *url.URL) error {
 // and starts a fresh one.
 func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 	// Initialize the persistent log here so stale-socket diagnostics
-	// emitted before connectToServer runs are captured in the per-host
-	// server log file. admlog.Setup uses sync.Once internally, so the
-	// later call from connectToServer becomes a no-op.
+	// emitted before connectToServer runs are captured. This also resets
+	// the shared log file at the start of this launch; the server this
+	// process may spawn keeps appending instead (see startDetachedServer).
+	// admlog.Setup uses sync.Once internally, so the later call from
+	// connectToServer becomes a no-op.
 	debug, _ := cmd.Flags().GetBool("debug")
-	logFile := filepath.Join(config.GlobalCacheDir(), "server-"+safeHostName(hostURL), "admAgent.log")
-	admlog.Setup(logFile, debug)
+	admlog.Setup(config.GlobalLogPath(), debug)
 
 	switch hostURL.Scheme {
 	case "unix", "npipe":
@@ -589,9 +588,10 @@ func quickHealthProbe(ctx context.Context, hostURL *url.URL) error {
 }
 
 // perHostServerDir returns (and creates) the cache directory used for
-// per-host server state (logs, start.lock, etc.). The path is derived
-// from the parsed host URL rather than the global flag so the same key
-// is computed regardless of where the host came from.
+// per-host server state (start.lock and the spawned process's
+// stdout/stderr capture). The path is derived from the parsed host URL
+// rather than the global flag so the same key is computed regardless of
+// where the host came from.
 func perHostServerDir(hostURL *url.URL) (string, error) {
 	chDir := filepath.Join(config.GlobalCacheDir(), "server-"+safeHostName(hostURL))
 	if err := os.MkdirAll(chDir, 0o700); err != nil {
@@ -860,6 +860,10 @@ func startDetachedServer(cmd *cobra.Command, hostURL *url.URL) error {
 	// DETACHED_PROCESS on windows) is what truly detaches the child from
 	// this process's lifetime.
 	c := exec.CommandContext(context.Background(), exe, cmdArgs...)
+	// The client truncated the shared log at its own startup; keep what it
+	// has written since by telling the spawned server to append instead of
+	// resetting the file again.
+	c.Env = append(os.Environ(), admlog.EnvAppendLog+"=1")
 	stdoutPath := filepath.Join(chDir, "stdout.log")
 	stderrPath := filepath.Join(chDir, "stderr.log")
 	detachProcess(c)

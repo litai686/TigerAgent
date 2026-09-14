@@ -901,6 +901,13 @@ func GlobalCacheDir() string {
 	return filepath.Join(home.Dir(), ".cache", appName)
 }
 
+// GlobalLogPath returns the path to the shared application log file. Every
+// admAgent process (local mode, client, and server) writes to this file,
+// which is reset at startup so it only reflects the latest run.
+func GlobalLogPath() string {
+	return filepath.Join(GlobalCacheDir(), "admAgent.log")
+}
+
 // ProjectConfigs returns list of current project configs paths.
 func ProjectConfigs(cwd string) []string {
 	return lookupConfigs(cwd)

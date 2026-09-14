@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"time"
 
 	"github.com/admAgent/admAgent/internal/config"
@@ -47,7 +46,7 @@ var serverCmd = &cobra.Command{
 			return fmt.Errorf("invalid server host: %v", err)
 		}
 
-		logFile := filepath.Join(config.GlobalCacheDir(), "server-"+safeHostName(hostURL), "admAgent.log")
+		logFile := config.GlobalLogPath()
 
 		if term.IsTerminal(os.Stderr.Fd()) {
 			admlog.Setup(logFile, debug, os.Stderr)

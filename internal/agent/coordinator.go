@@ -620,7 +620,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		modelID = modelInfo.ID
 	}
 
-	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "admAgent.log")
+	logFile := config.GlobalLogPath()
 
 	// Build hook runner if PreToolUse hooks are configured.
 	var hookRunner *hooks.Runner

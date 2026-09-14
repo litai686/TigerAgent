@@ -5,7 +5,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +17,12 @@ import (
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
+// EnvAppendLog, when set, makes Setup keep any existing log content instead
+// of starting from an empty file. Client-spawned servers set it because the
+// client truncated the shared log at its own startup and anything written
+// since (e.g. stale-socket diagnostics) must survive the server's init.
+const EnvAppendLog = "ADMAGENT_LOG_APPEND"
+
 var (
 	initOnce    sync.Once
 	initialized atomic.Bool
@@ -22,6 +30,11 @@ var (
 
 func Setup(logFile string, debug bool, ws ...io.Writer) {
 	initOnce.Do(func() {
+		// Every service start begins from a clean file: the log is shared
+		// by all modes (local, client, server), so older runs would
+		// otherwise accumulate forever.
+		prepareLogFile(logFile)
+
 		logRotator := &lumberjack.Logger{
 			Filename:   logFile,
 			MaxSize:    10,    // Max size in MB
@@ -72,6 +85,32 @@ func Setup(logFile string, debug bool, ws ...io.Writer) {
 
 func Initialized() bool {
 	return initialized.Load()
+}
+
+// prepareLogFile truncates the file so the current run starts clean. It is a
+// no-op when EnvAppendLog is set to a truthy value, which spawned servers use
+// to preserve what their parent client already wrote. Failures are ignored:
+// the rotating writer reports its own errors when it opens the file.
+func prepareLogFile(logFile string) {
+	if v, _ := strconv.ParseBool(os.Getenv(EnvAppendLog)); v {
+		return
+	}
+	resetLogFile(logFile)
+}
+
+// resetLogFile truncates the log file, creating missing parent directories
+// first.
+func resetLogFile(logFile string) {
+	if dir := filepath.Dir(logFile); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return
+		}
+	}
+	f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return
+	}
+	_ = f.Close()
 }
 
 func RecoverPanic(name string, cleanup func()) {
