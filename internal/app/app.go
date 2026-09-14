@@ -169,13 +169,17 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	}
 
 	// Set up callback for LSP state updates.
-	app.LSPManager.SetCallback(func(name string, client *lsp.Client) {
+	app.LSPManager.SetCallback(func(name string, client *lsp.Client, err error) {
 		if client == nil {
-			app.updateLSPState(name, lsp.StateUnstarted, nil, nil, 0)
+			state := lsp.StateUnstarted
+			if err != nil {
+				state = lsp.StateError
+			}
+			app.updateLSPState(name, state, err, nil, 0)
 			return
 		}
 		client.SetDiagnosticsCallback(app.updateLSPDiagnostics)
-		app.updateLSPState(name, client.GetServerState(), nil, client, 0)
+		app.updateLSPState(name, client.GetServerState(), err, client, 0)
 	})
 	go app.LSPManager.TrackConfigured()
 

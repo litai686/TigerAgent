@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -29,7 +30,7 @@ type Manager struct {
 	unavailable *csync.Map[string, time.Time]
 	cfg         *config.ConfigStore
 	manager     *powernapconfig.Manager
-	callback    func(name string, client *Client)
+	callback    func(name string, client *Client, err error)
 	now         func() time.Time
 	lookPath    func(string) (string, error)
 }
@@ -66,7 +67,7 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		unavailable: csync.NewMap[string, time.Time](),
 		cfg:         cfg,
 		manager:     manager,
-		callback:    func(string, *Client) {}, // default no-op callback
+		callback:    func(string, *Client, error) {}, // default no-op callback
 		now:         time.Now,
 		lookPath:    exec.LookPath,
 	}
@@ -79,7 +80,8 @@ func (s *Manager) Clients() *csync.Map[string, *Client] {
 
 // SetCallback sets a callback that is invoked when a new LSP
 // client is successfully started. This allows the coordinator to add LSP tools.
-func (s *Manager) SetCallback(cb func(name string, client *Client)) {
+// The error is non-nil when the client could not be started.
+func (s *Manager) SetCallback(cb func(name string, client *Client, err error)) {
 	s.callback = cb
 }
 
@@ -92,7 +94,7 @@ func (s *Manager) TrackConfigured() {
 			continue
 		}
 		wg.Go(func() {
-			s.callback(name, nil)
+			s.callback(name, nil, nil)
 		})
 	}
 	wg.Wait()
@@ -164,7 +166,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	if client, ok := s.clients.Get(name); ok {
 		switch client.GetServerState() {
 		case StateReady, StateStarting, StateDisabled:
-			s.callback(name, client)
+			s.callback(name, client, nil)
 			// already done, return
 			return
 		}
@@ -182,7 +184,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	if client, ok := s.clients.Get(name); ok {
 		switch client.GetServerState() {
 		case StateReady, StateStarting, StateDisabled:
-			s.callback(name, client)
+			s.callback(name, client, nil)
 			return
 		}
 	}
@@ -197,6 +199,8 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	)
 	if err != nil {
 		slog.Error("Failed to create LSP client", "name", name, "error", err)
+		s.markUnavailable(name)
+		s.callback(name, nil, err)
 		return
 	}
 	// Only store non-nil clients. If another goroutine raced us,
@@ -205,18 +209,16 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 		switch existing.GetServerState() {
 		case StateReady, StateStarting, StateDisabled:
 			_ = client.Close(ctx)
-			s.callback(name, existing)
+			s.callback(name, existing, nil)
 			return
 		}
 	}
 	s.clients.Set(name, client)
-	defer func() {
-		s.callback(name, client)
-	}()
 
 	switch client.GetServerState() {
 	case StateReady, StateStarting, StateDisabled:
 		// already done, return
+		s.callback(name, client, nil)
 		return
 	}
 
@@ -226,20 +228,24 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	defer cancel()
 
 	if _, err := client.Initialize(initCtx, s.cfg.WorkingDir()); err != nil {
-		slog.Error("LSP client initialization failed", "name", name, "error", err)
+		reason := probeServerFailure(ctx, s.cfg.WorkingDir(), cfg, err)
+		slog.Error("LSP client initialization failed", "name", name, "error", reason)
+		s.markUnavailable(name)
 		_ = client.Close(ctx)
 		s.clients.Del(name)
+		s.callback(name, nil, errors.New(reason))
 		return
 	}
 
 	if err := client.WaitForServerReady(initCtx); err != nil {
 		slog.Warn("LSP server not fully ready, continuing anyway", "name", name, "error", err)
 		client.SetServerState(StateError)
-	} else {
-		client.SetServerState(StateReady)
+		s.callback(name, client, err)
+		return
 	}
-	// The deferred callback above publishes the final Ready/Error state once.
+	client.SetServerState(StateReady)
 	slog.Debug("LSP client started", "name", name)
+	s.callback(name, client, nil)
 }
 
 func (s *Manager) canAutoStart(
@@ -264,6 +270,9 @@ func (s *Manager) canAutoStart(
 	if _, err := s.lookPath(server.Command); err != nil {
 		slog.Debug("LSP server not installed, skipping", "name", name, "command", server.Command)
 		s.markUnavailable(name)
+		if s.callback != nil {
+			s.callback(name, nil, errors.New("LSP server not installed: "+server.Command))
+		}
 		return false
 	}
 	s.clearUnavailable(name)
@@ -366,6 +375,39 @@ func handles(server *powernapconfig.ServerConfig, filePath, workDir string) bool
 		hasRootMarkers(workDir, server.RootMarkers)
 }
 
+// probeServerFailure surfaces an actionable reason for a failed start by
+// running `<command> --version` and returning its combined output. Some
+// launchers (e.g. rustup proxies) exit immediately with an explanatory
+// message that is not part of the JSON-RPC error.
+func probeServerFailure(ctx context.Context, dir string, cfg config.LSPConfig, initErr error) string {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(probeCtx, cfg.Command, "--version")
+	cmd.Dir = dir
+	if len(cfg.Env) > 0 {
+		env := os.Environ()
+		for k, v := range cfg.Env {
+			env = append(env, k+"="+v)
+		}
+		cmd.Env = env
+	}
+	out, err := cmd.CombinedOutput()
+	msg := strings.Join(strings.Fields(string(out)), " ")
+	if msg == "" {
+		if err != nil {
+			msg = err.Error()
+		} else if initErr != nil {
+			msg = initErr.Error()
+		}
+	}
+	const maxLen = 400
+	if len(msg) > maxLen {
+		msg = msg[:maxLen] + "..."
+	}
+	return msg
+}
+
 // KillAll force-kills all the LSP clients.
 //
 // This is generally faster than [Manager.StopAll] because it doesn't wait for
@@ -376,7 +418,7 @@ func (s *Manager) KillAll(context.Context) {
 	var wg sync.WaitGroup
 	for name, client := range s.clients.Seq2() {
 		wg.Go(func() {
-			defer func() { s.callback(name, client) }()
+			defer func() { s.callback(name, client, nil) }()
 			client.client.Kill()
 			client.SetServerState(StateStopped)
 			s.clients.Del(name)
@@ -391,7 +433,7 @@ func (s *Manager) StopAll(ctx context.Context) {
 	var wg sync.WaitGroup
 	for name, client := range s.clients.Seq2() {
 		wg.Go(func() {
-			defer func() { s.callback(name, client) }()
+			defer func() { s.callback(name, client, nil) }()
 			if err := client.Close(ctx); err != nil &&
 				!errors.Is(err, io.EOF) &&
 				!errors.Is(err, context.Canceled) &&
