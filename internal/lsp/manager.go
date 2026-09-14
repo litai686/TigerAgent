@@ -156,6 +156,34 @@ func (s *Manager) Start(ctx context.Context, path string) {
 	wg.Wait()
 }
 
+// autoStartAllowlist contains the bundled LSP servers common enough to
+// auto-start for a matching file without an explicit user configuration. It
+// mirrors the servers the desktop app offers to install for the user (see
+// LSP_FIX_TABLE in src-tauri/src/pages/agent.rs). Every other bundled server
+// only starts after the user opts in with an "lsp" entry in admAgent.json,
+// so niche or not-installed servers are no longer probed - and reported on
+// the LSP panel - on every file event.
+var autoStartAllowlist = map[string]bool{
+	"rust_analyzer": true,
+	"gopls":         true,
+	"vtsls":         true,
+	"pyright":       true,
+	"basedpyright":  true,
+	"pylsp":         true,
+	"bashls":        true,
+	"svelte":        true,
+	"vue_ls":        true,
+	"intelephense":  true,
+	"dockerls":      true,
+	"sqlls":         true,
+	"emmet_ls":      true,
+	"taplo":         true,
+	"texlab":        true,
+	"sqls":          true,
+	"cmake":         true,
+	"solargraph":    true,
+}
+
 // skipAutoStartCommands contains commands that are too generic or ambiguous to
 // auto-start without explicit user configuration.
 var skipAutoStartCommands = map[string]bool{
@@ -306,6 +334,11 @@ func (s *Manager) canAutoStart(
 	name, filePath, workDir string,
 	server *powernapconfig.ServerConfig,
 ) bool {
+	if !autoStartAllowlist[name] {
+		slog.Debug("LSP not in auto-start allowlist, skipping", "name", name)
+		return false
+	}
+
 	if skipAutoStartCommands[server.Command] {
 		slog.Debug("LSP command too generic for auto-start, skipping", "name", name, "command", server.Command)
 		return false

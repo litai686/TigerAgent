@@ -44,26 +44,38 @@ func TestCanAutoStartFiltersBeforeLookingUpCommand(t *testing.T) {
 
 	tests := []struct {
 		name    string
+		lspName string
 		server  *powernapconfig.ServerConfig
 		want    bool
 		lookups int
 	}{
 		{
-			name: "unhandled file type",
+			name:    "unhandled file type",
+			lspName: "vtsls",
 			server: &powernapconfig.ServerConfig{
 				Command:   "typescript-language-server",
 				FileTypes: []string{"typescript"},
 			},
 		},
 		{
-			name: "generic command",
+			name:    "generic command",
+			lspName: "bashls",
 			server: &powernapconfig.ServerConfig{
 				Command:   "node",
 				FileTypes: []string{"go"},
 			},
 		},
 		{
-			name: "handled file type",
+			name:    "not in allowlist",
+			lspName: "ctags_lsp",
+			server: &powernapconfig.ServerConfig{
+				Command:   "ctags-lsp",
+				FileTypes: []string{"go"},
+			},
+		},
+		{
+			name:    "handled file type",
+			lspName: "gopls",
 			server: &powernapconfig.ServerConfig{
 				Command:   "gopls",
 				FileTypes: []string{"go"},
@@ -87,11 +99,22 @@ func TestCanAutoStartFiltersBeforeLookingUpCommand(t *testing.T) {
 				},
 			}
 
-			got := manager.canAutoStart("test", "main.go", t.TempDir(), tt.server)
+			got := manager.canAutoStart(tt.lspName, "main.go", t.TempDir(), tt.server)
 
 			require.Equal(t, tt.want, got)
 			require.Equal(t, tt.lookups, lookups)
 		})
+	}
+}
+
+func TestAutoStartAllowlistCoversCommonServers(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"gopls", "rust_analyzer", "vtsls", "pyright", "pylsp", "bashls", "taplo"} {
+		require.True(t, autoStartAllowlist[name], "common server should auto-start: "+name)
+	}
+	for _, name := range []string{"ctags_lsp", "codebook", "efm"} {
+		require.False(t, autoStartAllowlist[name], "niche server should require an explicit config entry: "+name)
 	}
 }
 
