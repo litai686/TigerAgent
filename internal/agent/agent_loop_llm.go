@@ -620,8 +620,6 @@ stepLoop:
 			return nil, shouldSummarize, err
 		}
 		stepCtx := context.WithValue(genCtx, tools.MessageIDContextKey, assistantMsg.ID)
-		stepCtx = context.WithValue(stepCtx, tools.SupportsImagesContextKey, largeModel.ModelInfo.SupportsImages)
-		stepCtx = context.WithValue(stepCtx, tools.ModelNameContextKey, largeModel.ModelInfo.Name)
 		*currentAssistant = &assistantMsg
 
 		// ---- Stream one generation step ----

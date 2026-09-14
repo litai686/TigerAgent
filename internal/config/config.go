@@ -514,8 +514,13 @@ func (t ToolLs) Limits() (depth, items int) {
 	return ptrValOr(t.MaxDepth, 0), ptrValOr(t.MaxItems, 0)
 }
 
+// defaultToolMaxResults caps how many results the glob and grep tools return
+// when the user has not configured a per-tool limit.
+const defaultToolMaxResults = 100
+
 type ToolGrep struct {
-	Timeout *time.Duration `json:"timeout,omitempty" jsonschema:"description=Timeout for the grep tool call,default=5s,example=10s"`
+	Timeout    *time.Duration `json:"timeout,omitempty" jsonschema:"description=Timeout for the grep tool call,default=5s,example=10s"`
+	MaxResults *int           `json:"max_results,omitempty" jsonschema:"description=Maximum number of matches returned by the grep tool,default=100,example=50"`
 }
 
 // GetTimeout returns the user-defined timeout or the default.
@@ -523,13 +528,34 @@ func (t ToolGrep) GetTimeout() time.Duration {
 	return ptrValOr(t.Timeout, 5*time.Second)
 }
 
+// GetMaxResults returns the user-defined result cap or the default. Values
+// at or below zero fall back to the default so a misconfigured limit cannot
+// disable truncation entirely.
+func (t ToolGrep) GetMaxResults() int {
+	if t.MaxResults == nil || *t.MaxResults <= 0 {
+		return defaultToolMaxResults
+	}
+	return *t.MaxResults
+}
+
 type ToolGlob struct {
-	Timeout *time.Duration `json:"timeout,omitempty" jsonschema:"description=Timeout for the glob tool call,default=30s,example=10s"`
+	Timeout    *time.Duration `json:"timeout,omitempty" jsonschema:"description=Timeout for the glob tool call,default=30s,example=10s"`
+	MaxResults *int           `json:"max_results,omitempty" jsonschema:"description=Maximum number of files returned by the glob tool,default=100,example=200"`
 }
 
 // GetTimeout returns the user-defined timeout or the default.
 func (t ToolGlob) GetTimeout() time.Duration {
 	return ptrValOr(t.Timeout, 30*time.Second)
+}
+
+// GetMaxResults returns the user-defined result cap or the default. Values
+// at or below zero fall back to the default so a misconfigured limit cannot
+// disable truncation entirely.
+func (t ToolGlob) GetMaxResults() int {
+	if t.MaxResults == nil || *t.MaxResults <= 0 {
+		return defaultToolMaxResults
+	}
+	return *t.MaxResults
 }
 
 // HookConfig defines a user-configured shell command that fires on a hook

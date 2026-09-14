@@ -88,7 +88,7 @@ func TestApplyEditToContentPartialSuccess(t *testing.T) {
 	content := "line 1\nline 2\nline 3\n"
 
 	// Test successful edit.
-	newContent, err := applyEditToContent(content, MultiEditOperation{
+	newContent, _, err := applyEditToContent(content, MultiEditOperation{
 		OldString: "line 1",
 		NewString: "LINE 1",
 	})
@@ -97,7 +97,7 @@ func TestApplyEditToContentPartialSuccess(t *testing.T) {
 	require.Contains(t, newContent, "line 2")
 
 	// Test failed edit (string not found).
-	_, err = applyEditToContent(content, MultiEditOperation{
+	_, _, err = applyEditToContent(content, MultiEditOperation{
 		OldString: "line 99",
 		NewString: "LINE 99",
 	})
@@ -131,7 +131,7 @@ func TestMultiEditSequentialApplication(t *testing.T) {
 	successCount := 0
 
 	for i, edit := range edits {
-		newContent, err := applyEditToContent(currentContent, edit)
+		newContent, _, err := applyEditToContent(currentContent, edit)
 		if err != nil {
 			failedEdits = append(failedEdits, FailedEdit{
 				Index: i + 1,
@@ -175,7 +175,7 @@ func TestMultiEditAllEditsSucceed(t *testing.T) {
 	successCount := 0
 
 	for _, edit := range edits {
-		newContent, err := applyEditToContent(currentContent, edit)
+		newContent, _, err := applyEditToContent(currentContent, edit)
 		if err != nil {
 			t.Fatalf("Unexpected error: %v", err)
 		}
@@ -203,7 +203,7 @@ func TestMultiEditAllEditsFail(t *testing.T) {
 	var failedEdits []FailedEdit
 
 	for i, edit := range edits {
-		newContent, err := applyEditToContent(currentContent, edit)
+		newContent, _, err := applyEditToContent(currentContent, edit)
 		if err != nil {
 			failedEdits = append(failedEdits, FailedEdit{
 				Index: i + 1,
@@ -228,7 +228,7 @@ func TestApplyEditToContentViewLineNumbersAutoStripped(t *testing.T) {
 	oldStringWithLineNumbers := "     1|package main\n     2|\n     3|import \"fmt\""
 	newStringWithLineNumbers := "     1|package main\n     2|\n     3|import \"fmt\"\n     4|import \"os\""
 
-	newContent, err := applyEditToContent(content, MultiEditOperation{
+	newContent, _, err := applyEditToContent(content, MultiEditOperation{
 		OldString:  oldStringWithLineNumbers,
 		NewString:  newStringWithLineNumbers,
 		ReplaceAll: false,
@@ -247,7 +247,7 @@ func TestApplyEditToContentViewArtifactsStripped(t *testing.T) {
 	oldStringWithArtifacts := "<file>\n     1|alpha\n     2|beta\n</file>"
 	newStringWithArtifacts := "<file>\n     1|alpha\n     2|BETA\n</file>"
 
-	newContent, err := applyEditToContent(content, MultiEditOperation{
+	newContent, _, err := applyEditToContent(content, MultiEditOperation{
 		OldString:  oldStringWithArtifacts,
 		NewString:  newStringWithArtifacts,
 		ReplaceAll: false,
@@ -265,7 +265,7 @@ func TestApplyEditToContentNoStrippingWhenOnlySomeLinesHaveNumbers(t *testing.T)
 	// Only some lines have line number prefixes — should NOT strip.
 	oldStringMixed := "     1|alpha\nbeta\n"
 
-	_, err := applyEditToContent(content, MultiEditOperation{
+	_, _, err := applyEditToContent(content, MultiEditOperation{
 		OldString:  oldStringMixed,
 		NewString:  "ALPHA\nbeta\n",
 		ReplaceAll: false,
@@ -283,7 +283,7 @@ func TestApplyEditToContentReplaceAllWithLineNumbers(t *testing.T) {
 	oldStringWithLineNumbers := "     1|foo\n     2|bar\n     3|foo"
 	newStringWithLineNumbers := "     1|FOO\n     2|bar\n     3|FOO"
 
-	newContent, err := applyEditToContent(content, MultiEditOperation{
+	newContent, _, err := applyEditToContent(content, MultiEditOperation{
 		OldString:  oldStringWithLineNumbers,
 		NewString:  newStringWithLineNumbers,
 		ReplaceAll: false,

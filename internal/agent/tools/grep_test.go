@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/admAgent/admAgent/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -418,4 +419,15 @@ func TestColumnMatch(t *testing.T) {
 			require.Equal(t, "testdata/grep.txt", filepath.ToSlash(filepath.Clean(match.path)))
 		})
 	}
+}
+
+func TestNewGrepToolHonorsConfigMaxResults(t *testing.T) {
+	t.Parallel()
+
+	limit := 25
+	tool := NewGrepTool(t.TempDir(), config.ToolGrep{MaxResults: &limit})
+	require.Contains(t, tool.Info().Description, "(max 25)")
+
+	defaultTool := NewGrepTool(t.TempDir(), config.ToolGrep{})
+	require.Contains(t, defaultTool.Info().Description, "(max 100)")
 }

@@ -13,8 +13,6 @@ import (
 type (
 	sessionIDContextKey string
 	messageIDContextKey string
-	supportsImagesKey   string
-	modelNameKey        string
 )
 
 const (
@@ -22,10 +20,6 @@ const (
 	SessionIDContextKey sessionIDContextKey = "session_id"
 	// MessageIDContextKey is the key for the message ID in the context.
 	MessageIDContextKey messageIDContextKey = "message_id"
-	// SupportsImagesContextKey is the key for the model's image support capability.
-	SupportsImagesContextKey supportsImagesKey = "supports_images"
-	// ModelNameContextKey is the key for the model name in the context.
-	ModelNameContextKey modelNameKey = "model_name"
 )
 
 // getContextValue is a generic helper that retrieves a typed value from context.
@@ -55,16 +49,6 @@ func WithSessionID(ctx context.Context, sessionID string) context.Context {
 // GetMessageFromContext retrieves the message ID from the context.
 func GetMessageFromContext(ctx context.Context) string {
 	return getContextValue(ctx, MessageIDContextKey, "")
-}
-
-// GetSupportsImagesFromContext retrieves whether the model supports images from the context.
-func GetSupportsImagesFromContext(ctx context.Context) bool {
-	return getContextValue(ctx, SupportsImagesContextKey, false)
-}
-
-// GetModelNameFromContext retrieves the model name from the context.
-func GetModelNameFromContext(ctx context.Context) string {
-	return getContextValue(ctx, ModelNameContextKey, "")
 }
 
 // NewPermissionDeniedResponse returns a tool response indicating the user

@@ -103,9 +103,9 @@ type grepDescriptionData struct {
 	MaxResults int
 }
 
-func grepDescription() string {
+func grepDescription(maxResults int) string {
 	return renderTemplate(grepDescriptionTpl, grepDescriptionData{
-		MaxResults: 100,
+		MaxResults: maxResults,
 	})
 }
 
@@ -122,9 +122,10 @@ func escapeRegexPattern(pattern string) string {
 }
 
 func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
+	limit := config.GetMaxResults()
 	return fantasy.NewAgentTool(
 		GrepToolName,
-		grepDescription(),
+		grepDescription(limit),
 		func(ctx context.Context, params GrepParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Pattern == "" {
 				return fantasy.NewTextErrorResponse("pattern is required"), nil
@@ -140,7 +141,7 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 			searchCtx, cancel := context.WithTimeout(ctx, config.GetTimeout())
 			defer cancel()
 
-			matches, truncated, err := searchFiles(searchCtx, searchPattern, searchPath, params.Include, 100)
+			matches, truncated, err := searchFiles(searchCtx, searchPattern, searchPath, params.Include, limit)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error searching files: %v", err)), nil
 			}

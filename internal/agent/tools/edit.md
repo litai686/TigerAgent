@@ -1,4 +1,4 @@
-Edit a file by exact find-and-replace; can also create or delete content. For renames/moves use bash. For large edits use write.
+Edit a file by find-and-replace; can also create or delete content. Matching starts exact and falls back to whitespace-tolerant and fuzzy matching (the response notes when a fallback was used, so verify the result). For renames/moves use bash. For large edits use write.
 
 IMPORTANT — old_string must uniquely identify ONE location:
 - `old_string` has to match the file content exactly (including indentation and whitespace) and must appear EXACTLY ONCE in the file. If it appears more than once the edit is rejected with "old_string appears multiple times".

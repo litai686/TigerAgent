@@ -34,9 +34,9 @@ type globDescriptionData struct {
 	MaxResults int
 }
 
-func globDescription() string {
+func globDescription(maxResults int) string {
 	return renderTemplate(globDescriptionTpl, globDescriptionData{
-		MaxResults: 100,
+		MaxResults: maxResults,
 	})
 }
 
@@ -51,9 +51,10 @@ type GlobResponseMetadata struct {
 }
 
 func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
+	limit := cfg.GetMaxResults()
 	return fantasy.NewAgentTool(
 		GlobToolName,
-		globDescription(),
+		globDescription(limit),
 		func(ctx context.Context, params GlobParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Pattern == "" {
 				return fantasy.NewTextErrorResponse("pattern is required"), nil
@@ -67,7 +68,7 @@ func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
 			searchCtx, cancel := context.WithTimeout(ctx, cfg.GetTimeout())
 			defer cancel()
 
-			files, truncated, err := globFiles(searchCtx, params.Pattern, searchPath, 100)
+			files, truncated, err := globFiles(searchCtx, params.Pattern, searchPath, limit)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error finding files: %v", err)), nil
 			}

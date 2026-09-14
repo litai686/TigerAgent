@@ -3,6 +3,22 @@
   "$id": "https://github.com/admAgent/admAgent/internal/config/config",
   "$ref": "#/$defs/Config",
   "$defs": {
+    "AgentProxyConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "enabled",
+        "url"
+      ]
+    },
     "Attribution": {
       "properties": {
         "trailer_style": {
@@ -56,12 +72,13 @@
         "$schema": {
           "type": "string"
         },
-        "models": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SelectedModel"
-          },
-          "type": "object",
-          "description": "Model configurations for different model types"
+        "model": {
+          "$ref": "#/$defs/SelectedModel",
+          "description": "The active model used for all agent work"
+        },
+        "agent_vision_model": {
+          "$ref": "#/$defs/SelectedModel",
+          "description": "The multimodal model used to recognize images for text-only main models"
         },
         "providers": {
           "additionalProperties": {
@@ -99,6 +116,9 @@
           },
           "type": "object",
           "description": "User-defined shell commands that fire on hook events (e.g. PreToolUse)"
+        },
+        "agent_proxy": {
+          "$ref": "#/$defs/AgentProxyConfig"
         }
       },
       "additionalProperties": false,
@@ -281,7 +301,7 @@
         "timeout": {
           "type": "integer",
           "description": "Timeout in seconds for MCP server connections",
-          "default": 15,
+          "default": 10,
           "examples": [
             30,
             60,
@@ -320,6 +340,9 @@
           "type": "integer"
         },
         "default_max_tokens": {
+          "type": "integer"
+        },
+        "max_output_tokens": {
           "type": "integer"
         },
         "default_reasoning_effort": {
@@ -432,36 +455,6 @@
           "description": "Enable debug logging for LSP servers",
           "default": false
         },
-        "disable_auto_summarize": {
-          "type": "boolean",
-          "description": "Disable automatic conversation summarization",
-          "default": false
-        },
-        "summarize_ratio": {
-          "type": "number",
-          "description": "Auto-summarize trigger ratio of used context window (triggers when used \u003e= ratio*cw). 0 = auto-derived from context_window/default_max_tokens with a safety margin"
-        },
-        "summary_ratio": {
-          "type": "number",
-          "description": "Relative compression target for the summary itself (summary output \u003c= ratio * compressed-history tokens). Default 0.2",
-          "default": 0.2
-        },
-        "summary_max_tokens": {
-          "type": "integer",
-          "description": "Hard cap on summary output tokens. 0 = auto (~5% of context window"
-        },
-        "tool_result_compress_enabled": {
-          "type": "boolean",
-          "description": "Compress oversized tool results at ingress to avoid context overflow. Omit (nil) to auto-enable; set true/false to force"
-        },
-        "tool_result_compress_threshold": {
-          "type": "integer",
-          "description": "Tool result token count above which it is compressed at ingress. 0 = auto (~12% of context window)"
-        },
-        "tool_result_max_tokens": {
-          "type": "integer",
-          "description": "Hard cap on compressed tool result tokens. 0 = auto (~3% of context window"
-        },
         "disable_narrative_stop_retry": {
           "type": "boolean",
           "description": "Disable the narrative-stop retry that re-prompts small/local models which stop with text but no tool calls. Default false (enabled)",
@@ -471,21 +464,6 @@
           "type": "integer",
           "description": "Max times to retry a narrative stop before accepting it. Default 2",
           "default": 2
-        },
-        "summarize_keep_recent": {
-          "type": "integer",
-          "description": "Trailing messages kept verbatim during summarization. 0 = keep the last full turn. Default 0",
-          "default": 0
-        },
-        "summarize_tier_ratio_recent": {
-          "type": "number",
-          "description": "Retention ratio for the recent-old tier of layered compression. Default 0.4",
-          "default": 0.4
-        },
-        "summarize_tier_ratio_old": {
-          "type": "number",
-          "description": "Retention ratio for the ancient tier of layered compression. Default 0.15",
-          "default": 0.15
         },
         "data_directory": {
           "type": "string",
@@ -722,14 +700,6 @@
           "type": "boolean",
           "description": "Enable thinking mode for Anthropic models that support reasoning"
         },
-        "max_tokens": {
-          "type": "integer",
-          "maximum": 200000,
-          "description": "Maximum number of tokens for model responses",
-          "examples": [
-            4096
-          ]
-        },
         "temperature": {
           "type": "number",
           "maximum": 1,
@@ -824,6 +794,14 @@
         "timeout": {
           "type": "integer",
           "description": "Timeout for the glob tool call"
+        },
+        "max_results": {
+          "type": "integer",
+          "description": "Maximum number of files returned by the glob tool",
+          "default": 100,
+          "examples": [
+            200
+          ]
         }
       },
       "additionalProperties": false,
@@ -834,6 +812,14 @@
         "timeout": {
           "type": "integer",
           "description": "Timeout for the grep tool call"
+        },
+        "max_results": {
+          "type": "integer",
+          "description": "Maximum number of matches returned by the grep tool",
+          "default": 100,
+          "examples": [
+            50
+          ]
         }
       },
       "additionalProperties": false,

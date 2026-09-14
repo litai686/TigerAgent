@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"errors"
+	"strings"
+	"text/template"
 
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 
@@ -13,7 +16,29 @@ import (
 )
 
 //go:embed templates/agent_tool.md
-var agentToolDescription string
+var agentToolDescriptionTmpl []byte
+
+var agentToolDescriptionTpl = template.Must(
+	template.New("agentToolDescription").
+		Parse(string(agentToolDescriptionTmpl)),
+)
+
+type agentToolDescriptionData struct {
+	Tools string
+}
+
+// renderAgentToolDescription renders the sub-agent tool description with the
+// tool set the Task agent actually has configured. Rendering the list keeps
+// the description from drifting when allowed tools change.
+func renderAgentToolDescription(allowed []string) string {
+	var out bytes.Buffer
+	if err := agentToolDescriptionTpl.Execute(&out, agentToolDescriptionData{
+		Tools: strings.Join(allowed, ", "),
+	}); err != nil {
+		panic("failed to execute agent tool description template: " + err.Error())
+	}
+	return out.String()
+}
 
 type AgentParams struct {
 	Prompt string `json:"prompt" description:"The task for the agent to perform"`
@@ -39,7 +64,7 @@ func (c *coordinator) agentTool(ctx context.Context) (fantasy.AgentTool, error) 
 	}
 	return fantasy.NewParallelAgentTool(
 		AgentToolName,
-		agentToolDescription,
+		renderAgentToolDescription(agentCfg.AllowedTools),
 		func(ctx context.Context, params AgentParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Prompt == "" {
 				return fantasy.NewTextErrorResponse("prompt is required"), nil

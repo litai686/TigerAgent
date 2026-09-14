@@ -189,7 +189,6 @@ func TestViewToolRejectsImages(t *testing.T) {
 
 	tool := newViewToolForTest(workingDir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
-	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
 	resp := runViewTool(t, tool, ctx, ViewParams{
 		FilePath: filePath,
 	})
@@ -210,7 +209,6 @@ func TestViewToolRejectsImagesOver20MB(t *testing.T) {
 
 	tool := newViewToolForTest(workingDir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
-	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
 	resp := runViewTool(t, tool, ctx, ViewParams{
 		FilePath: filePath,
 	})
@@ -453,7 +451,18 @@ func TestSniffImageMimeType(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+
 			require.Equal(t, tc.want, sniffImageMimeType(tc.data, tc.fallback))
 		})
 	}
+}
+
+// TestViewDescriptionMatchesTextOnlyBehavior guards the description against
+// regressing back to advertising image rendering, which the tool rejects.
+func TestViewDescriptionMatchesTextOnlyBehavior(t *testing.T) {
+	t.Parallel()
+
+	desc := viewDescription()
+	require.NotContains(t, desc, "renders images")
+	require.Contains(t, desc, "attachments")
 }

@@ -153,9 +153,10 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 
 	// Apply remaining edits to the content, tracking failures
 	var failedEdits []FailedEdit
+	whitespaceTolerant := false
 	for i := 1; i < len(params.Edits); i++ {
 		edit := params.Edits[i]
-		newContent, err := applyEditToContent(currentContent, edit)
+		newContent, tolerant, err := applyEditToContent(currentContent, edit)
 		if err != nil {
 			failedEdits = append(failedEdits, FailedEdit{
 				Index: i + 1,
@@ -164,6 +165,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 			})
 			continue
 		}
+		whitespaceTolerant = whitespaceTolerant || tolerant
 		currentContent = newContent
 	}
 
@@ -237,6 +239,7 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 	} else {
 		message = fmt.Sprintf("File created with %d edits: %s", len(params.Edits), params.FilePath)
 	}
+	message = withTolerantNote(message, whitespaceTolerant)
 
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(message),
@@ -298,8 +301,9 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 
 	// Apply all edits sequentially, tracking failures
 	var failedEdits []FailedEdit
+	whitespaceTolerant := false
 	for i, edit := range params.Edits {
-		newContent, err := applyEditToContent(currentContent, edit)
+		newContent, tolerant, err := applyEditToContent(currentContent, edit)
 		if err != nil {
 			failedEdits = append(failedEdits, FailedEdit{
 				Index: i + 1,
@@ -308,6 +312,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 			})
 			continue
 		}
+		whitespaceTolerant = whitespaceTolerant || tolerant
 		currentContent = newContent
 	}
 
@@ -405,6 +410,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 	} else {
 		message = fmt.Sprintf("Applied %d edits to file: %s", len(params.Edits), params.FilePath)
 	}
+	message = withTolerantNote(message, whitespaceTolerant)
 
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(message),
@@ -419,25 +425,26 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 	), nil
 }
 
-func applyEditToContent(content string, edit MultiEditOperation) (string, error) {
+func applyEditToContent(content string, edit MultiEditOperation) (string, bool, error) {
 	if edit.OldString == "" && edit.NewString == "" {
-		return content, nil
+		return content, false, nil
 	}
 
 	if edit.OldString == "" {
-		return "", fmt.Errorf("old_string cannot be empty for content replacement")
+		return "", false, fmt.Errorf("old_string cannot be empty for content replacement")
 	}
 
 	// Resolve the substring to replace. Reuses the same tolerant matching as
 	// the edit tool (exact → view-artifact strip → whitespace-tolerant →
 	// fuzzy) so that small indentation/whitespace drift or a few character
-	// typos from weaker local models still match.
-	matchOld, matchNew, status := matchOldString(content, edit.OldString, edit.NewString, edit.ReplaceAll)
+	// typos from weaker local models still match. tolerant reports whether a
+	// drift-tolerant fallback was used.
+	matchOld, matchNew, tolerant, status := matchOldString(content, edit.OldString, edit.NewString, edit.ReplaceAll)
 	switch status {
 	case matchAmbiguous:
-		return "", fmt.Errorf("old_string appears multiple times in the content. Please provide more context to ensure a unique match, or set replace_all to true")
+		return "", false, fmt.Errorf("old_string appears multiple times in the content. Please provide more context to ensure a unique match, or set replace_all to true")
 	case matchNotFound:
-		return "", fmt.Errorf("old_string not found in content. Make sure it matches exactly, including whitespace and line breaks")
+		return "", false, fmt.Errorf("old_string not found in content. Make sure it matches exactly, including whitespace and line breaks")
 	}
 
 	var newContent string
@@ -448,5 +455,5 @@ func applyEditToContent(content string, edit MultiEditOperation) (string, error)
 		newContent = content[:index] + matchNew + content[index+len(matchOld):]
 	}
 
-	return newContent, nil
+	return newContent, tolerant, nil
 }

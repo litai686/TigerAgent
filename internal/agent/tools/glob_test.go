@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/admAgent/admAgent/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -74,4 +75,15 @@ func TestGlobFilesCapsResultsOnLargeTree(t *testing.T) {
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(got), 10, "must not exceed limit")
 	require.True(t, truncated, "should report truncation on an over-limit tree")
+}
+
+func TestNewGlobToolHonorsConfigMaxResults(t *testing.T) {
+	t.Parallel()
+
+	limit := 7
+	tool := NewGlobTool(t.TempDir(), config.ToolGlob{MaxResults: &limit})
+	require.Contains(t, tool.Info().Description, "max 7 results")
+
+	defaultTool := NewGlobTool(t.TempDir(), config.ToolGlob{})
+	require.Contains(t, defaultTool.Info().Description, "max 100 results")
 }

@@ -6,7 +6,6 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
-	"time"
 
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
@@ -19,13 +18,16 @@ var webSearchDescriptionTpl = template.Must(
 		Parse(string(webSearchDescriptionTmpl)),
 )
 
-// NewWebSearchTool creates a web search tool for sub-agents (no permissions needed).
+// NewWebSearchTool creates a web search tool. Searches go to a fixed
+// external endpoint (Bing), so — unlike fetch/download, which accept
+// arbitrary URLs — it does not request user permission. It is available to
+// both the main agent and sub-agents.
 func NewWebSearchTool(client *http.Client) fantasy.AgentTool {
-	if client == nil {
-		client = &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: SharedHTTPTransport(),
-		}
+	// The default searcher is process-wide so session cookies, the bot-check
+	// cooldown, and the result cache survive tool rebuilds between runs.
+	searcher := defaultBingSearcher()
+	if client != nil {
+		searcher = newBingSearcher(client)
 	}
 
 	return fantasy.NewParallelAgentTool(
@@ -44,8 +46,7 @@ func NewWebSearchTool(client *http.Client) fantasy.AgentTool {
 				maxResults = 20
 			}
 
-			maybeDelaySearch()
-			results, err := searchBingCN(ctx, client, params.Query, maxResults)
+			results, err := searcher.search(ctx, params.Query, maxResults)
 			slog.Debug("Web search completed", "query", params.Query, "results", len(results), "err", err)
 			if err != nil {
 				return fantasy.NewTextErrorResponse("Failed to search: " + err.Error()), nil

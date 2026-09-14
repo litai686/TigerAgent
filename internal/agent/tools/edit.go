@@ -250,7 +250,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	// (exact → view-artifact strip → whitespace-tolerant → fuzzy) so that small
 	// indentation/whitespace drift or a few character typos from weaker local
 	// models still match instead of failing outright.
-	matchOld, _, status := matchOldString(oldContent, oldString, "", replaceAll)
+	matchOld, _, _, status := matchOldString(oldContent, oldString, "", replaceAll)
 	switch status {
 	case matchAmbiguous:
 		return buildOldStringAmbiguousError(oldContent, oldString), nil
@@ -390,7 +390,7 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	// (exact → view-artifact strip → whitespace-tolerant → fuzzy) so that small
 	// indentation/whitespace drift or a few character typos from weaker local
 	// models still match instead of failing outright.
-	matchOld, matchNew, status := matchOldString(oldContent, oldString, newString, replaceAll)
+	matchOld, matchNew, tolerant, status := matchOldString(oldContent, oldString, newString, replaceAll)
 	switch status {
 	case matchAmbiguous:
 		return buildOldStringAmbiguousError(oldContent, oldString), nil
@@ -479,7 +479,7 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	edit.filetracker.RecordRead(edit.ctx, sessionID, filePath)
 
 	return fantasy.WithResponseMetadata(
-		fantasy.NewTextResponse("Content replaced in file: "+filePath),
+		fantasy.NewTextResponse(withTolerantNote("Content replaced in file: "+filePath, tolerant)),
 		EditResponseMetadata{
 			OldContent: oldContent,
 			NewContent: newContent,
@@ -487,6 +487,20 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 			Removals:   removals,
 		},
 	), nil
+}
+
+// tolerantMatchNote tells the model that old_string did not match
+// byte-for-byte and a drift-tolerant strategy located the block, so the
+// result should be verified.
+const tolerantMatchNote = "Note: old_string did not match exactly; a whitespace/typo-tolerant match was used. Verify the result."
+
+// withTolerantNote appends the tolerant-match note to a success message when
+// the edit relied on a drift-tolerant match instead of an exact one.
+func withTolerantNote(message string, tolerant bool) string {
+	if !tolerant {
+		return message
+	}
+	return message + "\n" + tolerantMatchNote
 }
 
 // --- View artifact auto-correction helpers ---
@@ -722,29 +736,31 @@ const (
 //  5. N-gram (trigram) overlap line-block match
 //
 // It returns the verbatim content block to replace (matchOld) and the
-// corresponding replacement (matchNew; may be view-artifact stripped). status
-// reports whether the match was unique (matchOK), ambiguous (matchAmbiguous),
-// or absent (matchNotFound).
+// corresponding replacement (matchNew; may be view-artifact stripped).
+// tolerant is true when a drift-tolerant strategy (whitespace/fuzzy/ngram)
+// located the block instead of an exact match, so the caller can ask the
+// model to verify the result. status reports whether the match was unique
+// (matchOK), ambiguous (matchAmbiguous), or absent (matchNotFound).
 //
 // replaceAll uses only the exact/strip strategies: drift fallbacks apply to a
 // single occurrence where uniqueness can be guaranteed.
-func matchOldString(content, oldString, newString string, replaceAll bool) (string, string, matchStatus) {
+func matchOldString(content, oldString, newString string, replaceAll bool) (string, string, bool, matchStatus) {
 	if replaceAll {
 		if strings.Count(content, oldString) > 0 {
-			return oldString, newString, matchOK
+			return oldString, newString, false, matchOK
 		}
 		if s := stripViewArtifacts(oldString); s != oldString && s != "" && strings.Count(content, s) > 0 {
-			return s, stripViewArtifacts(newString), matchOK
+			return s, stripViewArtifacts(newString), false, matchOK
 		}
-		return "", "", matchNotFound
+		return "", "", false, matchNotFound
 	}
 
 	c := strings.Count(content, oldString)
 	if c == 1 {
-		return oldString, newString, matchOK
+		return oldString, newString, false, matchOK
 	}
 	if c > 1 {
-		return "", "", matchAmbiguous
+		return "", "", false, matchAmbiguous
 	}
 
 	// Exact and view-strip both missed: try drift-tolerant strategies.
@@ -756,30 +772,30 @@ func matchOldString(content, oldString, newString string, replaceAll bool) (stri
 		useStrippedNew := o != oldString
 		if m, ambiguous, ok := locateWhitespaceTolerant(content, o); ok {
 			if ambiguous {
-				return "", "", matchAmbiguous
+				return "", "", false, matchAmbiguous
 			}
 			slog.Debug("Edit matched via whitespace-tolerant fallback")
 			if useStrippedNew {
-				return m, stripViewArtifacts(newString), matchOK
+				return m, stripViewArtifacts(newString), true, matchOK
 			}
-			return m, newString, matchOK
+			return m, newString, true, matchOK
 		}
 		if m, ok := locateFuzzy(content, o); ok {
 			slog.Debug("Edit matched via fuzzy fallback")
 			if useStrippedNew {
-				return m, stripViewArtifacts(newString), matchOK
+				return m, stripViewArtifacts(newString), true, matchOK
 			}
-			return m, newString, matchOK
+			return m, newString, true, matchOK
 		}
 		if m, ok := locateNgramFallback(content, o); ok {
 			slog.Debug("Edit matched via ngram fallback")
 			if useStrippedNew {
-				return m, stripViewArtifacts(newString), matchOK
+				return m, stripViewArtifacts(newString), true, matchOK
 			}
-			return m, newString, matchOK
+			return m, newString, true, matchOK
 		}
 	}
-	return "", "", matchNotFound
+	return "", "", false, matchNotFound
 }
 
 // locateWhitespaceTolerant finds oldString within content after normalizing
