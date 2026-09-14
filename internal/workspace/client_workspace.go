@@ -450,6 +450,7 @@ func (w *ClientWorkspace) LSPGetStates() map[string]LSPClientInfo {
 			Name:            v.Name,
 			State:           v.State,
 			Error:           v.Error,
+			ErrorType:       v.ErrorType,
 			DiagnosticCount: v.DiagnosticCount,
 			ConnectedAt:     v.ConnectedAt,
 		}
@@ -937,6 +938,7 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 				Name:            e.Payload.Name,
 				State:           e.Payload.State,
 				Error:           e.Payload.Error,
+				ErrorType:       e.Payload.ErrorType,
 				DiagnosticCount: e.Payload.DiagnosticCount,
 			},
 		}

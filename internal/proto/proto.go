@@ -233,6 +233,7 @@ type LSPEvent struct {
 	Name            string          `json:"name"`
 	State           lsp.ServerState `json:"state"`
 	Error           error           `json:"error,omitempty"`
+	ErrorType       string          `json:"error_type,omitempty"`
 	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
 }
 
@@ -277,6 +278,7 @@ type LSPClientInfo struct {
 	Name            string          `json:"name"`
 	State           lsp.ServerState `json:"state"`
 	Error           error           `json:"error,omitempty"`
+	ErrorType       string          `json:"error_type,omitempty"`
 	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
 	ConnectedAt     time.Time       `json:"connected_at"`
 }

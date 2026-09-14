@@ -3,6 +3,8 @@ package lsp
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -201,4 +203,19 @@ func TestWaitForDiagnostics_NilClient(t *testing.T) {
 	var c *Client
 	// Should not panic.
 	c.WaitForDiagnostics(context.Background(), time.Second)
+}
+
+func TestOpenableRootMarker(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, ".git"), 0o755))
+	configFile := filepath.Join(dir, "go.mod")
+	require.NoError(t, os.WriteFile(configFile, []byte("module test\n"), 0o644))
+
+	// Directory markers (.git) and missing paths must be skipped: opening them
+	// as documents always fails.
+	require.False(t, openableRootMarker(filepath.Join(dir, ".git")))
+	require.False(t, openableRootMarker(filepath.Join(dir, "missing")))
+	require.True(t, openableRootMarker(configFile))
 }

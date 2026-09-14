@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/admAgent/admAgent/internal/config"
 	"github.com/admAgent/admAgent/internal/csync"
 	powernapconfig "github.com/charmbracelet/x/powernap/pkg/config"
 	"github.com/stretchr/testify/require"
@@ -17,23 +18,25 @@ func TestUnavailableBackoff(t *testing.T) {
 	now := base
 
 	manager := &Manager{
-		unavailable: csync.NewMap[string, time.Time](),
+		unavailable: csync.NewMap[string, unavailableState](),
 		now:         func() time.Time { return now },
 	}
 
 	require.False(t, manager.recentlyUnavailable("gopls"))
 
-	manager.markUnavailable("gopls")
+	manager.markUnavailable("gopls", ErrorTypeNotInstalled)
 	require.True(t, manager.recentlyUnavailable("gopls"))
+	require.Equal(t, ErrorTypeNotInstalled, manager.UnavailableReason("gopls"))
 
 	now = now.Add(unavailableRetryDelay + time.Second)
 	require.False(t, manager.recentlyUnavailable("gopls"))
 	_, exists := manager.unavailable.Get("gopls")
 	require.False(t, exists)
 
-	manager.markUnavailable("gopls")
+	manager.markUnavailable("gopls", ErrorTypeStartupFailed)
 	manager.clearUnavailable("gopls")
 	require.False(t, manager.recentlyUnavailable("gopls"))
+	require.Empty(t, manager.UnavailableReason("gopls"))
 }
 
 func TestCanAutoStartFiltersBeforeLookingUpCommand(t *testing.T) {
@@ -76,7 +79,7 @@ func TestCanAutoStartFiltersBeforeLookingUpCommand(t *testing.T) {
 
 			lookups := 0
 			manager := &Manager{
-				unavailable: csync.NewMap[string, time.Time](),
+				unavailable: csync.NewMap[string, unavailableState](),
 				now:         time.Now,
 				lookPath: func(string) (string, error) {
 					lookups++
@@ -97,7 +100,7 @@ func TestCanAutoStartCachesMissingCommand(t *testing.T) {
 
 	lookups := 0
 	manager := &Manager{
-		unavailable: csync.NewMap[string, time.Time](),
+		unavailable: csync.NewMap[string, unavailableState](),
 		now:         time.Now,
 		lookPath: func(string) (string, error) {
 			lookups++
@@ -112,4 +115,29 @@ func TestCanAutoStartCachesMissingCommand(t *testing.T) {
 	require.False(t, manager.canAutoStart("gopls", "main.go", t.TempDir(), server))
 	require.False(t, manager.canAutoStart("gopls", "main.go", t.TempDir(), server))
 	require.Equal(t, 1, lookups)
+	require.Equal(t, ErrorTypeNotInstalled, manager.UnavailableReason("gopls"))
+}
+
+func TestNewManagerDropsBlacklistedDefaults(t *testing.T) {
+	t.Parallel()
+
+	manager := NewManager(config.NewTestStore(&config.Config{}))
+
+	_, ok := manager.manager.GetServer("gopls")
+	require.True(t, ok, "non-blacklisted bundled server should remain")
+
+	for _, name := range defaultLSPBlacklist {
+		_, ok := manager.manager.GetServer(name)
+		require.False(t, ok, "blacklisted bundled server should be dropped: "+name)
+	}
+}
+
+func TestStartupFailureType(t *testing.T) {
+	t.Parallel()
+
+	missing := func(string) (string, error) { return "", errors.New("not found") }
+	present := func(string) (string, error) { return "/usr/local/bin/gopls", nil }
+
+	require.Equal(t, ErrorTypeNotInstalled, startupFailureType(missing, "gopls"))
+	require.Equal(t, ErrorTypeStartupFailed, startupFailureType(present, "gopls"))
 }

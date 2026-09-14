@@ -3549,6 +3549,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "error": {},
+                "error_type": {
+                    "type": "string"
+                },
                 "name": {
                     "type": "string"
                 },

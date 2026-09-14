@@ -24,21 +24,60 @@ import (
 
 const unavailableRetryDelay = 30 * time.Second
 
+// Error type classification reported alongside a failed LSP start, so the
+// UI can tell "binary missing" (install it) from "started but broken"
+// (config/runtime problem) without parsing error strings.
+const (
+	// ErrorTypeNotInstalled means the server command was not found in PATH.
+	ErrorTypeNotInstalled = "not_installed"
+	// ErrorTypeStartupFailed means the command exists but initialization failed.
+	ErrorTypeStartupFailed = "startup_failed"
+)
+
+// unavailableState remembers why a server was skipped, until the retry
+// cooldown expires.
+type unavailableState struct {
+	reason   string // ErrorTypeNotInstalled or ErrorTypeStartupFailed
+	markedAt time.Time
+}
+
 // Manager handles lazy initialization of LSP clients based on file types.
 type Manager struct {
 	clients     *csync.Map[string, *Client]
-	unavailable *csync.Map[string, time.Time]
+	unavailable *csync.Map[string, unavailableState]
 	cfg         *config.ConfigStore
 	manager     *powernapconfig.Manager
-	callback    func(name string, client *Client, err error)
+	callback    func(name string, client *Client, err error, errType string)
 	now         func() time.Time
 	lookPath    func(string) (string, error)
+}
+
+// defaultLSPBlacklist lists bundled LSP servers that cannot run out of the
+// box: they need sign-in or a companion service (Copilot, Snyk, Tabby, model
+// and vector backends), or user-provided configuration (Contextive glossaries,
+// Kakehashi's tree-sitter toolchain, Termux). They are dropped right after the
+// bundled defaults load so they are never probed or shown as failing in the
+// LSP panel; an explicit lsp.<name> entry in the config file brings any of
+// them back.
+var defaultLSPBlacklist = []string{
+	"copilot",
+	"snyk_ls",
+	"tabby_ml",
+	"lsp_ai",
+	"vectorcode_server",
+	"contextive",
+	"kakehashi",
+	"custom_elements_ls",
+	"termux_language_server",
 }
 
 // NewManager creates a new LSP manager service.
 func NewManager(cfg *config.ConfigStore) *Manager {
 	manager := powernapconfig.NewManager()
 	manager.LoadDefaults()
+	for _, name := range defaultLSPBlacklist {
+		manager.RemoveServer(name)
+	}
 
 	// Merge user-configured LSPs into the manager.
 	for name, clientConfig := range cfg.Config().LSP {
@@ -64,10 +103,10 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 
 	return &Manager{
 		clients:     csync.NewMap[string, *Client](),
-		unavailable: csync.NewMap[string, time.Time](),
+		unavailable: csync.NewMap[string, unavailableState](),
 		cfg:         cfg,
 		manager:     manager,
-		callback:    func(string, *Client, error) {}, // default no-op callback
+		callback:    func(string, *Client, error, string) {}, // default no-op callback
 		now:         time.Now,
 		lookPath:    exec.LookPath,
 	}
@@ -80,8 +119,9 @@ func (s *Manager) Clients() *csync.Map[string, *Client] {
 
 // SetCallback sets a callback that is invoked when a new LSP
 // client is successfully started. This allows the coordinator to add LSP tools.
-// The error is non-nil when the client could not be started.
-func (s *Manager) SetCallback(cb func(name string, client *Client, err error)) {
+// The error is non-nil when the client could not be started; errType then
+// carries the ErrorType* classification of that failure.
+func (s *Manager) SetCallback(cb func(name string, client *Client, err error, errType string)) {
 	s.callback = cb
 }
 
@@ -94,7 +134,7 @@ func (s *Manager) TrackConfigured() {
 			continue
 		}
 		wg.Go(func() {
-			s.callback(name, nil, nil)
+			s.callback(name, nil, nil, "")
 		})
 	}
 	wg.Wait()
@@ -166,7 +206,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	if client, ok := s.clients.Get(name); ok {
 		switch client.GetServerState() {
 		case StateReady, StateStarting, StateDisabled:
-			s.callback(name, client, nil)
+			s.callback(name, client, nil, "")
 			// already done, return
 			return
 		}
@@ -184,7 +224,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	if client, ok := s.clients.Get(name); ok {
 		switch client.GetServerState() {
 		case StateReady, StateStarting, StateDisabled:
-			s.callback(name, client, nil)
+			s.callback(name, client, nil, "")
 			return
 		}
 	}
@@ -199,8 +239,9 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	)
 	if err != nil {
 		slog.Error("Failed to create LSP client", "name", name, "error", err)
-		s.markUnavailable(name)
-		s.callback(name, nil, err)
+		errType := startupFailureType(s.lookPath, cfg.Command)
+		s.markUnavailable(name, errType)
+		s.callback(name, nil, err, errType)
 		return
 	}
 	// Only store non-nil clients. If another goroutine raced us,
@@ -209,7 +250,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 		switch existing.GetServerState() {
 		case StateReady, StateStarting, StateDisabled:
 			_ = client.Close(ctx)
-			s.callback(name, existing, nil)
+			s.callback(name, existing, nil, "")
 			return
 		}
 	}
@@ -218,7 +259,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	switch client.GetServerState() {
 	case StateReady, StateStarting, StateDisabled:
 		// already done, return
-		s.callback(name, client, nil)
+		s.callback(name, client, nil, "")
 		return
 	}
 
@@ -230,22 +271,35 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	if _, err := client.Initialize(initCtx, s.cfg.WorkingDir()); err != nil {
 		reason := probeServerFailure(ctx, s.cfg.WorkingDir(), cfg, err)
 		slog.Error("LSP client initialization failed", "name", name, "error", reason)
-		s.markUnavailable(name)
+		// 二进制缺失（rustup 代理未装组件、PATH 变更等）时归类为 not_installed，
+		// 让面板隐藏条目而不是当故障报错；其余 init 失败归 startup_failed。
+		errType := startupFailureType(s.lookPath, cfg.Command)
+		s.markUnavailable(name, errType)
 		_ = client.Close(ctx)
 		s.clients.Del(name)
-		s.callback(name, nil, errors.New(reason))
+		s.callback(name, nil, errors.New(reason), errType)
 		return
 	}
 
 	if err := client.WaitForServerReady(initCtx); err != nil {
 		slog.Warn("LSP server not fully ready, continuing anyway", "name", name, "error", err)
 		client.SetServerState(StateError)
-		s.callback(name, client, err)
+		s.callback(name, client, err, ErrorTypeStartupFailed)
 		return
 	}
 	client.SetServerState(StateReady)
 	slog.Debug("LSP client started", "name", name)
-	s.callback(name, client, nil)
+	s.callback(name, client, nil, "")
+}
+
+// startupFailureType classifies a failed start: when the command cannot be
+// resolved through PATH the root cause is the missing binary, not the LSP
+// itself, and the UI should offer to install it instead of showing a fault.
+func startupFailureType(lookPath func(string) (string, error), command string) string {
+	if _, err := lookPath(command); err != nil {
+		return ErrorTypeNotInstalled
+	}
+	return ErrorTypeStartupFailed
 }
 
 func (s *Manager) canAutoStart(
@@ -269,9 +323,9 @@ func (s *Manager) canAutoStart(
 	}
 	if _, err := s.lookPath(server.Command); err != nil {
 		slog.Debug("LSP server not installed, skipping", "name", name, "command", server.Command)
-		s.markUnavailable(name)
+		s.markUnavailable(name, ErrorTypeNotInstalled)
 		if s.callback != nil {
-			s.callback(name, nil, errors.New("LSP server not installed: "+server.Command))
+			s.callback(name, nil, errors.New("LSP server not installed: "+server.Command), ErrorTypeNotInstalled)
 		}
 		return false
 	}
@@ -285,23 +339,34 @@ func (s *Manager) isUserConfigured(name string) bool {
 }
 
 func (s *Manager) recentlyUnavailable(name string) bool {
-	lastUnavailableAt, exists := s.unavailable.Get(name)
+	state, exists := s.unavailable.Get(name)
 	if !exists {
 		return false
 	}
-	if s.now().Sub(lastUnavailableAt) < unavailableRetryDelay {
+	if s.now().Sub(state.markedAt) < unavailableRetryDelay {
 		return true
 	}
 	s.unavailable.Del(name)
 	return false
 }
 
-func (s *Manager) markUnavailable(name string) {
-	s.unavailable.Set(name, s.now())
+func (s *Manager) markUnavailable(name, errType string) {
+	s.unavailable.Set(name, unavailableState{reason: errType, markedAt: s.now()})
 }
 
 func (s *Manager) clearUnavailable(name string) {
 	s.unavailable.Del(name)
+}
+
+// UnavailableReason returns the ErrorType* classification recorded when the
+// named server was last skipped as unavailable, or "" when it is not in the
+// cooldown window. Callers pair it with the error returned by the callback.
+func (s *Manager) UnavailableReason(name string) string {
+	state, ok := s.unavailable.Get(name)
+	if !ok {
+		return ""
+	}
+	return state.reason
 }
 
 func (s *Manager) buildConfig(name string, server *powernapconfig.ServerConfig) config.LSPConfig {
@@ -418,7 +483,7 @@ func (s *Manager) KillAll(context.Context) {
 	var wg sync.WaitGroup
 	for name, client := range s.clients.Seq2() {
 		wg.Go(func() {
-			defer func() { s.callback(name, client, nil) }()
+			defer func() { s.callback(name, client, nil, "") }()
 			client.client.Kill()
 			client.SetServerState(StateStopped)
 			s.clients.Del(name)
@@ -433,7 +498,7 @@ func (s *Manager) StopAll(ctx context.Context) {
 	var wg sync.WaitGroup
 	for name, client := range s.clients.Seq2() {
 		wg.Go(func() {
-			defer func() { s.callback(name, client, nil) }()
+			defer func() { s.callback(name, client, nil, "") }()
 			if err := client.Close(ctx); err != nil &&
 				!errors.Is(err, io.EOF) &&
 				!errors.Is(err, context.Canceled) &&

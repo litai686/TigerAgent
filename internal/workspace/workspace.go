@@ -79,6 +79,7 @@ type LSPClientInfo struct {
 	Name            string
 	State           lsp.ServerState
 	Error           error
+	ErrorType       string
 	DiagnosticCount int
 	ConnectedAt     time.Time
 }
@@ -97,6 +98,7 @@ type LSPEvent struct {
 	Name            string
 	State           lsp.ServerState
 	Error           error
+	ErrorType       string
 	DiagnosticCount int
 }
 

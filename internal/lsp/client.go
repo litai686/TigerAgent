@@ -535,15 +535,24 @@ func (c *Client) openKeyConfigFiles(ctx context.Context) {
 	// Try to open each file, ignoring errors if they don't exist
 	for _, file := range c.config.RootMarkers {
 		file = filepath.Join(c.cwd, file)
-		if _, err := os.Stat(file); err == nil {
-			// File exists, try to open it
-			if err := c.OpenFile(ctx, file); err != nil {
-				slog.Error("Failed to open key config file", "file", file, "error", err)
-			} else {
-				slog.Debug("Opened key config file for initialization", "file", file)
-			}
+		if !openableRootMarker(file) {
+			continue
+		}
+		// File exists, try to open it
+		if err := c.OpenFile(ctx, file); err != nil {
+			slog.Error("Failed to open key config file", "file", file, "error", err)
+		} else {
+			slog.Debug("Opened key config file for initialization", "file", file)
 		}
 	}
+}
+
+// openableRootMarker reports whether a root marker can be opened as a document.
+// Markers such as .git are directories in most projects; opening them always
+// fails, which only produced bogus errors on every start.
+func openableRootMarker(file string) bool {
+	info, err := os.Stat(file)
+	return err == nil && !info.IsDir()
 }
 
 // NotifyWorkspaceChange sends a workspace-level file change notification to

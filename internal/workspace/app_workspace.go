@@ -300,6 +300,7 @@ func (w *AppWorkspace) LSPGetStates() map[string]LSPClientInfo {
 			Name:            v.Name,
 			State:           v.State,
 			Error:           v.Error,
+			ErrorType:       v.ErrorType,
 			DiagnosticCount: v.DiagnosticCount,
 			ConnectedAt:     v.ConnectedAt,
 		}
