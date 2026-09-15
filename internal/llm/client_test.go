@@ -434,6 +434,44 @@ func TestStream_BareEOFWithoutDoneOrFinish(t *testing.T) {
 	}
 }
 
+// A cut right after the model started emitting a tool call (arguments still
+// streaming, no finish_reason, no [DONE]) must surface as ErrStreamInterrupted
+// too: the agent loop only re-queues steps matching that sentinel, so an
+// unwrapped error here would end the turn instead of retrying it.
+func TestStream_BareEOFWithIncompleteToolCall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		// Tool call started (id, name and partial arguments) but the stream
+		// is cut before any finish_reason chunk; [DONE] is never sent.
+		_, _ = w.Write([]byte("data: " + toolChunk(`{"path"`, "") + "\n\n"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "test-key")
+	var started bool
+	h := Handlers{
+		ToolInputStart: func(_, _ string) error { started = true; return nil },
+	}
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+	err := c.Stream(context.Background(), req, h)
+	if err == nil {
+		t.Fatal("expected ErrStreamInterrupted for a cut mid tool call")
+	}
+	if !errors.Is(err, ErrStreamInterrupted) {
+		t.Errorf("expected ErrStreamInterrupted, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "incomplete tool calls") {
+		t.Errorf("expected incomplete-tool-call detail in message, got %v", err)
+	}
+	if !started {
+		t.Error("ToolInputStart must have fired before the cut")
+	}
+}
+
 func TestToWire_MessageShapes(t *testing.T) {
 	c := New("http://x", "")
 	req := &Request{

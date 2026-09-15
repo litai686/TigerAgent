@@ -538,8 +538,10 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 			// half-assembled step as a success. Not retryable at this layer:
 			// handlers already received deltas, and a transport-level retry
 			// would replay them (duplicating content). The agent loop owns
-			// recovery for mid-stream failures.
-			return step, &Error{Message: "stream ended prematurely with incomplete tool calls"}
+			// recovery for mid-stream failures: wrap ErrStreamInterrupted so
+			// this cut goes through the same discard-and-re-queue path as a
+			// bare EOF without buffered tool calls, instead of ending the turn.
+			return step, fmt.Errorf("%w: stream ended prematurely with incomplete tool calls", ErrStreamInterrupted)
 		}
 		// [DONE] arrived without a finish_reason chunk (some implementations
 		// omit it): flush what we accumulated so the calls are not lost.
