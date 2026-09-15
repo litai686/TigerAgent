@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1486,7 +1487,16 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 
 	genCtx, cancel := context.WithCancel(ctx)
 	a.activeRequests.Set(sessionID, cancel)
-	defer a.activeRequests.Del(sessionID)
+	// 本函数末尾可能把排队消息交给后台 goroutine 执行（a.Run 会为同一 session
+	// 注册它自己的取消函数）；此时那条无条件 Del 会误删 Run 刚注册的条目，造成
+	// Cancel/IsBusy 失效。用 handedOff 标记把清理限定在未交接的提前返回路径，
+	// 交接路径的条目已在交接前显式 Del（Run 因此看不到 busy）。
+	var handedOff bool
+	defer func() {
+		if !handedOff {
+			a.activeRequests.Del(sessionID)
+		}
+	}()
 	defer cancel()
 	defer func() {
 		if flushErr := a.messages.FlushAll(ctx); flushErr != nil {
@@ -1681,8 +1691,36 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	}
 	firstQueuedMessage := queuedMessages[0]
 	a.messageQueue.Set(sessionID, queuedMessages[1:])
-	_, qErr := a.Run(ctx, firstQueuedMessage)
-	return qErr
+	// 交接标志必须先于 spawn 置位：本函数的清理 defer 由此跳过 Del，避免在
+	// 后台 Run 注册取消函数之后把它误删（本函数的条目已在上方显式 Del）。
+	handedOff = true
+	// Run the dequeued turn detached from this summarize request. Compaction
+	// is already complete and saved at this point; the request must not stay
+	// open — nor own the turn's lifetime — just because a message was queued
+	// behind it. With the request context, a client disconnect, a proxy
+	// timeout, or a Cancel of the follow-up turn would tear down the
+	// summarize request as well, surfacing a bogus "summarize failed:
+	// context canceled" although compaction had succeeded. The detached turn
+	// still registers its own active request, so Cancel(sessionID) and
+	// CancelAll() keep working, and its RunComplete reaches subscribers
+	// through the usual broker.
+	detachedCtx := context.WithoutCancel(ctx)
+	go func() {
+		// 与 HTTP handler 路径的 recover 中间件（server.recoverHandler）对齐：
+		// 旧实现里这条排队轮次跑在 handler goroutine 内、受中间件保护；脱离请求
+		// 后必须自带兜底，否则一次 panic 会带走整个 server 进程。Run 自身的 defer
+		// 在展开时仍已按序执行（消息落盘 / 终态事件发布），这里只记录堆栈。
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("Agent: queued turn after summarize panicked",
+					"session", sessionID, "panic", rec, "stack", string(debug.Stack()))
+			}
+		}()
+		if _, qErr := a.Run(detachedCtx, firstQueuedMessage); qErr != nil && !errors.Is(qErr, context.Canceled) {
+			slog.Warn("Agent: queued turn after summarize failed", "session", sessionID, "error", qErr)
+		}
+	}()
+	return nil
 }
 
 // clampContextUnderLimit guarantees the post-summarize history can never exceed
