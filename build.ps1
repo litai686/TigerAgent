@@ -65,11 +65,11 @@ if (Test-Path "${PKG_FILE}") { Remove-Item -Force "${PKG_FILE}" }
 [System.IO.Compression.ZipFile]::CreateFromDirectory("${PKG_NAME}", "${PKG_FILE}")
 Write-Host "Packaged ${PKG_FILE}"
 
-# Copy to buildAgent (project root)
-$BUILD_AGENT_DIR = Join-Path $ROOT "..\buildAgent"
-New-Item -ItemType Directory -Force -Path $BUILD_AGENT_DIR | Out-Null
-Copy-Item "${PKG_FILE}" $BUILD_AGENT_DIR -Force
-Write-Host "Copied to ${BUILD_AGENT_DIR}\${PKG_FILE}"
+# Copy to ../adm-binaries (binary repo shared with the ADM desktop app)
+$BINARIES_DIR = Join-Path $ROOT "..\adm-binaries"
+New-Item -ItemType Directory -Force -Path $BINARIES_DIR | Out-Null
+Copy-Item "${PKG_FILE}" $BINARIES_DIR -Force
+Write-Host "Copied to ${BINARIES_DIR}\${PKG_FILE}"
 
 # Cleanup temp files
 Remove-Item -Recurse -Force completions, manpages, $PKG_NAME

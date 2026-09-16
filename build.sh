@@ -48,11 +48,11 @@ cp manpages/* "${PKG_NAME}/manpages/"
 tar czf "${PKG_FILE}" "${PKG_NAME}/"
 echo "Packaged ${PKG_FILE}"
 
-# Copy to buildAgent (project root)
-BUILD_AGENT_DIR="${ROOT}/../buildAgent"
-mkdir -p "${BUILD_AGENT_DIR}"
-cp "${PKG_FILE}" "${BUILD_AGENT_DIR}/"
-echo "Copied to ${BUILD_AGENT_DIR}/${PKG_FILE}"
+# Copy to ../adm-binaries (binary repo shared with the ADM desktop app)
+BINARIES_DIR="${ROOT}/../adm-binaries"
+mkdir -p "${BINARIES_DIR}"
+cp "${PKG_FILE}" "${BINARIES_DIR}/"
+echo "Copied to ${BINARIES_DIR}/${PKG_FILE}"
 
 # Cleanup temp files
 rm -rf completions manpages "${PKG_NAME}"
