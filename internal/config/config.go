@@ -602,8 +602,8 @@ type Config struct {
 	// AgentVisionModel selects the multimodal model used to describe images
 	// for text-only main models (the vision bridge). Format matches
 	// SelectedModel: {provider, model}. Unset defaults to the built-in
-	// admAgent/admImage-model.
-	AgentVisionModel *SelectedModel `json:"agent_vision_model,omitempty" jsonschema:"description=The multimodal model used to recognize images for text-only main models,example={\"model\":\"admImage-model\",\"provider\":\"admAgent\"}"`
+	// admAgent/adm-models.
+	AgentVisionModel *SelectedModel `json:"agent_vision_model,omitempty" jsonschema:"description=The multimodal model used to recognize images for text-only main models,example={\"model\":\"adm-models\",\"provider\":\"admAgent\"}"`
 
 	// RecentModels is the list of recently used models, stored in the data
 	// directory config.

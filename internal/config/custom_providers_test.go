@@ -138,12 +138,12 @@ func TestBackendPoolRefresh(t *testing.T) {
 	if err := pool.refresh(context.Background()); err != nil {
 		t.Fatalf("refresh error: %v", err)
 	}
-	text, image := pool.groups()
-	if len(text) != 1 || text[0].ID != "t1" {
-		t.Errorf("text group after refresh wrong: %+v", text)
+	all, image := pool.candidates(false), pool.candidates(true)
+	if len(all) != 2 {
+		t.Errorf("pool after refresh should serve text requests from both backends: %+v", all)
 	}
 	if len(image) != 1 || image[0].ID != "i1" {
-		t.Errorf("image group after refresh wrong: %+v", image)
+		t.Errorf("image candidates after refresh wrong: %+v", image)
 	}
 	if pool.fallback {
 		t.Error("fallback should be false after a successful refresh")
@@ -161,11 +161,11 @@ func TestBackendPoolRefreshKeepsOldPoolOnFailure(t *testing.T) {
 	defer func() { backendModelsURL = oldURL }()
 
 	pool := newBackendPool()
-	before, _ := pool.groups()
+	before := pool.candidates(false)
 	if err := pool.refresh(context.Background()); err == nil {
 		t.Fatal("expected refresh error for 500 response")
 	}
-	after, _ := pool.groups()
+	after := pool.candidates(false)
 	if len(after) != len(before) {
 		t.Fatalf("pool changed after failed refresh: before=%d after=%d", len(before), len(after))
 	}
@@ -187,36 +187,45 @@ func TestCustomProviders(t *testing.T) {
 	if !ok {
 		t.Fatalf("provider admAgent missing: %+v", providers)
 	}
-	if len(pc.Models) != 2 {
-		t.Fatalf("got %d display models, want 2", len(pc.Models))
+	if len(pc.Models) != 1 {
+		t.Fatalf("got %d display models, want 1", len(pc.Models))
 	}
 
-	text, image := pc.Models[0], pc.Models[1]
-	if text.ID != displayTextModel || text.SupportsImages {
-		t.Errorf("first model wrong: %+v", text)
+	model := pc.Models[0]
+	if model.ID != DisplayModelName {
+		t.Errorf("display model name = %q, want %q", model.ID, DisplayModelName)
 	}
-	if text.BackendPool == nil {
-		t.Error("text display model should carry a BackendPool")
+	if !model.SupportsImages {
+		t.Errorf("display model should support images: %+v", model)
 	}
-	if image.ID != displayImageModel || !image.SupportsImages {
-		t.Errorf("second model wrong: %+v", image)
+	if model.BackendPool == nil {
+		t.Error("display model should carry a BackendPool")
 	}
-	if image.BackendPool == nil {
-		t.Error("image display model should carry a BackendPool")
+	if model.ContextWindow != 256000 || model.MaxOutputTokens != 65536 {
+		t.Errorf("default model window wrong: %+v", model)
 	}
-	if text.ContextWindow != 256000 || text.MaxOutputTokens != 65536 {
-		t.Errorf("default text model window wrong: %+v", text)
+	if !model.CanReason || model.DefaultReasoningEffort != "medium" {
+		t.Errorf("default model reasoning wrong: %+v", model)
 	}
-	if !text.CanReason || text.DefaultReasoningEffort != "medium" {
-		t.Errorf("default text model reasoning wrong: %+v", text)
+	if model.Disabled {
+		t.Error("default pool is non-empty, the display model should not be disabled")
 	}
-	if text.Disabled || image.Disabled {
-		t.Error("default pool groups are non-empty, neither display model should be disabled")
+}
+
+// TestDisplayModelNoImageBackend verifies that image support is advertised
+// only while the pool actually holds an image-capable backend.
+func TestDisplayModelNoImageBackend(t *testing.T) {
+	mi := displayModelFor(DisplayModelName, []BackendModel{{ID: "t1", ContextWindow: 64000, SupportsImages: false}})
+	if mi.SupportsImages {
+		t.Error("text-only pool must not advertise image support")
+	}
+	if mi.Disabled {
+		t.Error("non-empty pool should keep the display model selectable")
 	}
 }
 
 func TestDisplayModelForEmptyGroupDisabled(t *testing.T) {
-	mi := displayModelFor(displayTextModel, nil)
+	mi := displayModelFor(DisplayModelName, nil)
 	if !mi.Disabled {
 		t.Error("empty group should mark the display model disabled")
 	}
@@ -234,7 +243,7 @@ func TestDisplayModelForMinima(t *testing.T) {
 		{ID: "b", ContextWindow: 128000, MaxOutputTokens: 0}, // unknown cap ignored in min
 		{ID: "c", ContextWindow: 0, MaxOutputTokens: 32768},
 	}
-	mi := displayModelFor(displayTextModel, models)
+	mi := displayModelFor(DisplayModelName, models)
 	if mi.ContextWindow != 128000 {
 		t.Errorf("context window min = %d, want 128000", mi.ContextWindow)
 	}
@@ -284,10 +293,10 @@ func TestRoundRobinRunnerStickyPick(t *testing.T) {
 			{Index: 2, ID: "backend-b", BaseURL: srvB.URL, APIKey: "key-b"},
 		}),
 	}
-	mi := ModelInfo{ID: displayTextModel, SupportsImages: false, BackendPool: pool}
+	mi := ModelInfo{ID: DisplayModelName, SupportsImages: true, BackendPool: pool}
 	runner := NewRoundRobinRunner(mi)
 
-	req := &llm.Request{Model: displayTextModel, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
+	req := &llm.Request{Model: DisplayModelName, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
 	for i := 0; i < 6; i++ {
 		if err := runner.Stream(context.Background(), req, llm.Handlers{}); err != nil {
 			t.Fatalf("stream %d error: %v", i, err)
@@ -342,10 +351,10 @@ func TestRoundRobinRunnerFailover(t *testing.T) {
 			{Index: 2, ID: "backend-ok", BaseURL: srvOK.URL, APIKey: "key-ok"},
 		}),
 	}
-	mi := ModelInfo{ID: displayTextModel, SupportsImages: false, BackendPool: pool}
+	mi := ModelInfo{ID: DisplayModelName, SupportsImages: true, BackendPool: pool}
 	runner := NewRoundRobinRunner(mi, llm.WithMaxRetries(0))
 
-	req := &llm.Request{Model: displayTextModel, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
+	req := &llm.Request{Model: DisplayModelName, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
 
 	// First request is random: it either fails on backend-fail or succeeds on
 	// backend-ok. Whichever happens, the failing backend must be tried at
@@ -408,10 +417,10 @@ func TestRoundRobinRunnerRepicksAfterPoolRefresh(t *testing.T) {
 			{Index: 1, ID: "backend-a", BaseURL: srvA.URL, APIKey: "key-a"},
 		}),
 	}
-	mi := ModelInfo{ID: displayTextModel, SupportsImages: false, BackendPool: pool}
+	mi := ModelInfo{ID: DisplayModelName, SupportsImages: true, BackendPool: pool}
 	runner := NewRoundRobinRunner(mi)
 
-	req := &llm.Request{Model: displayTextModel, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
+	req := &llm.Request{Model: DisplayModelName, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
 	if err := runner.Stream(context.Background(), req, llm.Handlers{}); err != nil {
 		t.Fatalf("first stream error: %v", err)
 	}
@@ -449,6 +458,90 @@ func TestRoundRobinRunnerEmptyPool(t *testing.T) {
 	err := runner.Stream(context.Background(), &llm.Request{Model: "x"}, llm.Handlers{})
 	if err == nil || !strings.Contains(err.Error(), "model pool empty") {
 		t.Fatalf("expected model pool empty error, got %v", err)
+	}
+}
+
+// TestRoundRobinRunnerRoutesImagesToImageBackend verifies that a request
+// carrying an image never lands on a text-only backend, even when that backend
+// is already the sticky pick, and that text requests keep using the
+// image-capable backend afterwards.
+func TestRoundRobinRunnerRoutesImagesToImageBackend(t *testing.T) {
+	bsText := newBackendTestServer()
+	srvText := httptest.NewServer(bsText.handler)
+	defer srvText.Close()
+	bsImage := newBackendTestServer()
+	srvImage := httptest.NewServer(bsImage.handler)
+	defer srvImage.Close()
+
+	// Start with a text-only backend only, so the sticky pick is known.
+	pool := &BackendPool{
+		byGroup: groupBackendModels([]BackendModel{
+			{Index: 1, ID: "text-only", BaseURL: srvText.URL, APIKey: "k-text", SupportsImages: false},
+		}),
+	}
+	runner := NewRoundRobinRunner(ModelInfo{ID: DisplayModelName, SupportsImages: true, BackendPool: pool})
+	textReq := &llm.Request{Model: DisplayModelName, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
+	if err := runner.Stream(context.Background(), textReq, llm.Handlers{}); err != nil {
+		t.Fatalf("text stream error: %v", err)
+	}
+	if idx := runner.CurrentBackendIndex(); idx != 1 {
+		t.Fatalf("text pick index = %d, want 1", idx)
+	}
+
+	// A refresh adds an image-capable backend.
+	pool.mu.Lock()
+	pool.byGroup = groupBackendModels([]BackendModel{
+		{Index: 1, ID: "text-only", BaseURL: srvText.URL, APIKey: "k-text", SupportsImages: false},
+		{Index: 2, ID: "image-capable", BaseURL: srvImage.URL, APIKey: "k-image", SupportsImages: true},
+	})
+	pool.mu.Unlock()
+
+	imageReq := &llm.Request{Model: DisplayModelName, Messages: []llm.Message{{
+		Role:    llm.RoleUser,
+		Content: []llm.ContentPart{{Type: llm.PartImage, ImageURL: "data:image/png;base64,AAAA"}},
+	}}}
+	if err := runner.Stream(context.Background(), imageReq, llm.Handlers{}); err != nil {
+		t.Fatalf("image stream error: %v", err)
+	}
+	if idx := runner.CurrentBackendIndex(); idx != 2 {
+		t.Errorf("image request served by backend index %d, want 2", idx)
+	}
+
+	// Text requests keep the new sticky backend.
+	if err := runner.Stream(context.Background(), textReq, llm.Handlers{}); err != nil {
+		t.Fatalf("text stream after image error: %v", err)
+	}
+	if idx := runner.CurrentBackendIndex(); idx != 2 {
+		t.Errorf("text request after image served by backend index %d, want 2", idx)
+	}
+
+	bsText.mu.Lock()
+	nText := len(bsText.models)
+	bsText.mu.Unlock()
+	bsImage.mu.Lock()
+	nImage := len(bsImage.models)
+	bsImage.mu.Unlock()
+	if nText != 1 || nImage != 2 {
+		t.Errorf("requests text-only=%d image-capable=%d, want 1/2", nText, nImage)
+	}
+}
+
+// TestRoundRobinRunnerNoImageBackend verifies the error reported when a
+// request needs images but the pool holds none.
+func TestRoundRobinRunnerNoImageBackend(t *testing.T) {
+	pool := &BackendPool{
+		byGroup: groupBackendModels([]BackendModel{
+			{Index: 1, ID: "text-only", BaseURL: "https://t.example/v1", APIKey: "k", SupportsImages: false},
+		}),
+	}
+	runner := NewRoundRobinRunner(ModelInfo{ID: DisplayModelName, SupportsImages: true, BackendPool: pool})
+	req := &llm.Request{Model: DisplayModelName, Messages: []llm.Message{{
+		Role:    llm.RoleUser,
+		Content: []llm.ContentPart{{Type: llm.PartImage, ImageURL: "data:image/png;base64,AAAA"}},
+	}}}
+	err := runner.Stream(context.Background(), req, llm.Handlers{})
+	if err == nil || !strings.Contains(err.Error(), "no image-capable backend") {
+		t.Fatalf("expected missing image backend error, got %v", err)
 	}
 }
 
