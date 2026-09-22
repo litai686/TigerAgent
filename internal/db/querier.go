@@ -18,6 +18,7 @@ type Querier interface {
 	DeleteSessionFiles(ctx context.Context, sessionID string) error
 	DeleteSessionMessages(ctx context.Context, sessionID string) error
 	DeleteSessionReadFiles(ctx context.Context, sessionID string) error
+	DeleteSessionReadFilesFrom(ctx context.Context, arg DeleteSessionReadFilesFromParams) error
 	MarkMessageCompressed(ctx context.Context, arg MarkMessageCompressedParams) error
 	GetAverageResponseTime(ctx context.Context) (int64, error)
 	GetFile(ctx context.Context, id string) (File, error)

@@ -625,10 +625,10 @@ func TestUndoPurgesNestedSessionAndReadFiles(t *testing.T) {
 	// Read-files tracker rows: one for the main session, one for the nested
 	// session (to prove the session.Delete cascade clears its read_files too).
 	require.NoError(t, env.queries.RecordFileRead(ctx, db.RecordFileReadParams{
-		SessionID: sess.ID, Path: "/project/main.go",
+		SessionID: sess.ID, Path: "/project/main.go", PathKey: "/project/main.go",
 	}))
 	require.NoError(t, env.queries.RecordFileRead(ctx, db.RecordFileReadParams{
-		SessionID: nestedID, Path: "/tmp/fetched-page.html",
+		SessionID: nestedID, Path: "/tmp/fetched-page.html", PathKey: "/tmp/fetched-page.html",
 	}))
 
 	// Sanity: both sessions and both read_files rows exist before undo.
@@ -650,7 +650,8 @@ func TestUndoPurgesNestedSessionAndReadFiles(t *testing.T) {
 	_, err = env.sessions.Get(ctx, nestedID)
 	require.ErrorIs(t, err, sql.ErrNoRows, "nested session should be purged by undo")
 
-	// The main session's read_files tracker must be cleared.
+	// The main session's read_files rows written by the undone turn must be
+	// cleared (reads from earlier turns, if any, survive).
 	require.Empty(t, mustListReadFiles(t, ctx, env, sess.ID),
 		"main session read_files should be cleared after undo")
 

@@ -2,8 +2,10 @@ package filetracker
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,9 +15,10 @@ import (
 )
 
 type testEnv struct {
-	ctx context.Context
-	q   *db.Queries
-	svc Service
+	ctx  context.Context
+	conn *sql.DB
+	q    *db.Queries
+	svc  Service
 }
 
 func setupTest(t *testing.T) *testEnv {
@@ -27,9 +30,10 @@ func setupTest(t *testing.T) *testEnv {
 
 	q := db.New(conn)
 	return &testEnv{
-		ctx: t.Context(),
-		q:   q,
-		svc: NewService(q),
+		ctx:  t.Context(),
+		conn: conn,
+		q:    q,
+		svc:  NewService(q),
 	}
 }
 
@@ -117,22 +121,166 @@ func TestService_RecordRead_DifferentPaths(t *testing.T) {
 	require.True(t, lastRead2.IsZero(), "path2 should not be recorded")
 }
 
-func TestRelpath_CrossVolume(t *testing.T) {
-	wd, err := os.Getwd()
-	require.NoError(t, err)
+func TestService_KeyStableAcrossCwd(t *testing.T) {
+	env := setupTest(t)
 
-	// Simulate a path on a different volume than the working directory
-	// (e.g. C:\ vs F:\) — the Windows case that used to log a WARN.
-	other := filepath.VolumeName(wd)
-	if other == "" {
-		other = "X:"
-	} else if other == "X:" {
-		other = "Y:"
-	} else {
-		other = "X:"
+	sessionID := "test-session-cwd"
+	env.createSession(t, sessionID)
+
+	// The read key used to be the path relative to the server process working
+	// directory. That directory differs between launch modes (the binary
+	// directory on Windows, the --cwd workspace after os.Chdir, another
+	// instance's directory), so a file read under one of them was invisible
+	// from another and edit/multiedit rejected files the agent had already
+	// viewed.
+	file := filepath.Join(t.TempDir(), "file.go")
+	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
+
+	t.Chdir(t.TempDir())
+	env.svc.RecordRead(env.ctx, sessionID, file)
+
+	t.Chdir(t.TempDir())
+	lastRead := env.svc.LastReadTime(env.ctx, sessionID, file)
+	require.False(t, lastRead.IsZero(), "a read must be found regardless of the process working directory")
+}
+
+// TestFilesystemIgnoresCase_MatchesFilesystem pins the probe to reality: the
+// answer decides whether two spellings of one path share a read key, so folding
+// a case-sensitive volume would let a read of one file cover another.
+func TestFilesystemIgnoresCase_MatchesFilesystem(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file.go")
+	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
+
+	require.Equal(t, fsIgnoresCase(t, file), filesystemIgnoresCase(file))
+}
+
+func TestReadKeyRespectsFilesystemCase(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "Case.go")
+	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
+
+	sameKey := readKey(file) == readKey(strings.ToUpper(file))
+	require.Equal(t, fsIgnoresCase(t, file), sameKey,
+		"case is only folded when the volume ignores it")
+}
+
+func TestService_CaseInsensitiveLookup(t *testing.T) {
+	env := setupTest(t)
+
+	sessionID := "test-session-case"
+	env.createSession(t, sessionID)
+
+	file := filepath.Join(t.TempDir(), "sub", "file.go")
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+	require.NoError(t, os.WriteFile(file, []byte("package sub\n"), 0o644))
+	if !fsIgnoresCase(t, file) {
+		t.Skip("volume is case sensitive, so differently cased paths are different files")
 	}
-	crossPath := filepath.Join(other, "some", "dir", "file.go")
 
-	got := relpath(crossPath)
-	require.Equal(t, filepath.Clean(crossPath), got, "cross-volume path should be returned as-is")
+	env.svc.RecordRead(env.ctx, sessionID, strings.ToUpper(file))
+	require.False(t, env.svc.LastReadTime(env.ctx, sessionID, file).IsZero(),
+		"paths that differ only in case must share one key")
+}
+
+// fsIgnoresCase reports how the volume holding path really behaves, by asking
+// the file system for a case-flipped spelling of a directory this helper creates
+// next to it (t.TempDir's own leaf name has no letter to flip on Windows).
+func fsIgnoresCase(t *testing.T, path string) bool {
+	t.Helper()
+
+	probe := filepath.Join(filepath.Dir(path), "CaseProbe")
+	require.NoError(t, os.MkdirAll(probe, 0o755))
+
+	probeInfo, err := os.Stat(probe)
+	require.NoError(t, err)
+	flippedInfo, err := os.Stat(flipLastLetterCase(probe))
+	if err != nil {
+		return false
+	}
+	return os.SameFile(probeInfo, flippedInfo)
+}
+
+func TestVolumeRoot(t *testing.T) {
+	sep := string(filepath.Separator)
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{filepath.Join(sep, "Users", "x", "proj", "f.go"), sep + "Users"},
+		{filepath.Join(sep, "Volumes", "Ext", "proj", "f.go"), sep + filepath.Join("Volumes", "Ext")},
+		{filepath.Join(sep, "System", "Volumes", "Data", "Users", "x", "f.go"), sep + filepath.Join("System", "Volumes", "Data")},
+		{filepath.Join(sep, "private", "var", "tmp", "f.go"), sep + "private"},
+		{sep, sep},
+	}
+
+	for _, tc := range cases {
+		require.Equal(t, tc.want, volumeRoot(tc.in), "input %q", tc.in)
+		require.True(t, strings.HasPrefix(tc.in, tc.want), "root must be a prefix of %q", tc.in)
+	}
+}
+
+func TestService_ListReadFiles_AbsolutePaths(t *testing.T) {
+	env := setupTest(t)
+
+	sessionID := "test-session-list"
+	env.createSession(t, sessionID)
+
+	file := filepath.Join(t.TempDir(), "listed.go")
+	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
+	env.svc.RecordRead(env.ctx, sessionID, file)
+
+	paths, err := env.svc.ListReadFiles(env.ctx, sessionID)
+	require.NoError(t, err)
+	require.Equal(t, []string{filepath.Clean(file)}, paths)
+}
+
+// TestService_ListReadFiles_SkipsKeylessLegacyRows keeps the displayed list in
+// sync with the reads the guard honours: rows without a key are invisible to
+// LastReadTime, so listing them would show one file twice.
+func TestService_ListReadFiles_SkipsKeylessLegacyRows(t *testing.T) {
+	env := setupTest(t)
+
+	sessionID := "test-session-legacy-list"
+	env.createSession(t, sessionID)
+
+	env.insertKeylessRead(t, sessionID, filepath.Join("..", "..", "src", "legacy.go"), time.Now().Unix())
+
+	paths, err := env.svc.ListReadFiles(env.ctx, sessionID)
+	require.NoError(t, err)
+	require.Empty(t, paths, "key-less rows are not reads the guard can honour")
+}
+
+// TestService_AdoptsKeylessLegacyRow covers the compatibility contract with
+// older binaries and pre-existing databases: a row without a path_key (the
+// column is new) must not break the new keyed lookup, and the next read of that
+// file replaces it instead of leaving a duplicate behind.
+func TestService_AdoptsKeylessLegacyRow(t *testing.T) {
+	env := setupTest(t)
+
+	sessionID := "test-session-legacy"
+	env.createSession(t, sessionID)
+
+	file := filepath.Join(t.TempDir(), "legacy.go")
+	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
+
+	env.insertKeylessRead(t, sessionID, canonicalPath(file), time.Now().Unix()-60)
+	require.True(t, env.svc.LastReadTime(env.ctx, sessionID, file).IsZero(),
+		"a key-less row is invisible to the keyed lookup")
+
+	env.svc.RecordRead(env.ctx, sessionID, file)
+	require.False(t, env.svc.LastReadTime(env.ctx, sessionID, file).IsZero())
+
+	paths, err := env.svc.ListReadFiles(env.ctx, sessionID)
+	require.NoError(t, err)
+	require.Equal(t, []string{filepath.Clean(file)}, paths,
+		"the key-less row must be replaced rather than duplicated")
+}
+
+// insertKeylessRead writes a row the way an older binary does: no path_key.
+func (e *testEnv) insertKeylessRead(t *testing.T, sessionID, path string, readAt int64) {
+	t.Helper()
+
+	_, err := e.conn.ExecContext(e.ctx,
+		"INSERT INTO read_files (session_id, path, read_at) VALUES (?, ?, ?)",
+		sessionID, path, readAt)
+	require.NoError(t, err)
 }

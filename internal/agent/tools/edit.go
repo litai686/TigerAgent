@@ -54,6 +54,17 @@ var oldStringMultipleMatchesErr = fantasy.NewTextErrorResponse("old_string appea
 // write tool callable, so each tool revalidates at execution time.
 var planModeWriteBlockedErr = fantasy.NewTextErrorResponse("Plan mode is read-only: file modifications are not allowed. Present your proposed changes as a plan instead, then switch out of plan mode to apply them.")
 
+// errMustReadFile is returned by the write tools when the target exists but no
+// tool has opened it in this session. The wording names the sources that do NOT
+// register a read, because models otherwise assume that seeing a file in a grep
+// result, in an earlier message or in the injected project context is enough.
+func errMustReadFile(path string) fantasy.ToolResponse {
+	return fantasy.NewTextErrorResponse(fmt.Sprintf(
+		"you must read the file before editing it. Use the View tool first (path: %s). Only tools that open the file register a read (view, or a tool that rewrites it, e.g. write/edit/multiedit); grep/bash/LSP output, injected project context (e.g. AGENTS.md) and earlier sessions do not count.",
+		path,
+	))
+}
+
 //go:embed edit.md
 var editDescription string
 
@@ -226,7 +237,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
 	if lastRead.IsZero() {
-		return fantasy.NewTextErrorResponse("you must read the file before editing it. Use the View tool first"), nil
+		return errMustReadFile(filePath), nil
 	}
 
 	modTime := fileInfo.ModTime().Truncate(time.Second)
@@ -366,7 +377,7 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
 	if lastRead.IsZero() {
-		return fantasy.NewTextErrorResponse("you must read the file before editing it. Use the View tool first"), nil
+		return errMustReadFile(filePath), nil
 	}
 
 	modTime := fileInfo.ModTime().Truncate(time.Second)

@@ -120,6 +120,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.deleteSessionReadFilesStmt, err = db.PrepareContext(ctx, deleteSessionReadFiles); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteSessionReadFiles: %w", err)
 	}
+	if q.deleteSessionReadFilesFromStmt, err = db.PrepareContext(ctx, deleteSessionReadFilesFrom); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteSessionReadFilesFrom: %w", err)
+	}
 	if q.listSessionsStmt, err = db.PrepareContext(ctx, listSessions); err != nil {
 		return nil, fmt.Errorf("error preparing query ListSessions: %w", err)
 	}
@@ -306,6 +309,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing deleteSessionReadFilesStmt: %w", cerr)
 		}
 	}
+	if q.deleteSessionReadFilesFromStmt != nil {
+		if cerr := q.deleteSessionReadFilesFromStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteSessionReadFilesFromStmt: %w", cerr)
+		}
+	}
 	if q.listSessionsStmt != nil {
 		if cerr := q.listSessionsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listSessionsStmt: %w", cerr)
@@ -412,6 +420,7 @@ type Queries struct {
 	listNewFilesStmt               *sql.Stmt
 	listSessionReadFilesStmt       *sql.Stmt
 	deleteSessionReadFilesStmt     *sql.Stmt
+	deleteSessionReadFilesFromStmt *sql.Stmt
 	listSessionsStmt               *sql.Stmt
 	listUserMessagesBySessionStmt  *sql.Stmt
 	recordFileReadStmt             *sql.Stmt
@@ -457,6 +466,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listNewFilesStmt:               q.listNewFilesStmt,
 		listSessionReadFilesStmt:       q.listSessionReadFilesStmt,
 		deleteSessionReadFilesStmt:     q.deleteSessionReadFilesStmt,
+		deleteSessionReadFilesFromStmt: q.deleteSessionReadFilesFromStmt,
 		listSessionsStmt:               q.listSessionsStmt,
 		listUserMessagesBySessionStmt:  q.listUserMessagesBySessionStmt,
 		recordFileReadStmt:             q.recordFileReadStmt,

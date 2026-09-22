@@ -89,11 +89,10 @@ type Service interface {
 	UpdateRuntimeUsage(ctx context.Context, id string, contextTokens int64, cost float64, estimated bool)
 	Rename(ctx context.Context, id string, title string) error
 	Delete(ctx context.Context, id string) error
-	// DeleteReadFiles removes every read_files row for a session without
-	// deleting the session itself. Used when rolling back a turn so the
-	// "recently read files" tracker does not keep pointing at files the
-	// undone turn touched.
-	DeleteReadFiles(ctx context.Context, sessionID string) error
+	// DeleteReadFilesFrom removes only the read_files rows written at or after
+	// sinceUnix, so a rollback forgets just the files the undone turn touched
+	// and keeps the ones its surviving messages still show the agent.
+	DeleteReadFilesFrom(ctx context.Context, sessionID string, sinceUnix int64) error
 
 	// Agent tool session management
 	CreateAgentToolSessionID(messageID, toolCallID string) string
@@ -198,11 +197,16 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// DeleteReadFiles removes every read_files row for the given session while
-// leaving the session and its messages intact.
-func (s *service) DeleteReadFiles(ctx context.Context, sessionID string) error {
-	if err := s.q.DeleteSessionReadFiles(ctx, sessionID); err != nil {
-		return fmt.Errorf("delete session read files: %w", err)
+// DeleteReadFilesFrom removes the read_files rows written at or after sinceUnix
+// (a Unix timestamp in seconds, matching the read_at column). It is what a
+// rollback calls: the undone turn's reads are forgotten while the reads its
+// surviving messages still show the agent stay valid.
+func (s *service) DeleteReadFilesFrom(ctx context.Context, sessionID string, sinceUnix int64) error {
+	if err := s.q.DeleteSessionReadFilesFrom(ctx, db.DeleteSessionReadFilesFromParams{
+		SessionID: sessionID,
+		ReadAt:    sinceUnix,
+	}); err != nil {
+		return fmt.Errorf("delete session read files since %d: %w", sinceUnix, err)
 	}
 	return nil
 }

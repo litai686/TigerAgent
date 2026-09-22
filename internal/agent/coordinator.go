@@ -1091,9 +1091,11 @@ func (c *coordinator) cleanupAfterUndo(ctx context.Context, sessionID string, re
 		}
 	}
 
-	// Drop the "recently read files" tracker for this session so it stops
-	// pointing at files the undone turn touched.
-	if err := c.sessions.DeleteReadFiles(ctx, sessionID); err != nil {
+	// Drop the "recently read files" entries the undone turn wrote, so the
+	// tracker no longer points at files that turn touched. Reads from turns
+	// that survive the rollback stay valid (the guard would otherwise reject
+	// every edit of a file whose view is still in the surviving context).
+	if err := c.sessions.DeleteReadFilesFrom(ctx, sessionID, rec.AnchorCreatedAt); err != nil {
 		return fmt.Errorf("undo: delete read files: %w", err)
 	}
 

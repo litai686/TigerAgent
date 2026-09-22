@@ -1,18 +1,19 @@
 -- name: RecordFileRead :exec
-INSERT INTO read_files (
+INSERT OR REPLACE INTO read_files (
     session_id,
     path,
+    path_key,
     read_at
 ) VALUES (
     ?,
     ?,
+    ?,
     strftime('%s', 'now')
-) ON CONFLICT(path, session_id) DO UPDATE SET
-    read_at = excluded.read_at;
+);
 
 -- name: GetFileRead :one
 SELECT * FROM read_files
-WHERE session_id = ? AND path = ? LIMIT 1;
+WHERE session_id = ? AND path_key = ? LIMIT 1;
 
 -- name: ListSessionReadFiles :many
 SELECT * FROM read_files
@@ -22,3 +23,7 @@ ORDER BY read_at DESC;
 -- name: DeleteSessionReadFiles :exec
 DELETE FROM read_files
 WHERE session_id = ?;
+
+-- name: DeleteSessionReadFilesFrom :exec
+DELETE FROM read_files
+WHERE session_id = ? AND read_at >= ?;
