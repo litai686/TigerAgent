@@ -3,6 +3,7 @@ package agent
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
@@ -24,6 +25,18 @@ const (
 	// maxConsecutiveToolFailuresHard: beyond this, the turn is ended to
 	// avoid an endless retry spin — the model clearly cannot fix it.
 	maxConsecutiveToolFailuresHard = 5
+	// maxUnavailableToolSteps: how many consecutive steps the model may ask for
+	// a tool that is not in this session's catalogue (a hallucinated name, or
+	// one removed by a restricted mode) before it is nudged to stop. Such a call
+	// can never succeed, but a single hallucinated name is usually corrected by
+	// the "Tool not found" result itself — so the nudge only fires once the
+	// model asks AGAIN in a later step, and the counter resets the moment it
+	// moves on to a tool that exists.
+	maxUnavailableToolSteps = 2
+	// maxUnavailableToolStepsHard: beyond this the model is stuck on a name that
+	// cannot exist, and the turn is ended instead of burning its remaining steps
+	// on it.
+	maxUnavailableToolStepsHard = 4
 )
 
 // hasRepeatedToolCalls checks whether the agent is stuck in a loop by
@@ -85,6 +98,55 @@ func getToolInteractionSignature(content fantasy.ResponseContent) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// updateUnavailableToolSteps folds one step's calls to missing tools into the
+// per-name consecutive-step counters and returns the name with the highest
+// count, that count, and whether any entry exists.
+//
+// calledThisStep only holds names the model asked for in the current step, so a
+// counter survives while the model keeps asking for the same missing tool and
+// disappears as soon as it moves on. That is what keeps the nudge from being
+// re-injected on every remaining step of the turn (and from repeating the
+// "stop calling it" instruction long after the model already did).
+//
+// madeProgress means at least one real tool ran successfully in this step. Such
+// a step is progress whatever else it contained, so all counters are dropped: a
+// model that keeps working and merely pads its steps with a bogus call must
+// never be nudged into silence, let alone stopped.
+func updateUnavailableToolSteps(counts map[string]int, calledThisStep map[string]int, madeProgress bool) (string, int, bool) {
+	if madeProgress {
+		for name := range counts {
+			delete(counts, name)
+		}
+		return "", 0, false
+	}
+	for name := range counts {
+		if calledThisStep[name] == 0 {
+			delete(counts, name)
+		}
+	}
+	for name, calls := range calledThisStep {
+		if calls > 0 {
+			counts[name]++
+		}
+	}
+	steps, name, ok := maxFailure(counts)
+	return name, steps, ok
+}
+
+// flakyToolNudge steers the model off a tool that keeps failing on its own
+// (network / timeout class): the tool exists, but hammering it right now is
+// futile, so it should switch tool or answer with what it has.
+func flakyToolNudge(name string, failures int) string {
+	return fmt.Sprintf("The tool '%s' has failed %d times in a row (likely a network or timeout error). Do not call it again. Use a different tool (e.g. fetch or web_fetch) or answer using the information you already have.", name, failures)
+}
+
+// unavailableToolNudge steers the model off a name that is not in this
+// session's catalogue at all. No retry can ever make it work, so the model must
+// stop asking for it and work with the tools it actually has.
+func unavailableToolNudge(name string) string {
+	return fmt.Sprintf("The tool '%s' is not available in this session and will never succeed. Stop calling it. Use only the tools provided to you, or reply in plain text with your findings/plan based on what you already have.", name)
+}
+
 // maxFailure returns the highest consecutive-failure count and the tool
 // that produced it. ok is false when the map is empty.
 func maxFailure(m map[string]int) (count int, tool string, ok bool) {
@@ -102,12 +164,7 @@ func maxFailure(m map[string]int) (count int, tool string, ok bool) {
 // the session's active tool set. Used to tell a genuinely-flaky tool (retry
 // might help) apart from a removed/hallucinated one (retry is futile).
 func toolInCatalogue(tools []fantasy.AgentTool, name string) bool {
-	for _, t := range tools {
-		if t.Info().Name == name {
-			return true
-		}
-	}
-	return false
+	return findToolByName(tools, name) != nil
 }
 
 // toolResultOutputString converts a ToolResultOutputContent to a stable string

@@ -353,6 +353,14 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// timing out) is almost never fixable by retrying, so this drives a
 	// nudge-then-hard-stop circuit breaker below.
 	consecutiveToolFailures := make(map[string]int)
+	// unavailableToolSteps tracks, per non-catalogue tool name, how many
+	// consecutive steps the model has asked for it. Kept strictly apart from
+	// consecutiveToolFailures: a name that is not in the catalogue fails
+	// deterministically, so it must never push a working tool toward the
+	// "stop retrying" breaker — and because it is folded step by step
+	// (updateUnavailableToolSteps), the nudge it drives stops as soon as the
+	// model moves on instead of firing for the rest of the turn.
+	unavailableToolSteps := make(map[string]int)
 	// nudges are synthetic user messages appended to the wire request only
 	// (never persisted to the session) to recover from empty-stop failures.
 	var nudges []llm.Message
@@ -1289,13 +1297,26 @@ stepLoop:
 		// stepRC accumulates this step's tool calls paired with their results
 		// so the loop detector / failure breaker (below) can inspect them.
 		stepRC := fantasy.ResponseContent{}
+		// unavailableThisStep counts, per requested name, the calls in this step
+		// that matched nothing in the catalogue (a hallucinated name, or a tool
+		// a restricted mode removed). stepMadeProgress records that a real tool
+		// ran successfully, which clears the missing-tool counters below.
+		unavailableThisStep := make(map[string]int)
+		stepMadeProgress := false
 		for _, id := range stepToolCallOrder {
 			tc := pendingToolCalls[id]
-			var tool fantasy.AgentTool
-			for _, t := range agentTools {
-				if t.Info().Name == tc.Name {
-					tool = t
-					break
+			tool := findToolByName(agentTools, tc.Name)
+			toolName := tc.Name
+			aliased := false
+			if tool == nil {
+				// The model asked for a name this session does not have, but it
+				// may have meant a real tool (read_file → view, shell → bash).
+				// Resolving the alias keeps a one-word naming difference from
+				// costing a whole self-correction step.
+				if aliasTool, canonical := resolveToolAlias(agentTools, tc.Name); aliasTool != nil {
+					tool, toolName, aliased = aliasTool, canonical, true
+					slog.Info("Loop tool alias applied",
+						"step", stepIdx+1, "called", tc.Name, "mapped_to", canonical)
 				}
 			}
 			if tool == nil {
@@ -1326,7 +1347,10 @@ stepLoop:
 					"input_bytes", len(tc.Input),
 					"tool_result_tokens", outTokens,
 					"error", true, "note", "tool not found")
-				consecutiveToolFailures[tc.Name]++
+				// Deliberately not counted as a consecutive tool failure: an
+				// absent name never starts working, so it must not look like a
+				// flaky tool the model should retry later.
+				unavailableThisStep[tc.Name]++
 				stepRC = append(
 					stepRC,
 					fantasy.ToolCallContent{ToolCallID: tc.ID, ToolName: tc.Name, Input: string(tc.Input)},
@@ -1340,7 +1364,13 @@ stepLoop:
 
 			toolStart := time.Now()
 			toolCtx, toolCancel := context.WithTimeout(stepCtx, toolExecutionTimeout)
-			resp, runErr := tool.Run(toolCtx, fantasy.ToolCall{ID: tc.ID, Name: tc.Name, Input: string(tc.Input)})
+			toolInput := string(tc.Input)
+			if aliased {
+				// Aliased calls come from models that spell numbers as strings
+				// ("limit": "80"); the canonical tool decodes strict ints.
+				toolInput = normalizeAliasedInput(toolInput)
+			}
+			resp, runErr := tool.Run(toolCtx, fantasy.ToolCall{ID: tc.ID, Name: toolName, Input: toolInput})
 			toolCancel()
 			if runErr != nil {
 				// If the tool failed because the run context was cancelled
@@ -1389,14 +1419,22 @@ stepLoop:
 			outTokens := approxTokenCount(resp.Content)
 			stepToolOutTokens += outTokens
 			// Feed the loop detector + failure breaker: record this
-			// call/result and track per-tool consecutive failures.
+			// call/result and track per-tool consecutive failures. Keyed by the
+			// tool that actually ran rather than the name the model asked for:
+			// an aliased call (read_file → view) must bump, and a success must
+			// clear, the canonical entry — otherwise a stale count keeps the
+			// breaker warning about a tool that just worked, under a name the
+			// model never sees in its catalogue.
 			if resp.IsError {
-				consecutiveToolFailures[tc.Name]++
+				consecutiveToolFailures[toolName]++
 			} else {
-				consecutiveToolFailures[tc.Name] = 0
+				consecutiveToolFailures[toolName] = 0
+				stepMadeProgress = true
 				// A successful state-mutating call is the "real work" signal
-				// that refills the incomplete-todos nudge budget.
-				if todoNudgeSent && isMutatingToolName(tc.Name) {
+				// that refills the incomplete-todos nudge budget. Checked
+				// against the tool that actually ran: a call routed through an
+				// alias (shell → bash) must count as the work it really did.
+				if todoNudgeSent && isMutatingToolName(toolName) {
 					mutatingWorkSinceTodoNudge = true
 				}
 			}
@@ -1450,6 +1488,28 @@ stepLoop:
 			break
 		}
 
+		// Missing-tool tracking, folded step by step so the nudge below only
+		// fires while the model is genuinely stuck on a name that cannot exist
+		// (i.e. it asks again in a later step). A one-off hallucination is
+		// already answered by the "Tool not found" result, and letting the
+		// counter live on would re-inject the same instruction long after the
+		// model switched to a tool that works.
+		if missingTool, stepsStuck, ok := updateUnavailableToolSteps(unavailableToolSteps, unavailableThisStep, stepMadeProgress); ok && stepsStuck >= maxUnavailableToolSteps {
+			if stepsStuck >= maxUnavailableToolStepsHard {
+				slog.Warn("Agent loop: model keeps calling a tool that is not in the catalogue, ending turn",
+					"tool", missingTool, "steps", stepsStuck,
+					"step", stepIdx+1, "model", modelID)
+				break
+			}
+			nudges = []llm.Message{{
+				Role:    llm.RoleUser,
+				RawText: unavailableToolNudge(missingTool),
+			}}
+			slog.Warn("Agent loop: model kept calling an unavailable tool, nudging it to stop",
+				"tool", missingTool, "steps", stepsStuck,
+				"step", stepIdx+1, "model", modelID)
+		}
+
 		// Circuit breaker: a single tool failing repeatedly is almost
 		// always a hard error (e.g. web_search timing out), not something
 		// the model can fix by retrying. Nudge it to switch tools / answer
@@ -1461,17 +1521,9 @@ stepLoop:
 					"step", stepIdx+1, "model", modelID)
 				break
 			}
-			// A tool that isn't in the catalogue (removed in plan mode, or
-			// hallucinated) will never succeed by retrying, so the generic
-			// "network error, try fetch" nudge is actively misleading. Steer
-			// the model to stop and use what it has instead.
-			nudgeText := fmt.Sprintf("The tool '%s' has failed %d times in a row (likely a network or timeout error). Do not call it again. Use a different tool (e.g. fetch or web_fetch) or answer using the information you already have.", failingTool, consecutiveToolFailures[failingTool])
-			if !toolInCatalogue(agentTools, failingTool) {
-				nudgeText = fmt.Sprintf("The tool '%s' is not available in this session and will never succeed. Stop calling it. Use only the tools provided to you, or reply in plain text with your findings/plan based on what you already have.", failingTool)
-			}
 			nudges = []llm.Message{{
 				Role:    llm.RoleUser,
-				RawText: nudgeText,
+				RawText: flakyToolNudge(failingTool, consecutiveToolFailures[failingTool]),
 			}}
 			slog.Warn("Agent loop: tool failing repeatedly, nudging model to switch",
 				"tool", failingTool, "failures", consecutiveToolFailures[failingTool],

@@ -273,3 +273,49 @@ func TestMaxFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdateUnavailableToolSteps(t *testing.T) {
+	t.Run("one step of asking counts once", func(t *testing.T) {
+		// A burst of calls inside a single step is still a single step, so a
+		// one-off hallucination never reaches the nudge threshold on its own.
+		counts := map[string]int{}
+		name, steps, ok := updateUnavailableToolSteps(counts, map[string]int{"read_file": 3}, false)
+		if !ok || name != "read_file" || steps != 1 {
+			t.Fatalf("expected (read_file, 1, true), got (%q, %d, %v)", name, steps, ok)
+		}
+	})
+
+	t.Run("asking again in a later step accumulates", func(t *testing.T) {
+		counts := map[string]int{}
+		updateUnavailableToolSteps(counts, map[string]int{"read_file": 1}, false)
+		name, steps, ok := updateUnavailableToolSteps(counts, map[string]int{"read_file": 1}, false)
+		if !ok || name != "read_file" || steps != 2 {
+			t.Fatalf("expected (read_file, 2, true), got (%q, %d, %v)", name, steps, ok)
+		}
+	})
+
+	t.Run("moving on drops the counter", func(t *testing.T) {
+		counts := map[string]int{}
+		updateUnavailableToolSteps(counts, map[string]int{"read_file": 3}, false)
+		if _, _, ok := updateUnavailableToolSteps(counts, map[string]int{}, false); ok {
+			t.Fatalf("expected the counter to be gone, got %v", counts)
+		}
+		if len(counts) != 0 {
+			t.Fatalf("expected an empty counter map, got %v", counts)
+		}
+	})
+
+	t.Run("a productive step clears everything", func(t *testing.T) {
+		counts := map[string]int{}
+		updateUnavailableToolSteps(counts, map[string]int{"read_file": 1}, false)
+		updateUnavailableToolSteps(counts, map[string]int{"read_file": 1}, false)
+		// The model also ran a real tool successfully this step: it is working,
+		// so the missing-name nudge must not fire.
+		if _, steps, ok := updateUnavailableToolSteps(counts, map[string]int{"read_file": 1}, true); ok {
+			t.Fatalf("expected no stuck tool after progress, got steps=%d", steps)
+		}
+		if len(counts) != 0 {
+			t.Fatalf("expected progress to clear the counters, got %v", counts)
+		}
+	})
+}
