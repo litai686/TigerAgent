@@ -1896,6 +1896,12 @@ func latestUserQuery(messages []llm.Message) string {
 // become text parts, tool calls become llm.ToolCall values, and tool-result
 // parts are emitted as separate "tool" role messages (required by the OpenAI
 // protocol). Multimodal history is approximated (images become data URIs).
+//
+// Reasoning-only assistant turns are dropped (see dropReasoningOnlyAssistant):
+// they carry neither content nor tool calls, which strict OpenAI-compatible
+// upstreams reject outright. Every caller of this function builds a request
+// body, so filtering here keeps both the agentic loop and the summarizer from
+// ever sending that shape.
 func fantasyMessagesToLLM(msgs []fantasy.Message) []llm.Message {
 	out := make([]llm.Message, 0, len(msgs))
 	for _, m := range msgs {
@@ -1966,7 +1972,7 @@ func fantasyMessagesToLLM(msgs []fantasy.Message) []llm.Message {
 		}
 		out = append(out, lm)
 	}
-	return out
+	return dropReasoningOnlyAssistant(out)
 }
 
 // normalizeMessagesForWire repairs a conversation so it always satisfies the
@@ -1983,10 +1989,27 @@ func fantasyMessagesToLLM(msgs []fantasy.Message) []llm.Message {
 //     by a truncated generation that was never executed) gets a synthetic
 //     tool result injected so the request is never rejected for a dangling
 //     tool_use block.
+//   - Assistant turns whose only payload is reasoning are dropped. A turn
+//     canceled while the model was still thinking is persisted with reasoning
+//     and nothing else; on the wire it would carry neither content nor tool
+//     calls, which strict OpenAI-compatible upstreams reject.
 //
 // The repair runs on a copy of the running conversation; the canonical
 // session history is untouched.
 func normalizeMessagesForWire(msgs []llm.Message) []llm.Message {
+	if len(msgs) == 0 {
+		return msgs
+	}
+
+	// 0. Drop reasoning-only assistant turns before anything else. A turn
+	//    canceled mid-thinking stays in the persisted history with reasoning as
+	//    its only part, and a step that streamed reasoning but produced no text
+	//    or tool call can leave one in the running conversation too. Both would
+	//    serialize with neither content nor tool_calls — a shape strict
+	//    OpenAI-compatible upstreams reject with "Invalid assistant message:
+	//    content or tool_calls must be set", failing every later request once
+	//    one lands in history and locking the session.
+	msgs = dropReasoningOnlyAssistant(msgs)
 	if len(msgs) == 0 {
 		return msgs
 	}
@@ -2151,6 +2174,51 @@ func isContextOverflowError(err error) bool {
 // assistant turns produced by degenerate empty-stop responses return false.
 func messageHasContent(m llm.Message) bool {
 	return m.RawText != "" || len(m.ToolCalls) > 0 || len(m.Content) > 0 || m.Reasoning != ""
+}
+
+// isReasoningOnlyAssistant reports whether an assistant turn carries reasoning
+// and nothing else — a generation that was truncated or canceled before it
+// produced visible text or a tool call.
+func isReasoningOnlyAssistant(m llm.Message) bool {
+	return m.Role == llm.RoleAssistant &&
+		len(m.ToolCalls) == 0 &&
+		m.RawText == "" &&
+		len(m.Content) == 0 &&
+		m.Reasoning != ""
+}
+
+// dropReasoningOnlyAssistant removes assistant turns whose only payload is
+// reasoning_content.
+//
+// Such a turn serializes with neither content nor tool_calls, and strict
+// OpenAI-compatible upstreams reject that shape outright ("Invalid assistant
+// message: content or tool_calls must be set"), so every subsequent request
+// fails once one lands in history — the session is locked until the message is
+// removed. The DeepSeek/Kimi replay contract only requires reasoning_content
+// on turns that ALSO carry content or tool calls, and those are untouched; a
+// bare reasoning turn is a truncated or canceled generation with no completion
+// to resume from, so dropping it loses nothing the model can act on.
+func dropReasoningOnlyAssistant(msgs []llm.Message) []llm.Message {
+	dropped := false
+	for _, m := range msgs {
+		if isReasoningOnlyAssistant(m) {
+			dropped = true
+			break
+		}
+	}
+	if !dropped {
+		return msgs
+	}
+	kept := make([]llm.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if isReasoningOnlyAssistant(m) {
+			slog.Debug("Dropping reasoning-only assistant turn from the wire request",
+				"reasoning_chars", len(m.Reasoning))
+			continue
+		}
+		kept = append(kept, m)
+	}
+	return kept
 }
 
 // filePartsToLLMContent converts image attachments into llm image content parts.
