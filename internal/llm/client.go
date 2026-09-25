@@ -444,13 +444,23 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 			thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), fallbackStyle)
 			return nil
 		} else if isThinkingParameterError(fallbackErr, fallbackStyle) {
+			// The provider rejects every spelling of "stop reasoning". There is no
+			// request body that satisfies the user's "no thinking" choice, so the
+			// turn is failed with a stable, machine-readable title and the real
+			// cause kept in the message: clients surface a "this model cannot
+			// disable thinking, switch it back" prompt instead of retrying
+			// forever or silently running with reasoning on.
 			slog.Warn("LLM thinking disable styles both rejected",
 				"model", req.Model, "first_style", style, "fallback_style", fallbackStyle,
 				"first_error", err, "fallback_error", fallbackErr)
 			return &Error{
 				StatusCode: http.StatusBadRequest,
 				Title:      "thinking mode unsupported",
-				Message: fmt.Sprintf("failed to disable thinking for model %q: neither reasoning_effort=none nor thinking.disabled was accepted (first error: %s; fallback error: %s)",
+				// thinking_mode_unsupported is a front/back contract token: the
+				// desktop classifies on it to tell the user the model cannot
+				// disable reasoning (the wrapped provider text otherwise reads as
+				// a generic network/upstream failure). Keep the token.
+				Message: fmt.Sprintf("thinking_mode_unsupported: failed to disable thinking for model %q: neither reasoning_effort=none nor thinking.disabled was accepted (first error: %s; fallback error: %s)",
 					req.Model, summarizeProviderError(err, 160), summarizeProviderError(fallbackErr, 160)),
 			}
 		} else {

@@ -721,6 +721,10 @@ func TestStream_AdaptiveThinkingReportsBothUnsupported(t *testing.T) {
 		!strings.Contains(message, "fallback error") {
 		t.Fatalf("unexpected compatibility error: %s", message)
 	}
+	// 前端按这个 token 分类并提示"本模型不支持关闭思考"，改文案必须保留它
+	if !strings.Contains(message, "thinking_mode_unsupported") {
+		t.Fatalf("compatibility error lost its classification token: %s", message)
+	}
 	if requests != 2 {
 		t.Fatalf("requests = %d, want 2", requests)
 	}
