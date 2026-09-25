@@ -50,6 +50,60 @@ func TestMessageToProtoToolResult(t *testing.T) {
 	require.False(t, tr.IsError)
 }
 
+// A decision result must survive messageToProto and the JSON round trip: the
+// desktop only sees the wire payload, so a dropped part makes the client
+// report "no valid decision result" even though the turn succeeded.
+func TestMessageToProtoDecision(t *testing.T) {
+	t.Parallel()
+
+	value := true
+	score := 8.25
+	src := message.Message{
+		ID:   "m2",
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.DecisionContent{
+				Kind:       "choice",
+				Mode:       "auto",
+				Reason:     "robot",
+				Selected:   "approve",
+				Candidates: []message.DecisionCandidate{{Value: "approve", Label: "批准", Rationale: "safe"}},
+				Value:      &value,
+				Score:      &score,
+				Min:        new(float64),
+				Max:        &score,
+				Level:      "high",
+				Raw:        `{"type":"choice"}`,
+			},
+			message.Finish{Reason: message.FinishReasonEndTurn},
+		},
+	}
+
+	got := messageToProto(src)
+	require.Len(t, got.Parts, 2)
+	dc, ok := got.Parts[0].(proto.DecisionContent)
+	require.True(t, ok, "expected proto.DecisionContent, got %T", got.Parts[0])
+	require.Equal(t, "choice", dc.Kind)
+	require.Equal(t, "auto", dc.Mode)
+	require.Equal(t, "approve", dc.Selected)
+	require.Len(t, dc.Candidates, 1)
+	require.Equal(t, "批准", dc.Candidates[0].Label)
+	require.NotNil(t, dc.Value)
+	require.True(t, *dc.Value)
+	require.NotNil(t, dc.Score)
+	require.Equal(t, 8.25, *dc.Score)
+
+	// Wire shape: the part must be serialisable with its type tag.
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"type":"decision"`)
+	require.Contains(t, string(raw), `"kind":"choice"`)
+
+	var back proto.Message
+	require.NoError(t, json.Unmarshal(raw, &back))
+	require.IsType(t, proto.DecisionContent{}, back.Parts[0])
+}
+
 // TestSkillsEventToProto_RoundTrip verifies that a pubsub.Event[skills.Event]
 // can be wrapped, marshaled, and unmarshaled back through the SSE
 // envelope without losing state values or error messages.

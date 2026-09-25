@@ -59,6 +59,58 @@ func TestProtoToMessageToolResult(t *testing.T) {
 	require.False(t, tr.IsError)
 }
 
+// TestProtoToMessageDecision ensures the structured decision result created by
+// the server-side decision mode survives the client-mode conversion. The switch
+// has no catch-all, so a missing case silently drops the part and leaves the
+// assistant message with nothing but its finish marker.
+func TestProtoToMessageDecision(t *testing.T) {
+	t.Parallel()
+
+	value := true
+	score := 7.5
+	src := proto.Message{
+		ID:   "m1",
+		Role: proto.Assistant,
+		Parts: []proto.ContentPart{
+			proto.DecisionContent{
+				Kind:       "choice",
+				Mode:       "auto",
+				Reason:     "safest option",
+				Selected:   "approve",
+				Candidates: []proto.DecisionCandidate{{Value: "approve", Label: "批准", Rationale: "safe"}},
+				Value:      &value,
+				Score:      &score,
+				Min:        new(float64),
+				Max:        &score,
+				Level:      "high",
+				Raw:        `{"type":"choice","selected":"approve"}`,
+			},
+		},
+	}
+
+	got := protoToMessage(src)
+	require.Len(t, got.Parts, 1)
+	dc, ok := got.Parts[0].(message.DecisionContent)
+	require.True(t, ok, "expected message.DecisionContent, got %T", got.Parts[0])
+	require.Equal(t, "choice", dc.Kind)
+	require.Equal(t, "auto", dc.Mode)
+	require.Equal(t, "approve", dc.Selected)
+	require.Equal(t, "safest option", dc.Reason)
+	require.Equal(t, "high", dc.Level)
+	require.Len(t, dc.Candidates, 1)
+	require.Equal(t, "批准", dc.Candidates[0].Label)
+	require.Equal(t, "safe", dc.Candidates[0].Rationale)
+	require.NotNil(t, dc.Value)
+	require.True(t, *dc.Value)
+	require.NotNil(t, dc.Score)
+	require.Equal(t, 7.5, *dc.Score)
+	require.Equal(t, `{"type":"choice","selected":"approve"}`, dc.Raw)
+
+	// The replayed conversation context must still mention the decision, so a
+	// follow-up turn in client mode can reference it.
+	require.Contains(t, dc.ContextText(), "approve")
+}
+
 // TestProtoToSessionContextTokens ensures the runtime-only context size
 // (ContextTokens, the "current context" the TUI sidebar displays) survives
 // the client round-trip. The TUI replaces m.session with the event payload

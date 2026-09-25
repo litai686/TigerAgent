@@ -150,6 +150,114 @@ type ShellCommand struct {
 
 func (ShellCommand) isPart() {}
 
+// DecisionCandidate is one candidate of a choice-style decision result.
+type DecisionCandidate struct {
+	Value     string `json:"value,omitempty"`
+	Label     string `json:"label,omitempty"`
+	Rationale string `json:"rationale,omitempty"`
+}
+
+// DecisionContent carries one validated structured decision result
+// (choice / bool / score) produced by the server-side decision mode
+// (internal/agent/decision_turn.go). Keeping it as a dedicated part — instead
+// of leaving the raw JSON in the assistant text — keeps the conversation
+// readable for every client: the TUI ignores unknown parts, and the desktop
+// renders a card instead of the JSON blob.
+type DecisionContent struct {
+	Kind       string              `json:"kind"`             // choice | bool | score
+	Mode       string              `json:"mode,omitempty"`   // requested mode: auto | choice | bool | score
+	Reason     string              `json:"reason,omitempty"` // model's justification
+	Selected   string              `json:"selected,omitempty"`
+	Candidates []DecisionCandidate `json:"candidates,omitempty"`
+	Value      *bool               `json:"value,omitempty"` // bool kind (pointer so false is emitted)
+	Score      *float64            `json:"score,omitempty"`
+	Min        *float64            `json:"min,omitempty"`
+	Max        *float64            `json:"max,omitempty"`
+	Level      string              `json:"level,omitempty"`
+	// Raw keeps the model's original JSON body for diagnostics and for clients
+	// that need to render something they do not understand yet.
+	Raw string `json:"raw,omitempty"`
+}
+
+func (dc DecisionContent) String() string {
+	return dc.Kind
+}
+
+func (DecisionContent) isPart() {}
+
+// ContextText renders the decision in a compact textual form for the model's
+// own history (the wire conversation), so a follow-up question can reference
+// the previous decision. Clients keep rendering the card from the structured
+// fields instead.
+func (dc DecisionContent) ContextText() string {
+	payload := strings.TrimSpace(dc.Raw)
+	if payload == "" {
+		return ""
+	}
+	kind := dc.Kind
+	if kind == "" {
+		kind = "decision"
+	}
+	return "[decision result (" + kind + ")] " + payload
+}
+
+// DecisionContent returns the message's decision result, if any.
+func (m *Message) DecisionContent() (DecisionContent, bool) {
+	for _, part := range m.Parts {
+		if c, ok := part.(DecisionContent); ok {
+			return c, true
+		}
+	}
+	return DecisionContent{}, false
+}
+
+// HasDecisionResult reports whether the message carries a structured decision
+// result.
+func (m *Message) HasDecisionResult() bool {
+	_, ok := m.DecisionContent()
+	return ok
+}
+
+// SetDecisionResult rewrites the message so the structured result travels as a
+// dedicated decision part while the assistant text keeps only what the model
+// wrote outside the result block. It is idempotent: an existing decision part
+// is replaced, and a second call with an empty remainder drops the text part.
+func (m *Message) SetDecisionResult(dc DecisionContent, remainder string) {
+	parts := make([]ContentPart, 0, len(m.Parts)+2)
+	textWritten := false
+	finishIdx := -1
+	for _, p := range m.Parts {
+		if _, ok := p.(DecisionContent); ok {
+			continue // replaced below
+		}
+		if _, ok := p.(TextContent); ok {
+			if remainder != "" && !textWritten {
+				parts = append(parts, TextContent{Text: remainder})
+				textWritten = true
+			}
+			continue
+		}
+		if _, ok := p.(Finish); ok {
+			// The finish marker stays last: the decision part is inserted before it.
+			finishIdx = len(parts)
+		}
+		parts = append(parts, p)
+	}
+	if remainder != "" && !textWritten {
+		// No text part existed (the model answered straight with the JSON).
+		parts = append([]ContentPart{TextContent{Text: remainder}}, parts...)
+		if finishIdx >= 0 {
+			finishIdx++
+		}
+	}
+	if finishIdx >= 0 && finishIdx <= len(parts) {
+		parts = append(parts[:finishIdx], append([]ContentPart{dc}, parts[finishIdx:]...)...)
+	} else {
+		parts = append(parts, dc)
+	}
+	m.Parts = parts
+}
+
 // HasShellCommand reports whether the message contains any ShellCommand parts.
 func (m *Message) HasShellCommand() bool {
 	for _, part := range m.Parts {
@@ -598,6 +706,15 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 		text := strings.TrimSpace(m.Content().Text)
 		if text != "" {
 			parts = append(parts, fantasy.TextPart{Text: text})
+		}
+		// A structured decision result travels as its own part (clients render a
+		// card), but the model must still be able to see its previous decisions
+		// when the user follows up. Feed a compact text form back into context —
+		// before P2 that JSON lived in the assistant text and was replayed.
+		if dc, ok := m.DecisionContent(); ok {
+			if replay := dc.ContextText(); replay != "" {
+				parts = append(parts, fantasy.TextPart{Text: replay})
+			}
 		}
 		reasoning := m.ReasoningContent()
 		if reasoning.Thinking != "" {

@@ -11,20 +11,21 @@ import (
 // array of typed parts).
 
 type wireRequest struct {
-	Model            string         `json:"model"`
-	Messages         []wireMessage  `json:"messages"`
-	Tools            []wireTool     `json:"tools,omitempty"`
-	Temperature      *float64       `json:"temperature,omitempty"`
-	TopP             *float64       `json:"top_p,omitempty"`
-	TopK             *int64         `json:"top_k,omitempty"`
-	MaxTokens        *int64         `json:"max_tokens,omitempty"`
-	FrequencyPenalty *float64       `json:"frequency_penalty,omitempty"`
-	PresencePenalty  *float64       `json:"presence_penalty,omitempty"`
-	Stop             []string       `json:"stop,omitempty"`
-	ReasoningEffort  string         `json:"reasoning_effort,omitempty"`
-	Thinking         *Thinking      `json:"thinking,omitempty"`
-	Stream           bool           `json:"stream"`
-	StreamOptions    *StreamOptions `json:"stream_options,omitempty"`
+	Model            string          `json:"model"`
+	Messages         []wireMessage   `json:"messages"`
+	Tools            []wireTool      `json:"tools,omitempty"`
+	Temperature      *float64        `json:"temperature,omitempty"`
+	TopP             *float64        `json:"top_p,omitempty"`
+	TopK             *int64          `json:"top_k,omitempty"`
+	MaxTokens        *int64          `json:"max_tokens,omitempty"`
+	FrequencyPenalty *float64        `json:"frequency_penalty,omitempty"`
+	PresencePenalty  *float64        `json:"presence_penalty,omitempty"`
+	Stop             []string        `json:"stop,omitempty"`
+	ReasoningEffort  string          `json:"reasoning_effort,omitempty"`
+	Thinking         *Thinking       `json:"thinking,omitempty"`
+	ResponseFormat   *ResponseFormat `json:"response_format,omitempty"`
+	Stream           bool            `json:"stream"`
+	StreamOptions    *StreamOptions  `json:"stream_options,omitempty"`
 }
 
 type wireMessage struct {
@@ -89,6 +90,7 @@ func (c *Client) toWire(req *Request) *wireRequest {
 		Stop:             req.Stop,
 		ReasoningEffort:  req.ReasoningEffort,
 		Thinking:         req.Thinking,
+		ResponseFormat:   req.ResponseFormat,
 		Stream:           true,
 	}
 	if req.StreamOptions != nil {

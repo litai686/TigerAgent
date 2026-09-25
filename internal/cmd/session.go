@@ -637,6 +637,9 @@ type sessionShowPart struct {
 	// Finish
 	Reason string `json:"reason,omitempty"`
 	Time   int64  `json:"time,omitempty"`
+
+	// Decision (structured result of the server-side decision mode)
+	Decision *message.DecisionContent `json:"decision,omitempty"`
 }
 
 func extractSkillsFromMessages(msgs []*message.Message) []sessionShowSkill {
@@ -722,6 +725,14 @@ func convertParts(parts []message.ContentPart) []sessionShowPart {
 				Type:   "finish",
 				Reason: string(p.Reason),
 				Time:   p.Time,
+			})
+		case message.DecisionContent:
+			// Without this the part falls through to the "unknown" default and
+			// the decision result is invisible to `adm session show`.
+			decision := p
+			result = append(result, sessionShowPart{
+				Type:     "decision",
+				Decision: &decision,
 			})
 		default:
 			result = append(result, sessionShowPart{

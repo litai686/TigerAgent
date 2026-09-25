@@ -338,6 +338,9 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 			PresencePenalty:  presPenalty,
 			OnComplete:       onComplete,
 			Accepted:         accept,
+			// 决策轮规格由 API 边界通过 context 传下（见 decision_ctx.go）；
+			// 普通轮为 nil，调用链与参数逐字节不变。
+			Decision: decisionSpecFromContext(ctx),
 		})
 	}
 	beforeLoaded := c.skillTracker.LoadedNames()

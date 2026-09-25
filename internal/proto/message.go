@@ -180,6 +180,32 @@ type ShellCommand struct {
 
 func (ShellCommand) isPart() {}
 
+// DecisionCandidate is one candidate of a choice-style decision result.
+type DecisionCandidate struct {
+	Value     string `json:"value,omitempty"`
+	Label     string `json:"label,omitempty"`
+	Rationale string `json:"rationale,omitempty"`
+}
+
+// DecisionContent is the structured decision result produced by the server-side
+// decision mode (choice / bool / score). Clients render a card from it instead
+// of showing the model's raw JSON.
+type DecisionContent struct {
+	Kind       string              `json:"kind"`
+	Mode       string              `json:"mode,omitempty"`
+	Reason     string              `json:"reason,omitempty"`
+	Selected   string              `json:"selected,omitempty"`
+	Candidates []DecisionCandidate `json:"candidates,omitempty"`
+	Value      *bool               `json:"value,omitempty"`
+	Score      *float64            `json:"score,omitempty"`
+	Min        *float64            `json:"min,omitempty"`
+	Max        *float64            `json:"max,omitempty"`
+	Level      string              `json:"level,omitempty"`
+	Raw        string              `json:"raw,omitempty"`
+}
+
+func (DecisionContent) isPart() {}
+
 // MarshalJSON implements the [json.Marshaler] interface.
 func (m Message) MarshalJSON() ([]byte, error) {
 	parts, err := MarshalParts(m.Parts)
@@ -511,6 +537,7 @@ const (
 	toolResultType   partType = "tool_result"
 	finishType       partType = "finish"
 	shellCommandType partType = "shell_command"
+	decisionType     partType = "decision"
 )
 
 type partWrapper struct {
@@ -542,6 +569,8 @@ func MarshalParts(parts []ContentPart) ([]byte, error) {
 			typ = finishType
 		case ShellCommand:
 			typ = shellCommandType
+		case DecisionContent:
+			typ = decisionType
 		default:
 			return nil, fmt.Errorf("unknown part type: %T", part)
 		}
@@ -619,6 +648,12 @@ func UnmarshalParts(data []byte) ([]ContentPart, error) {
 			parts = append(parts, part)
 		case shellCommandType:
 			part := ShellCommand{}
+			if err := json.Unmarshal(wrapper.Data, &part); err != nil {
+				return nil, err
+			}
+			parts = append(parts, part)
+		case decisionType:
+			part := DecisionContent{}
 			if err := json.Unmarshal(wrapper.Data, &part); err != nil {
 				return nil, err
 			}

@@ -1164,6 +1164,30 @@ func protoToMessage(m proto.Message) message.Message {
 				Output:   v.Output,
 				ExitCode: v.ExitCode,
 			})
+		case proto.DecisionContent:
+			// A decision result must survive the client-mode conversion too:
+			// dropping it leaves the assistant message with nothing but its
+			// finish marker, so history loses the decision content entirely.
+			part := message.DecisionContent{
+				Kind:     v.Kind,
+				Mode:     v.Mode,
+				Reason:   v.Reason,
+				Selected: v.Selected,
+				Value:    v.Value,
+				Score:    v.Score,
+				Min:      v.Min,
+				Max:      v.Max,
+				Level:    v.Level,
+				Raw:      v.Raw,
+			}
+			for _, c := range v.Candidates {
+				part.Candidates = append(part.Candidates, message.DecisionCandidate{
+					Value:     c.Value,
+					Label:     c.Label,
+					Rationale: c.Rationale,
+				})
+			}
+			msg.Parts = append(msg.Parts, part)
 		}
 	}
 

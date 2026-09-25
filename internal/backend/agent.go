@@ -40,6 +40,7 @@ func (b *Backend) SendMessage(workspaceID string, msg proto.AgentMessage) error 
 		SessionID:   msg.SessionID,
 		Prompt:      msg.Prompt,
 		Attachments: proto.AttachmentsToMessage(msg.Attachments),
+		Decision:    msg.Decision.ToSpec(),
 	}); err != nil {
 		return err
 	}
@@ -92,6 +93,9 @@ func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.
 		ctx = agent.WithRunID(ctx, msg.RunID)
 	}
 	ctx = agent.WithRunCompleteMarker(ctx)
+	// 决策轮规格随 context 下传（decision_ctx.go），coordinator 在构造
+	// SessionAgentCall 时读取；nil 时普通轮行为完全不变。
+	ctx = agent.WithDecisionSpec(ctx, msg.Decision.ToSpec())
 
 	_, err := ws.AgentCoordinator.RunAccepted(ctx, accept, msg.SessionID, msg.Prompt, proto.AttachmentsToMessage(msg.Attachments)...)
 	if err == nil || errors.Is(err, context.Canceled) || agent.IsSessionGoneErr(err) {

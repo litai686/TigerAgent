@@ -174,6 +174,28 @@ const (
 
 var thinkingStyleCache sync.Map
 
+// structuredOutputCache remembers, per base URL + model, that the provider
+// rejected response_format (true = unsupported), so later requests skip the
+// probe instead of paying a failed round trip every turn.
+var structuredOutputCache sync.Map
+
+func structuredOutputKey(baseURL, model string) string {
+	return "response_format\x00" + thinkingStyleKey(baseURL, model)
+}
+
+func structuredOutputUnsupported(baseURL, model string) bool {
+	v, ok := structuredOutputCache.Load(structuredOutputKey(baseURL, model))
+	if !ok {
+		return false
+	}
+	unsupported, _ := v.(bool)
+	return unsupported
+}
+
+func markStructuredOutputUnsupported(baseURL, model string) {
+	structuredOutputCache.Store(structuredOutputKey(baseURL, model), true)
+}
+
 func thinkingStyleKey(baseURL, model string) string {
 	return baseURL + "\x00" + model
 }
@@ -200,31 +222,34 @@ func withThinkingStyle(req *Request, style string) *Request {
 	return &copyReq
 }
 
+// isThinkingParameterError reports whether err rejects the thinking-disable
+// parameter pair currently in use (reasoning_effort=none / thinking.disabled).
 func isThinkingParameterError(err error, style string) bool {
+	field := "reasoning_effort"
+	if style == thinkingStyleObject {
+		field = "thinking"
+	}
+	// Some providers phrase an unsupported reasoning_effort=none without naming
+	// the field ("none is not a valid reasoning effort").
+	return isUnsupportedParameterError(err, field, style == thinkingStyleReasoning)
+}
+
+// isUnsupportedParameterError reports whether err is a 400/422 naming the given
+// parameter (and no unrelated one). allowNoneHint additionally accepts messages
+// that mention "none" together with effort/reasoning; aliases list alternative
+// provider spellings of the same parameter (e.g. "json_schema is not
+// supported" for response_format).
+func isUnsupportedParameterError(err error, field string, allowNoneHint bool, aliases ...string) bool {
 	var providerErr *Error
 	if !errors.As(err, &providerErr) || (providerErr.StatusCode != http.StatusBadRequest && providerErr.StatusCode != http.StatusUnprocessableEntity) {
 		return false
 	}
 	message := strings.ToLower(providerErr.Title + " " + providerErr.Message)
-	for _, unrelated := range []string{
-		"context length", "maximum context", "too many tokens", "token limit",
-		"insufficient balance", "insufficient quota", "quota exceeded",
-		"content policy", "content filter", "safety", "rate limit",
-		"model not found", "no such model", "permission", "unauthorized",
-		// 鉴权/凭据类 400：与思考参数无关，不能触发回退重试
-		"api key", "api_key", "authentication", "authorization",
-		"credential", "invalid token", "token expired", "not allowed to access",
-	} {
-		if strings.Contains(message, unrelated) {
-			return false
-		}
+	if hasUnrelatedErrorClass(message) {
+		return false
 	}
-	field := "reasoning_effort"
-	if style == thinkingStyleObject {
-		field = "thinking"
-	}
-	mentionsField := strings.Contains(message, field)
-	if style == thinkingStyleReasoning && !mentionsField {
+	mentionsField := strings.Contains(message, field) || containsAny(message, aliases)
+	if !mentionsField && allowNoneHint {
 		mentionsField = strings.Contains(message, "none") &&
 			(strings.Contains(message, "effort") || strings.Contains(message, "reasoning"))
 	}
@@ -248,6 +273,61 @@ func isThinkingParameterError(err error, style string) bool {
 		}
 	}
 	return strings.Contains(message, "invalid_request_error") || strings.Contains(message, "invalid request")
+}
+
+// hasUnrelatedErrorClass reports whether a provider message describes a failure
+// that must never trigger a parameter-fallback retry: auth, quota, rate limit,
+// context size, safety filtering or a missing model.
+func hasUnrelatedErrorClass(message string) bool {
+	for _, unrelated := range []string{
+		"context length", "maximum context", "too many tokens", "token limit",
+		"insufficient balance", "insufficient quota", "quota exceeded",
+		"content policy", "content filter", "safety", "rate limit",
+		"model not found", "no such model", "permission", "unauthorized",
+		// 鉴权/凭据类 400：与思考参数无关，不能触发回退重试
+		"api key", "api_key", "authentication", "authorization",
+		"credential", "invalid token", "token expired", "not allowed to access",
+	} {
+		if strings.Contains(message, unrelated) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsAny reports whether message contains any of needles.
+func containsAny(message string, needles []string) bool {
+	for _, needle := range needles {
+		if needle != "" && strings.Contains(message, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// responseFormatAliases are provider spellings of the structured-output
+// parameter that do not name response_format itself.
+var responseFormatAliases = []string{"json_schema", "json_object", "structured output", "structured_output"}
+
+// StructuredOutputRejection reports whether err looks like the provider
+// rejecting the structured-output request rather than failing for an unrelated
+// reason (auth, quota, rate limit, context size…). Providers phrase this
+// inconsistently and some reject the whole body without naming the field, so any
+// parameter-class 400/422 that is not a known unrelated failure counts. Callers
+// retry once without response_format; a false positive only costs that one extra
+// request, and the prompt contract still enforces the output shape.
+func StructuredOutputRejection(err error) bool {
+	if isUnsupportedParameterError(err, "response_format", false, responseFormatAliases...) {
+		return true
+	}
+	var providerErr *Error
+	if !errors.As(err, &providerErr) {
+		return false
+	}
+	if providerErr.StatusCode != http.StatusBadRequest && providerErr.StatusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	return !hasUnrelatedErrorClass(strings.ToLower(providerErr.Title + " " + providerErr.Message))
 }
 
 // summarizeProviderError renders a short single-line summary of a provider
@@ -323,44 +403,33 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 			style, _ = cached.(string)
 		}
 	}
-	activeReq := withThinkingStyle(req, style)
-	var body []byte
-	var err error
-	if adaptive {
-		body, err = c.buildAdaptiveBody(c.toWire(activeReq))
-	} else {
-		body, err = c.buildBody(c.toWire(activeReq))
-	}
-	if err != nil {
-		return err
+	// Structured output (response_format) is probed the same way as the thinking
+	// disable styles: send it, and if the provider rejects the parameter, retry
+	// once without it and remember that decision per base URL + model.
+	structured := req.ResponseFormat != nil
+	if structured && structuredOutputUnsupported(c.baseURL, req.Model) {
+		structured = false
 	}
 
-	logLLMRequest(c, activeReq)
-	err = c.streamWithRetry(ctx, body, h, activeReq)
+	err := c.streamAttempt(ctx, req, h, style, structured)
 	if err == nil {
 		if adaptive {
 			thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), style)
 		}
 		return nil
 	}
-	if !adaptive || !isThinkingParameterError(err, style) {
-		return err
-	}
 
-	fallbackStyle := thinkingStyleObject
-	if style == thinkingStyleObject {
-		fallbackStyle = thinkingStyleReasoning
-	}
-	slog.Warn("LLM thinking disable style rejected; retrying alternative",
-		"model", req.Model, "style", style, "fallback_style", fallbackStyle, "error", err)
-	fallbackReq := withThinkingStyle(req, fallbackStyle)
-	body, buildErr := c.buildAdaptiveBody(c.toWire(fallbackReq))
-	if buildErr != nil {
-		return buildErr
-	}
-	logLLMRequest(c, fallbackReq)
-	if fallbackErr := c.streamWithRetry(ctx, body, h, fallbackReq); fallbackErr != nil {
-		if isThinkingParameterError(fallbackErr, fallbackStyle) {
+	if adaptive && isThinkingParameterError(err, style) {
+		fallbackStyle := thinkingStyleObject
+		if style == thinkingStyleObject {
+			fallbackStyle = thinkingStyleReasoning
+		}
+		slog.Warn("LLM thinking disable style rejected; retrying alternative",
+			"model", req.Model, "style", style, "fallback_style", fallbackStyle, "error", err)
+		if fallbackErr := c.streamAttempt(ctx, req, h, fallbackStyle, structured); fallbackErr == nil {
+			thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), fallbackStyle)
+			return nil
+		} else if isThinkingParameterError(fallbackErr, fallbackStyle) {
 			slog.Warn("LLM thinking disable styles both rejected",
 				"model", req.Model, "first_style", style, "fallback_style", fallbackStyle,
 				"first_error", err, "fallback_error", fallbackErr)
@@ -370,11 +439,47 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 				Message: fmt.Sprintf("failed to disable thinking for model %q: neither reasoning_effort=none nor thinking.disabled was accepted (first error: %s; fallback error: %s)",
 					req.Model, summarizeProviderError(err, 160), summarizeProviderError(fallbackErr, 160)),
 			}
+		} else {
+			err = fallbackErr
 		}
-		return fallbackErr
 	}
-	thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), fallbackStyle)
-	return nil
+
+	if structured && isUnsupportedParameterError(err, "response_format", false, responseFormatAliases...) {
+		slog.Warn("LLM structured output rejected; retrying without response_format",
+			"model", req.Model, "error", err)
+		markStructuredOutputUnsupported(c.baseURL, req.Model)
+		if retryErr := c.streamAttempt(ctx, req, h, style, false); retryErr != nil {
+			return retryErr
+		}
+		if adaptive {
+			thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), style)
+		}
+		return nil
+	}
+	return err
+}
+
+// streamAttempt builds and streams one request for the given thinking-disable
+// style and structured-output choice.
+func (c *Client) streamAttempt(ctx context.Context, req *Request, h Handlers, style string, structured bool) error {
+	activeReq := withThinkingStyle(req, style)
+	if !structured {
+		activeReq.ResponseFormat = nil
+	}
+	var body []byte
+	var err error
+	if req.ResponseFormat != nil || req.Thinking != nil || strings.EqualFold(req.ReasoningEffort, "none") {
+		// Managed parameters (thinking style and/or response_format) win over
+		// any extra-body duplicates for this request.
+		body, err = c.buildAdaptiveBody(c.toWire(activeReq))
+	} else {
+		body, err = c.buildBody(c.toWire(activeReq))
+	}
+	if err != nil {
+		return err
+	}
+	logLLMRequest(c, activeReq)
+	return c.streamWithRetry(ctx, body, h, activeReq)
 }
 
 // buildBody merges the wire request with any configured extra body fields and
@@ -389,7 +494,9 @@ func (c *Client) buildAdaptiveBody(req any) ([]byte, error) {
 	}
 	filtered := make(map[string]any, len(c.extraBody))
 	for k, v := range c.extraBody {
-		if k == "reasoning_effort" || k == "thinking" {
+		// Managed parameters: the request's own values win, so drop duplicates
+		// configured globally through extra_body.
+		if k == "reasoning_effort" || k == "thinking" || k == "response_format" {
 			continue
 		}
 		filtered[k] = v

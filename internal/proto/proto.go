@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/admAgent/admAgent/internal/config"
+	"github.com/admAgent/admAgent/internal/decision"
 	"github.com/admAgent/admAgent/internal/lsp"
 )
 
@@ -132,10 +133,40 @@ func (a AgentInfo) IsZero() bool {
 // remains correct only when no other turns are in flight for the
 // same session.
 type AgentMessage struct {
-	SessionID   string       `json:"session_id"`
-	RunID       string       `json:"run_id,omitempty"`
-	Prompt      string       `json:"prompt"`
-	Attachments []Attachment `json:"attachments,omitempty"`
+	SessionID   string        `json:"session_id"`
+	RunID       string        `json:"run_id,omitempty"`
+	Prompt      string        `json:"prompt"`
+	Attachments []Attachment  `json:"attachments,omitempty"`
+	Decision    *DecisionSpec `json:"decision,omitempty"`
+}
+
+// DecisionSpec opts a single run into the server-side decision mode: the turn
+// runs as a dedicated single-shot decision turn (no tools, no nudges, one
+// structured result required) instead of the normal agentic loop.
+//
+// Omitting it keeps the request byte-for-byte identical to the previous
+// behaviour, so clients that never send it (e.g. the TUI) are unaffected.
+type DecisionSpec struct {
+	// Mode is one of auto, choice, bool, score.
+	Mode string `json:"mode"`
+	// ToolPolicy is currently limited to "none" (a decision turn is an
+	// answer, not an execution).
+	ToolPolicy string `json:"tool_policy,omitempty"`
+	// StructuredOutput is "auto" (default) or "off".
+	StructuredOutput string `json:"structured_output,omitempty"`
+}
+
+// ToSpec converts the wire-level decision spec into the agent-side domain type.
+// A nil receiver maps to nil, i.e. an ordinary turn.
+func (d *DecisionSpec) ToSpec() *decision.Spec {
+	if d == nil {
+		return nil
+	}
+	return &decision.Spec{
+		Mode:             d.Mode,
+		ToolPolicy:       d.ToolPolicy,
+		StructuredOutput: d.StructuredOutput,
+	}
 }
 
 // ShellCommandRequest represents a request to run a shell command directly.

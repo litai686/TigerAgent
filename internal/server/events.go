@@ -287,6 +287,29 @@ func messageToProto(m message.Message) proto.Message {
 				Output:   v.Output,
 				ExitCode: v.ExitCode,
 			})
+		case message.DecisionContent:
+			// 决策轮的结构化结果（P2）：必须随消息下发，否则前端拿不到 part、
+			// 只能看到"未返回有效决策结果"的兜底提示。
+			out := proto.DecisionContent{
+				Kind:     v.Kind,
+				Mode:     v.Mode,
+				Reason:   v.Reason,
+				Selected: v.Selected,
+				Value:    v.Value,
+				Score:    v.Score,
+				Min:      v.Min,
+				Max:      v.Max,
+				Level:    v.Level,
+				Raw:      v.Raw,
+			}
+			for _, c := range v.Candidates {
+				out.Candidates = append(out.Candidates, proto.DecisionCandidate{
+					Value:     c.Value,
+					Label:     c.Label,
+					Rationale: c.Rationale,
+				})
+			}
+			msg.Parts = append(msg.Parts, out)
 		}
 	}
 

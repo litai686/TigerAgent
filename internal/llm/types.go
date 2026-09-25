@@ -135,21 +135,50 @@ type Thinking struct {
 	Type string `json:"type"`
 }
 
+// ResponseFormat mirrors the OpenAI-compatible response_format field. It is
+// used by the server-side decision mode to request a JSON object shaped like
+// the decision result; providers that reject or ignore it fall back to the
+// prompt-only contract (see Client.Stream).
+type ResponseFormat struct {
+	Type string `json:"type"` // "json_schema" | "json_object"
+
+	// JSONSchema carries the schema wrapper for type=json_schema. The provider
+	// specific envelope (name/schema/strict) lives here so callers only supply
+	// the raw JSON schema.
+	JSONSchema *JSONSchemaFormat `json:"json_schema,omitempty"`
+}
+
+// JSONSchemaFormat is the json_schema envelope of the OpenAI-compatible API.
+type JSONSchemaFormat struct {
+	Name   string `json:"name"`
+	Schema any    `json:"schema"`
+	Strict bool   `json:"strict,omitempty"`
+}
+
+// JSONSchemaResponseFormat builds a json_schema response format for schema.
+func JSONSchemaResponseFormat(name string, schema any) *ResponseFormat {
+	return &ResponseFormat{
+		Type:       "json_schema",
+		JSONSchema: &JSONSchemaFormat{Name: name, Schema: schema},
+	}
+}
+
 type Request struct {
-	Model            string         `json:"model"`
-	Messages         []Message      `json:"messages"`
-	Tools            []Tool         `json:"tools,omitempty"`
-	Temperature      *float64       `json:"temperature,omitempty"`
-	TopP             *float64       `json:"top_p,omitempty"`
-	TopK             *int64         `json:"top_k,omitempty"`
-	MaxTokens        *int64         `json:"max_tokens,omitempty"`
-	FrequencyPenalty *float64       `json:"frequency_penalty,omitempty"`
-	PresencePenalty  *float64       `json:"presence_penalty,omitempty"`
-	Stop             []string       `json:"stop,omitempty"`
-	ReasoningEffort  string         `json:"reasoning_effort,omitempty"`
-	Thinking         *Thinking      `json:"thinking,omitempty"`
-	Stream           bool           `json:"stream"`
-	StreamOptions    *StreamOptions `json:"stream_options,omitempty"`
+	Model            string          `json:"model"`
+	Messages         []Message       `json:"messages"`
+	Tools            []Tool          `json:"tools,omitempty"`
+	Temperature      *float64        `json:"temperature,omitempty"`
+	TopP             *float64        `json:"top_p,omitempty"`
+	TopK             *int64          `json:"top_k,omitempty"`
+	MaxTokens        *int64          `json:"max_tokens,omitempty"`
+	FrequencyPenalty *float64        `json:"frequency_penalty,omitempty"`
+	PresencePenalty  *float64        `json:"presence_penalty,omitempty"`
+	Stop             []string        `json:"stop,omitempty"`
+	ReasoningEffort  string          `json:"reasoning_effort,omitempty"`
+	Thinking         *Thinking       `json:"thinking,omitempty"`
+	ResponseFormat   *ResponseFormat `json:"response_format,omitempty"`
+	Stream           bool            `json:"stream"`
+	StreamOptions    *StreamOptions  `json:"stream_options,omitempty"`
 
 	// Headers are per-request HTTP headers merged on top of the client's
 	// static headers. They are NOT serialised into the JSON body. Providers

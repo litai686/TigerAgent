@@ -29,6 +29,7 @@ import (
 	"github.com/admAgent/admAgent/internal/config"
 	railctx "github.com/admAgent/admAgent/internal/context"
 	"github.com/admAgent/admAgent/internal/csync"
+	"github.com/admAgent/admAgent/internal/decision"
 	"github.com/admAgent/admAgent/internal/llm"
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/message"
@@ -230,6 +231,11 @@ type SessionAgentCall struct {
 	Prompt          string
 	ProviderOptions fantasy.ProviderOptions
 	Attachments     []message.Attachment
+	// Decision, when non-nil, switches this run to the server-side decision
+	// mode: a dedicated single-shot turn (internal/agent/decision_turn.go)
+	// that returns one structured result instead of running the agentic loop.
+	// nil keeps the main loop, byte-for-byte as before.
+	Decision *decision.Spec
 	// InlineFiles 当轮内联（wire-only）的图片附件（多模态主模型直接看图）；
 	// 不持久化，下轮不重放。由 coordinator 在 ingestAttachments 按
 	// ModelInfo.SupportsImages 生成。
@@ -791,6 +797,48 @@ func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgent
 	a.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, complete)
 }
 
+// providerErrorHeadline renders the headline stored for a provider failure.
+// Some providers send no title and only a message — sometimes a raw body
+// fragment such as {"model":"x"} — and falling back to a bare "Provider
+// Error" hides the reason from both the chat bubble and the stored message, so
+// the provider's own message becomes the headline in that case.
+func providerErrorHeadline(err *fantasy.ProviderError, fallback string) string {
+	if title := stringext.Capitalize(strings.TrimSpace(err.Title)); title != "" {
+		return title
+	}
+	if headline := providerErrorExcerpt(err.Message); headline != "" {
+		return headline
+	}
+	return fallback
+}
+
+// providerErrorDetail keeps the provider's message together with the HTTP status
+// so a stored finish marker is diagnosable on its own.
+func providerErrorDetail(err *fantasy.ProviderError) string {
+	detail := strings.TrimSpace(err.Message)
+	if err.StatusCode != 0 {
+		if detail == "" {
+			return fmt.Sprintf("HTTP %d", err.StatusCode)
+		}
+		return fmt.Sprintf("HTTP %d: %s", err.StatusCode, detail)
+	}
+	return detail
+}
+
+// providerErrorExcerpt collapses a provider message into one bounded line
+// (headlines are rendered in the chat bubble and stored per assistant message).
+func providerErrorExcerpt(message string) string {
+	text := strings.Join(strings.Fields(message), " ")
+	if text == "" {
+		return ""
+	}
+	const limit = 160
+	if runes := []rune(text); len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return text
+}
+
 // ValidateCall performs the cheap structural validation that
 // sessionAgent.Run requires before a call can be dispatched: a call must
 // carry either a non-empty prompt or a text attachment, and it must name a
@@ -803,6 +851,12 @@ func ValidateCall(call SessionAgentCall) error {
 	}
 	if call.SessionID == "" {
 		return ErrSessionMissing
+	}
+	if call.Decision != nil {
+		spec := call.Decision.Normalize()
+		if err := spec.Validate(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1045,7 +1099,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		if complete.Error == "" && !complete.Cancelled {
 			if currentAssistant == nil {
 				complete.EmptyOutput = true
-			} else if complete.Text == "" && len(currentAssistant.ToolCalls()) == 0 {
+			} else if complete.Text == "" && len(currentAssistant.ToolCalls()) == 0 && !currentAssistant.HasDecisionResult() {
+				// A decision turn legitimately carries its answer in a decision
+				// part with no assistant text, so it is not an empty output.
 				complete.EmptyOutput = true
 			}
 		}
@@ -1076,7 +1132,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 	if largeModel.Client != nil {
 		var ss bool
-		result, ss, err = a.runMainLoopWithLLM(genCtx, call, largeModel, systemPrompt, promptPrefix, agentTools, history, files, maxOutputTokens, &currentAssistant, &currentSession)
+		if call.Decision != nil {
+			// 决策轮走独立旁路（internal/agent/decision_turn.go）：单次请求 +
+			// 结果校验 + 一次定向重试，主循环与其抖动恢复体系完全不变。
+			result, ss, err = a.runDecisionTurn(genCtx, call, largeModel, systemPrompt, promptPrefix, history, files, &currentAssistant, &currentSession)
+		} else {
+			result, ss, err = a.runMainLoopWithLLM(genCtx, call, largeModel, systemPrompt, promptPrefix, agentTools, history, files, maxOutputTokens, &currentAssistant, &currentSession)
+		}
 		shouldSummarize = ss
 	}
 	a.eventPromptResponded(call.SessionID, time.Since(startTime).Truncate(time.Second))
@@ -1174,7 +1236,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		if isCancelErr {
 			currentAssistant.AddFinish(message.FinishReasonCanceled, "User canceled request", "")
 		} else if errors.As(err, &providerErr) {
-			currentAssistant.AddFinish(message.FinishReasonError, cmp.Or(stringext.Capitalize(providerErr.Title), defaultTitle), providerErr.Message)
+			currentAssistant.AddFinish(message.FinishReasonError, providerErrorHeadline(providerErr, defaultTitle), providerErrorDetail(providerErr))
 		} else if errors.As(err, &fantasyErr) {
 			currentAssistant.AddFinish(message.FinishReasonError, cmp.Or(stringext.Capitalize(fantasyErr.Title), defaultTitle), fantasyErr.Message)
 		} else {
