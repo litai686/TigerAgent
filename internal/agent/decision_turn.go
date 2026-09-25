@@ -61,7 +61,6 @@ func (a *sessionAgent) runDecisionTurn(
 	}
 
 	modelID := largeModel.ModelCfg.Model
-	reasoningEffort := effectiveReasoningEffort(largeModel)
 
 	// The contract is local to this turn: a.shared systemPrompt is never mutated.
 	contractPrompt := systemPrompt + "\n\n" + decision.SystemPrompt(spec)
@@ -149,8 +148,13 @@ func (a *sessionAgent) runDecisionTurn(
 			MaxTokens:        maxOutputTokens,
 			FrequencyPenalty: call.FrequencyPenalty,
 			PresencePenalty:  call.PresencePenalty,
-			ReasoningEffort:  reasoningEffort,
-			Thinking:         effectiveThinking(largeModel),
+			// A decision turn must answer with exactly one JSON block and no
+			// surrounding prose, so reasoning is disabled here rather than left to
+			// the caller's model configuration: that configuration is app-wide
+			// state the TUI/WeChat clients never touch, and a user can re-enable
+			// it mid-session. llm.Stream probes the alternative spelling
+			// (thinking.disabled) and caches whichever the provider accepts.
+			ReasoningEffort: "none",
 		}
 		// Structured output: ask the provider to constrain the answer to the
 		// decision schema. Providers that reject response_format are retried
@@ -219,6 +223,16 @@ func (a *sessionAgent) runDecisionTurn(
 			"attempt", attempt, "est_input_tokens", submitted)
 
 		streamErr := client.Stream(genCtx, req, handlers)
+		if streamErr != nil && req.ReasoningEffort == "none" && llm.ThinkingModeUnsupported(streamErr) {
+			// The provider refused every thinking spelling, so there is no way to
+			// disable reasoning through the request body. Continue without the
+			// parameter instead of failing the turn: the output contract — not
+			// the request field — is what keeps the answer to a single block.
+			slog.Warn("Decision turn: provider rejects thinking disable; retrying without the parameter",
+				"session", call.SessionID, "model", modelID, "attempt", attempt, "error", streamErr)
+			req.ReasoningEffort = ""
+			streamErr = client.Stream(genCtx, req, handlers)
+		}
 		if streamErr != nil {
 			// Transport/provider failure: close the assistant message so it never
 			// looks half-streamed, then log it — the caller's error path only

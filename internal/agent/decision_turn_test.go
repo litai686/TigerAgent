@@ -342,3 +342,104 @@ func TestDecisionTurn_RetriesWithoutResponseFormatOnRejection(t *testing.T) {
 	require.True(t, ok, "the retry must produce a real decision result")
 	require.Equal(t, decision.KindBool, part.Kind)
 }
+
+// A decision turn must never reason: the server pins reasoning_effort=none on
+// every request, whatever the app-wide model configuration says. That
+// configuration is not the right owner — the TUI/WeChat clients never touch it
+// and a user can flip the desktop toggle mid-session.
+func TestDecisionTurn_AlwaysDisablesReasoning(t *testing.T) {
+	t.Parallel()
+
+	sa, _, model, sid := newDecisionTestAgent(t, boolResult(true))
+
+	_, err := sa.Run(context.Background(), SessionAgentCall{
+		SessionID: sid,
+		Prompt:    "是机器人吗",
+		Decision:  &decision.Spec{Mode: decision.ModeBool},
+	})
+	require.NoError(t, err)
+
+	reqs := model.captured()
+	require.Len(t, reqs, 1)
+	require.Equal(t, "none", reqs[0].ReasoningEffort, "decision turns must disable reasoning server-side")
+	require.Nil(t, reqs[0].Thinking, "a thinking object must not re-enable reasoning")
+}
+
+// decisionThinkingRejectModel refuses every thinking spelling, the way a
+// provider rejects reasoning_effort and thinking.disabled outright.
+type decisionThinkingRejectModel struct {
+	output string
+
+	mu       sync.Mutex
+	requests []*llm.Request
+}
+
+func (m *decisionThinkingRejectModel) Stream(_ context.Context, req *llm.Request, h llm.Handlers) error {
+	if !hasDecisionContract(req) {
+		if h.TextDelta != nil {
+			return h.TextDelta("", "session title")
+		}
+		return nil
+	}
+	m.mu.Lock()
+	// The degradation retry mutates req in place, so record a snapshot per call.
+	snapshot := *req
+	m.requests = append(m.requests, &snapshot)
+	m.mu.Unlock()
+	if req.ReasoningEffort == "none" || (req.Thinking != nil && req.Thinking.Type == "disabled") {
+		return &llm.Error{
+			StatusCode: 400,
+			Title:      "thinking mode unsupported",
+			Message:    "reasoning_effort is not supported by this provider",
+		}
+	}
+	if h.TextDelta != nil {
+		if err := h.TextDelta("", m.output); err != nil {
+			return err
+		}
+	}
+	if h.StepFinish != nil {
+		return h.StepFinish(llm.StepResult{FinishReason: llm.FinishReasonStop})
+	}
+	return nil
+}
+
+func (m *decisionThinkingRejectModel) captured() []*llm.Request {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]*llm.Request(nil), m.requests...)
+}
+
+// A provider that rejects every thinking spelling must not fail the turn: the
+// request is retried without the parameter and the answer is validated as
+// usual, because the output contract — not the request field — is what keeps a
+// decision answer to a single block.
+func TestDecisionTurn_DegradesWhenThinkingUnsupported(t *testing.T) {
+	t.Parallel()
+
+	env := testEnv(t)
+	model := &decisionThinkingRejectModel{output: boolResult(true)}
+	sa := testSessionAgent(env, model, model, "base system prompt").(*sessionAgent)
+	sess, err := env.sessions.Create(t.Context(), "decision session")
+	require.NoError(t, err)
+
+	res, err := sa.Run(context.Background(), SessionAgentCall{
+		SessionID: sess.ID,
+		Prompt:    "是机器人吗",
+		Decision:  &decision.Spec{Mode: decision.ModeBool},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+
+	reqs := model.captured()
+	require.Len(t, reqs, 2, "only the degradation retry is allowed")
+	require.Equal(t, "none", reqs[0].ReasoningEffort)
+	require.Empty(t, reqs[1].ReasoningEffort, "the retry must drop the parameter")
+	require.Nil(t, reqs[1].Thinking)
+
+	msgs := assistantMessages(t, env, sess.ID)
+	require.Len(t, msgs, 1, "the degradation must reuse the same assistant message")
+	part, ok := msgs[0].DecisionContent()
+	require.True(t, ok)
+	require.Equal(t, decision.KindBool, part.Kind)
+}

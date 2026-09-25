@@ -330,6 +330,20 @@ func StructuredOutputRejection(err error) bool {
 	return !hasUnrelatedErrorClass(strings.ToLower(providerErr.Title + " " + providerErr.Message))
 }
 
+// ThinkingModeUnsupported reports whether err is the combined error the
+// thinking-disable probe produces when a provider rejected both
+// reasoning_effort=none and thinking.disabled. Callers that must not reason
+// regardless of provider support can drop the parameter and carry on instead of
+// failing the turn.
+func ThinkingModeUnsupported(err error) bool {
+	var providerErr *Error
+	if !errors.As(err, &providerErr) {
+		return false
+	}
+	return providerErr.StatusCode == http.StatusBadRequest &&
+		strings.EqualFold(providerErr.Title, "thinking mode unsupported")
+}
+
 // summarizeProviderError renders a short single-line summary of a provider
 // error. The combined thinking-compatibility error is user visible, so keep
 // each underlying cause bounded instead of pasting two full stack-ish errors.
