@@ -36,7 +36,7 @@ New-Item -ItemType Directory -Force -Path completions, manpages | Out-Null
 go run . completion bash > ./completions/admAgent.bash
 go run . completion zsh > ./completions/admAgent.zsh
 go run . completion fish > ./completions/admAgent.fish
-$manOutput = go run . man
+$manOutput = ((go run . man) -join "`n") + "`n"
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($manOutput)
 $outputStream = [System.IO.File]::Create("./manpages/admAgent.1.gz")
 $gzipStream = New-Object System.IO.Compression.GZipStream($outputStream, [System.IO.Compression.CompressionMode]::Compress)
