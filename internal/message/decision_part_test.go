@@ -27,7 +27,11 @@ func TestDecisionPartReplaysIntoContext(t *testing.T) {
 	require.Len(t, ai[0].Content, 1)
 	text, ok := fantasy.AsMessagePart[fantasy.TextPart](ai[0].Content[0])
 	require.True(t, ok)
+	// The replay must read as recorded history: a bare marker block was copied
+	// verbatim by models into later normal-mode answers, which then showed up as
+	// raw JSON in the desktop chat.
 	require.Contains(t, text.Text, "[decision result (bool)]")
+	require.Contains(t, text.Text, "not an output format")
 	require.Contains(t, text.Text, `"value":true`)
 }
 

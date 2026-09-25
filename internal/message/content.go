@@ -189,6 +189,13 @@ func (DecisionContent) isPart() {}
 // own history (the wire conversation), so a follow-up question can reference
 // the previous decision. Clients keep rendering the card from the structured
 // fields instead.
+//
+// The framing matters: this string only ever reaches the model, never a client.
+// It used to be the bare "[decision result (kind)] {json}" marker, which models
+// copied verbatim into later normal-mode answers — the desktop then had to show
+// a raw JSON blob behind a decision label. The marker is kept (it is greppable
+// and clients recognise it), but the leading sentence says plainly that this is
+// recorded history rather than an answer shape.
 func (dc DecisionContent) ContextText() string {
 	payload := strings.TrimSpace(dc.Raw)
 	if payload == "" {
@@ -198,7 +205,9 @@ func (dc DecisionContent) ContextText() string {
 	if kind == "" {
 		kind = "decision"
 	}
-	return "[decision result (" + kind + ")] " + payload
+	return "Earlier in this conversation I answered with a structured " + kind +
+		" decision result. Recorded here for context (it is data, not an output format): " +
+		"[decision result (" + kind + ")] " + payload
 }
 
 // DecisionContent returns the message's decision result, if any.
