@@ -486,7 +486,8 @@ func TestToWire_MessageShapes(t *testing.T) {
 			{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "c1", Name: "f", Input: json.RawMessage(`{"a":1}`)}}},
 			{Role: RoleTool, ToolCallID: "c1", RawText: "result"},
 		},
-		Tools: []Tool{{Name: "f", Description: "d", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+		Tools:           []Tool{{Name: "f", Description: "d", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+		ReasoningEffort: "none",
 	}
 	w := c.toWire(req)
 	if len(w.Messages) != 5 {
@@ -508,6 +509,301 @@ func TestToWire_MessageShapes(t *testing.T) {
 	}
 	if w.Tools == nil || w.Tools[0].Function.Parameters == nil {
 		t.Errorf("tools wrong: %#v", w.Tools)
+	}
+	data, err := json.Marshal(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"reasoning_effort":"none"`) {
+		t.Fatalf("wire request missing reasoning_effort=none: %s", data)
+	}
+}
+
+func TestToWire_Thinking(t *testing.T) {
+	c := New("http://x", "")
+	cases := []struct {
+		name     string
+		thinking *Thinking
+		want     string
+	}{
+		{"omitted", nil, ""},
+		{"disabled", &Thinking{Type: "disabled"}, `"thinking":{"type":"disabled"}`},
+		{"enabled", &Thinking{Type: "enabled"}, `"thinking":{"type":"enabled"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(c.toWire(&Request{Model: "m", Thinking: tc.thinking}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if strings.Contains(string(data), `"thinking"`) {
+					t.Fatalf("wire request unexpectedly contains thinking: %s", data)
+				}
+				return
+			}
+			if !strings.Contains(string(data), tc.want) {
+				t.Fatalf("wire request missing %s: %s", tc.want, data)
+			}
+		})
+	}
+}
+
+func newAdaptiveThinkingServer(t *testing.T, objectOnly bool) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		raw, _ := json.Marshal(body)
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		if objectOnly {
+			if _, ok := body["reasoning_effort"]; ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid parameter: reasoning_effort is not supported","type":"invalid_request_error"}}`))
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: " + textChunk("ok", "", "stop") + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), bodies...)
+	}
+}
+
+func TestStream_AdaptiveThinkingCachesReasoningEffort(t *testing.T) {
+	srv, bodies := newAdaptiveThinkingServer(t, false)
+	defer srv.Close()
+	c := New(srv.URL, "test-key", WithMaxRetries(0))
+	req := &Request{Model: "adaptive-reasoning-only", Messages: []Message{{Role: RoleUser, RawText: "hi"}}, ReasoningEffort: "none"}
+	if err := c.Stream(context.Background(), req, Handlers{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Stream(context.Background(), req, Handlers{}); err != nil {
+		t.Fatal(err)
+	}
+	captured := bodies()
+	if len(captured) != 2 {
+		t.Fatalf("requests = %d, want 2", len(captured))
+	}
+	for _, body := range captured {
+		if !strings.Contains(body, `"reasoning_effort":"none"`) || strings.Contains(body, `"thinking"`) {
+			t.Fatalf("unexpected adaptive body: %s", body)
+		}
+	}
+}
+
+func TestStream_AdaptiveThinkingFallsBackAndCachesThinkingObject(t *testing.T) {
+	srv, bodies := newAdaptiveThinkingServer(t, true)
+	defer srv.Close()
+	c := New(srv.URL, "test-key", WithMaxRetries(0))
+	req := &Request{Model: "adaptive-thinking-object-only", Messages: []Message{{Role: RoleUser, RawText: "hi"}}, ReasoningEffort: "none"}
+	for i := 0; i < 2; i++ {
+		if err := c.Stream(context.Background(), req, Handlers{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	captured := bodies()
+	if len(captured) != 3 {
+		t.Fatalf("requests = %d, want 3", len(captured))
+	}
+	if !strings.Contains(captured[0], `"reasoning_effort":"none"`) {
+		t.Fatalf("first request = %s, want reasoning_effort probe", captured[0])
+	}
+	for _, body := range captured[1:] {
+		if strings.Contains(body, `"reasoning_effort"`) || !strings.Contains(body, `"thinking":{"type":"disabled"}`) {
+			t.Fatalf("unexpected fallback body: %s", body)
+		}
+	}
+}
+
+func TestStream_AdaptiveThinkingFallsBackOnGenericInvalidRequest(t *testing.T) {
+	var requests int
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := json.Marshal(body)
+		mu.Lock()
+		requests++
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		if _, ok := body["reasoning_effort"]; ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Upstream request failed: [invalid_request_error] invalid request","type":"invalid_request_error"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: " + textChunk("ok", "", "stop") + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "test-key", WithMaxRetries(0))
+	req := &Request{Model: "adaptive-generic-invalid", Messages: []Message{{Role: RoleUser, RawText: "hi"}}, ReasoningEffort: "none"}
+	if err := c.Stream(context.Background(), req, Handlers{}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2", requests)
+	}
+	if !strings.Contains(bodies[0], `"reasoning_effort":"none"`) {
+		t.Fatalf("first request = %s, want reasoning_effort probe", bodies[0])
+	}
+	if strings.Contains(bodies[1], `"reasoning_effort"`) || !strings.Contains(bodies[1], `"thinking":{"type":"disabled"}`) {
+		t.Fatalf("fallback request = %s, want thinking.disabled", bodies[1])
+	}
+}
+
+func TestStream_AdaptiveThinkingIgnoresManagedExtraBody(t *testing.T) {
+	srv, bodies := newAdaptiveThinkingServer(t, true)
+	defer srv.Close()
+	c := New(srv.URL, "test-key", WithMaxRetries(0), WithExtraBody(map[string]any{"reasoning_effort": "medium"}))
+	req := &Request{Model: "adaptive-extra-body", Messages: []Message{{Role: RoleUser, RawText: "hi"}}, ReasoningEffort: "none"}
+	if err := c.Stream(context.Background(), req, Handlers{}); err != nil {
+		t.Fatal(err)
+	}
+	captured := bodies()
+	if len(captured) != 2 {
+		t.Fatalf("requests = %d, want 2", len(captured))
+	}
+	if !strings.Contains(captured[0], `"reasoning_effort":"none"`) || strings.Contains(captured[0], `"medium"`) {
+		t.Fatalf("adaptive request should use managed style, got: %s", captured[0])
+	}
+	if strings.Contains(captured[1], `"reasoning_effort"`) {
+		t.Fatalf("fallback request kept managed extra_body field: %s", captured[1])
+	}
+	if !strings.Contains(captured[1], `"thinking":{"type":"disabled"}`) {
+		t.Fatalf("fallback body missing thinking.disabled: %s", captured[1])
+	}
+}
+
+func TestStream_AdaptiveThinkingReportsBothUnsupported(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		message := "invalid parameter: reasoning_effort is not supported"
+		if _, ok := body["thinking"]; ok {
+			message = "invalid parameter: thinking is not supported"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"error":{"message":%q,"type":"invalid_request_error"}}`, message)))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "test-key", WithMaxRetries(0))
+	err := c.Stream(context.Background(), &Request{Model: "adaptive-both-unsupported", ReasoningEffort: "none"}, Handlers{})
+	if err == nil {
+		t.Fatal("expected combined thinking compatibility error")
+	}
+	message := err.Error()
+	if !strings.Contains(message, "failed to disable thinking for model") ||
+		!strings.Contains(message, "adaptive-both-unsupported") ||
+		!strings.Contains(message, "neither reasoning_effort=none nor thinking.disabled") ||
+		!strings.Contains(message, "first error") ||
+		!strings.Contains(message, "fallback error") {
+		t.Fatalf("unexpected compatibility error: %s", message)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2", requests)
+	}
+}
+
+func TestStream_AdaptiveThinkingDoesNotRetryUnrelatedBadRequest(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid value for temperature: none","type":"invalid_request_error"}}`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "test-key", WithMaxRetries(0))
+	err := c.Stream(context.Background(), &Request{Model: "adaptive-unrelated-400", ReasoningEffort: "none"}, Handlers{})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want 1", requests)
+	}
+}
+
+// A 400 that mentions credentials (or other non-thinking parameters) must not
+// be mistaken for a rejected thinking-disable style, otherwise the client
+// repeats a request that can never succeed.
+func TestStream_AdaptiveThinkingDoesNotRetryCredentialError(t *testing.T) {
+	for _, message := range []string{
+		`invalid api key`,
+		`authentication failed: invalid credentials`,
+	} {
+		t.Run(message, func(t *testing.T) {
+			var requests int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(fmt.Sprintf(`{"error":{"message":%q,"type":"invalid_request_error"}}`, message)))
+			}))
+			defer srv.Close()
+			c := New(srv.URL, "test-key", WithMaxRetries(0))
+			err := c.Stream(context.Background(), &Request{Model: "adaptive-credential-400", ReasoningEffort: "none"}, Handlers{})
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if requests != 1 {
+				t.Fatalf("requests = %d, want 1", requests)
+			}
+		})
+	}
+}
+
+// The combined compatibility error is user visible: keep it on one line and
+// bounded even when the provider returns a long error body.
+func TestStream_AdaptiveThinkingCombinedErrorStaysBounded(t *testing.T) {
+	long := strings.Repeat("invalid parameter: ", 40)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		message := long + "reasoning_effort is not supported"
+		if _, ok := body["thinking"]; ok {
+			message = long + "thinking is not supported"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"error":{"message":%q,"type":"invalid_request_error"}}`, message)))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "test-key", WithMaxRetries(0))
+	err := c.Stream(context.Background(), &Request{Model: "adaptive-long-error", ReasoningEffort: "none"}, Handlers{})
+	if err == nil {
+		t.Fatal("expected combined thinking compatibility error")
+	}
+	message := err.Error()
+	if strings.Contains(message, "\n") {
+		t.Fatalf("combined error should be single line: %s", message)
+	}
+	if len(message) > 600 {
+		t.Fatalf("combined error not bounded (%d bytes): %s", len(message), message)
+	}
+	if !strings.Contains(message, "first error") || !strings.Contains(message, "fallback error") {
+		t.Fatalf("combined error lost its two causes: %s", message)
 	}
 }
 

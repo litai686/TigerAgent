@@ -369,14 +369,33 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 // default, and finally "medium". The legacy stored values "" and "auto"
 // (older ADM frontends offered both) are treated as "not selected" so old
 // configs keep working and fall through to the defaults.
+func effectiveThinking(model Model) *llm.Thinking {
+	cfg := model.ModelCfg.Thinking
+	if cfg == nil {
+		return nil
+	}
+	switch cfg.Type {
+	case config.ThinkingEnabled, config.ThinkingDisabled:
+		return &llm.Thinking{Type: string(cfg.Type)}
+	default:
+		return nil
+	}
+}
+
 func effectiveReasoningEffort(model Model) string {
 	if !model.ModelInfo.CanReason {
+		return ""
+	}
+	if model.ModelCfg.Thinking != nil && model.ModelCfg.Thinking.Type == config.ThinkingDisabled {
 		return ""
 	}
 	levels := model.ModelInfo.ReasoningLevels
 	valid := func(effort string) bool {
 		if effort == "" || effort == "auto" {
 			return false
+		}
+		if effort == "none" || effort == "off" {
+			return true
 		}
 		if len(levels) > 0 {
 			return slices.Contains(levels, effort)
@@ -399,6 +418,24 @@ func effectiveReasoningEffort(model Model) string {
 		// No levels metadata and nothing explicitly selected: omit the parameter
 		// and let the provider decide, matching the previous behaviour.
 		return ""
+	}
+	if effort == "off" || effort == "none" {
+		if model.ModelCfg.Thinking != nil && model.ModelCfg.Thinking.Type == config.ThinkingEnabled {
+			effort = ""
+			if e := model.ModelInfo.DefaultReasoningEffort; e != "" && e != "none" && e != "off" {
+				effort = e
+			} else if len(levels) > 0 {
+				if slices.Contains(levels, "medium") {
+					effort = "medium"
+				} else {
+					effort = levels[0]
+				}
+			} else {
+				return ""
+			}
+		} else if effort == "off" {
+			effort = "none"
+		}
 	}
 	// DeepSeek uses "max" as its highest reasoning tier instead of "high".
 	if isDeepSeekModel(model) && effort == "high" {
@@ -517,7 +554,7 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 		// inside a fixed context window. The active model is used for the
 		// expansion side-task; the expander degrades to the original query
 		// on any error, so it can never reduce recall.
-		Expander:    railctx.NewLLMExpander(newExpanderCompletion(model.Client, model.ModelInfo.ID)),
+		Expander:    railctx.NewLLMExpander(newExpanderCompletion(model.Client, model.ModelInfo.ID, effectiveThinking(model))),
 		IsYolo:      c.permissions.SkipRequests(),
 		Sessions:    c.sessions,
 		Messages:    c.messages,
@@ -568,9 +605,13 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 // keep the per-step recall overhead small. Local models have no per-call cost,
 // so the expander is wired on unconditionally to keep recall accurate as
 // history grows inside a fixed context window.
-func newExpanderCompletion(client llm.ModelRunner, modelID string) railctx.CompletionFunc {
+func newExpanderCompletion(client llm.ModelRunner, modelID string, thinkingModes ...*llm.Thinking) railctx.CompletionFunc {
 	maxTok := int64(256)
 	temp := 0.2
+	var thinking *llm.Thinking
+	if len(thinkingModes) > 0 {
+		thinking = thinkingModes[0]
+	}
 	return func(ctx context.Context, prompt string) (string, error) {
 		var sb strings.Builder
 		req := &llm.Request{
@@ -578,6 +619,7 @@ func newExpanderCompletion(client llm.ModelRunner, modelID string) railctx.Compl
 			Messages:    []llm.Message{{Role: llm.RoleUser, RawText: prompt}},
 			MaxTokens:   &maxTok,
 			Temperature: &temp,
+			Thinking:    thinking,
 		}
 		err := client.Stream(ctx, req, llm.Handlers{
 			TextDelta: func(_ string, text string) error {

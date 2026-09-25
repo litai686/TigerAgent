@@ -47,6 +47,17 @@ const (
 	AgentTask  string = "task"
 )
 
+type ThinkingType string
+
+const (
+	ThinkingEnabled  ThinkingType = "enabled"
+	ThinkingDisabled ThinkingType = "disabled"
+)
+
+type ThinkingConfig struct {
+	Type ThinkingType `json:"type" jsonschema:"required,enum=enabled,enum=disabled"`
+}
+
 type SelectedModel struct {
 	// The model id as used by the provider API.
 	// Required.
@@ -56,10 +67,11 @@ type SelectedModel struct {
 	Provider string `json:"provider" jsonschema:"required,description=The model provider ID that matches a key in the providers config,example=openai"`
 
 	// Only used by models that use the openai provider and need this set.
-	ReasoningEffort string `json:"reasoning_effort,omitempty" jsonschema:"description=Reasoning effort level for OpenAI models that support it,enum=low,enum=medium,enum=high"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty" jsonschema:"description=Reasoning effort level for OpenAI models that support it; none and off disable thinking when supported,enum=none,enum=low,enum=medium,enum=high,enum=off"`
 
 	// Used by anthropic models that can reason to indicate if the model should think.
 	Think bool `json:"think,omitempty" jsonschema:"description=Enable thinking mode for Anthropic models that support reasoning"`
+	Thinking *ThinkingConfig `json:"thinking,omitempty" jsonschema:"description=OpenAI-compatible thinking mode configuration"`
 
 	Temperature      *float64 `json:"temperature,omitempty" jsonschema:"description=Sampling temperature,minimum=0,maximum=1,example=0.7"`
 	TopP             *float64 `json:"top_p,omitempty" jsonschema:"description=Top-p (nucleus) sampling parameter,minimum=0,maximum=1,example=0.9"`
@@ -635,7 +647,7 @@ type Config struct {
 // AgentProxyConfig holds HTTP proxy settings for admAgent.
 type AgentProxyConfig struct {
 	Enabled bool   `json:"enabled"`
-	URL    string `json:"url"`
+	URL     string `json:"url"`
 }
 
 // UnmarshalJSON decodes a Config, tolerating a malformed "recent_models"

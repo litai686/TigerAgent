@@ -11,24 +11,25 @@ import (
 // array of typed parts).
 
 type wireRequest struct {
-	Model           string          `json:"model"`
-	Messages        []wireMessage   `json:"messages"`
-	Tools           []wireTool      `json:"tools,omitempty"`
-	Temperature     *float64        `json:"temperature,omitempty"`
-	TopP            *float64        `json:"top_p,omitempty"`
-	TopK            *int64          `json:"top_k,omitempty"`
-	MaxTokens       *int64          `json:"max_tokens,omitempty"`
+	Model            string         `json:"model"`
+	Messages         []wireMessage  `json:"messages"`
+	Tools            []wireTool     `json:"tools,omitempty"`
+	Temperature      *float64       `json:"temperature,omitempty"`
+	TopP             *float64       `json:"top_p,omitempty"`
+	TopK             *int64         `json:"top_k,omitempty"`
+	MaxTokens        *int64         `json:"max_tokens,omitempty"`
 	FrequencyPenalty *float64       `json:"frequency_penalty,omitempty"`
-	PresencePenalty  *float64        `json:"presence_penalty,omitempty"`
-	Stop            []string        `json:"stop,omitempty"`
-	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
-	Stream          bool            `json:"stream"`
-	StreamOptions   *StreamOptions  `json:"stream_options,omitempty"`
+	PresencePenalty  *float64       `json:"presence_penalty,omitempty"`
+	Stop             []string       `json:"stop,omitempty"`
+	ReasoningEffort  string         `json:"reasoning_effort,omitempty"`
+	Thinking         *Thinking      `json:"thinking,omitempty"`
+	Stream           bool           `json:"stream"`
+	StreamOptions    *StreamOptions `json:"stream_options,omitempty"`
 }
 
 type wireMessage struct {
-	Role       string           `json:"role"`
-	Content    any              `json:"content"`
+	Role    string `json:"role"`
+	Content any    `json:"content"`
 	// Reasoning carries the assistant's chain-of-thought (reasoning_content)
 	// from a thinking-mode response. nil → field omitted (default behaviour for
 	// non-thinking providers); non-nil → field always emitted, including an
@@ -38,9 +39,9 @@ type wireMessage struct {
 	// reasoning_content verbatim, otherwise the gateway rejects the request
 	// with HTTP 400 / code 400001 ("reasoning_content must be passed back to
 	// the API"). See toWireMessage for the emission rule.
-	Reasoning  *string          `json:"reasoning_content,omitempty"`
-	ToolCalls  []wireToolCall   `json:"tool_calls,omitempty"`
-	ToolCallID string           `json:"tool_call_id,omitempty"`
+	Reasoning  *string        `json:"reasoning_content,omitempty"`
+	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
 }
 
 type wireContentPart struct {
@@ -54,9 +55,9 @@ type wireImage struct {
 }
 
 type wireToolCall struct {
-	ID       string        `json:"id"`
-	Type     string        `json:"type"`
-	Function wireFunction  `json:"function"`
+	ID       string       `json:"id"`
+	Type     string       `json:"type"`
+	Function wireFunction `json:"function"`
 }
 
 type wireFunction struct {
@@ -87,6 +88,7 @@ func (c *Client) toWire(req *Request) *wireRequest {
 		PresencePenalty:  req.PresencePenalty,
 		Stop:             req.Stop,
 		ReasoningEffort:  req.ReasoningEffort,
+		Thinking:         req.Thinking,
 		Stream:           true,
 	}
 	if req.StreamOptions != nil {

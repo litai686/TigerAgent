@@ -113,7 +113,11 @@ func TestUpdatePreferredModel_PersistsModelAndRecents(t *testing.T) {
 	cfg.setDefaults(dir, "")
 	store := testStoreWithPath(cfg, dir)
 
-	sel := SelectedModel{Provider: "openai", Model: "gpt-4o"}
+	sel := SelectedModel{
+		Provider: "openai",
+		Model:    "gpt-4o",
+		Thinking: &ThinkingConfig{Type: ThinkingDisabled},
+	}
 	require.NoError(t, store.UpdatePreferredModel(ScopeGlobal, sel))
 
 	// in-memory state (read through the store; copy-on-write publishes a
@@ -127,6 +131,13 @@ func TestUpdatePreferredModel_PersistsModelAndRecents(t *testing.T) {
 	item := rm[0].(map[string]any)
 	require.Equal(t, "openai", item["provider"])
 	require.Equal(t, "gpt-4o", item["model"])
+
+	persistedConfig := readConfigJSON(t, store.globalDataPath)
+	activeModel, ok := persistedConfig["model"].(map[string]any)
+	require.True(t, ok)
+	thinking, ok := activeModel["thinking"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "disabled", thinking["type"])
 }
 
 func TestUpdatePreferredModel_ReplacesActiveAndAppendsRecents(t *testing.T) {

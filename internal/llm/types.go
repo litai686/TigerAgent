@@ -78,8 +78,8 @@ type Tool struct {
 // ToolCall is a single invocation the model requested. Input is the raw JSON
 // arguments object for the call.
 type ToolCall struct {
-	ID   string          `json:"id"`
-	Name string          `json:"name"`
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
 	Input json.RawMessage `json:"input"`
 }
 
@@ -131,20 +131,25 @@ type StepResult struct {
 }
 
 // Request is the full payload sent to /chat/completions.
+type Thinking struct {
+	Type string `json:"type"`
+}
+
 type Request struct {
-	Model             string       `json:"model"`
-	Messages          []Message    `json:"messages"`
-	Tools             []Tool       `json:"tools,omitempty"`
-	Temperature       *float64     `json:"temperature,omitempty"`
-	TopP              *float64     `json:"top_p,omitempty"`
-	TopK              *int64       `json:"top_k,omitempty"`
-	MaxTokens         *int64       `json:"max_tokens,omitempty"`
-	FrequencyPenalty  *float64     `json:"frequency_penalty,omitempty"`
-	PresencePenalty   *float64     `json:"presence_penalty,omitempty"`
-	Stop              []string     `json:"stop,omitempty"`
-	ReasoningEffort   string       `json:"reasoning_effort,omitempty"`
-	Stream            bool         `json:"stream"`
-	StreamOptions     *StreamOptions `json:"stream_options,omitempty"`
+	Model            string         `json:"model"`
+	Messages         []Message      `json:"messages"`
+	Tools            []Tool         `json:"tools,omitempty"`
+	Temperature      *float64       `json:"temperature,omitempty"`
+	TopP             *float64       `json:"top_p,omitempty"`
+	TopK             *int64         `json:"top_k,omitempty"`
+	MaxTokens        *int64         `json:"max_tokens,omitempty"`
+	FrequencyPenalty *float64       `json:"frequency_penalty,omitempty"`
+	PresencePenalty  *float64       `json:"presence_penalty,omitempty"`
+	Stop             []string       `json:"stop,omitempty"`
+	ReasoningEffort  string         `json:"reasoning_effort,omitempty"`
+	Thinking         *Thinking      `json:"thinking,omitempty"`
+	Stream           bool           `json:"stream"`
+	StreamOptions    *StreamOptions `json:"stream_options,omitempty"`
 
 	// Headers are per-request HTTP headers merged on top of the client's
 	// static headers. They are NOT serialised into the JSON body. Providers

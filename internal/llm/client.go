@@ -167,22 +167,111 @@ func (c *Client) SessionHeaderName() string { return c.opencodeSessionHeader }
 // caller does not supply a per-request session header override.
 func (c *Client) SessionID() string { return c.opencodeSessionID }
 
-// Stream sends req and invokes the handlers as events arrive. It blocks until
-// the stream completes, is cancelled via ctx, or a handler/transport error
-// occurs. StepFinish is always invoked exactly once on a successful stream.
-func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
-	req.Stream = true
-	if req.StreamOptions == nil {
-		req.StreamOptions = &StreamOptions{IncludeUsage: true}
+const (
+	thinkingStyleReasoning = "reasoning_effort"
+	thinkingStyleObject    = "thinking_object"
+)
+
+var thinkingStyleCache sync.Map
+
+func thinkingStyleKey(baseURL, model string) string {
+	return baseURL + "\x00" + model
+}
+
+func adaptiveThinkingStyle(req *Request) (string, bool) {
+	if req.Thinking == nil && strings.EqualFold(req.ReasoningEffort, "none") {
+		return thinkingStyleReasoning, true
 	}
-
-	body, err := c.buildBody(c.toWire(req))
-	if err != nil {
-		return err
+	if req.Thinking != nil && req.Thinking.Type == "disabled" && req.ReasoningEffort == "" {
+		return thinkingStyleObject, true
 	}
+	return "", false
+}
 
-	logLLMRequest(c, req)
+func withThinkingStyle(req *Request, style string) *Request {
+	copyReq := *req
+	if style == thinkingStyleReasoning {
+		copyReq.ReasoningEffort = "none"
+		copyReq.Thinking = nil
+	} else if style == thinkingStyleObject {
+		copyReq.ReasoningEffort = ""
+		copyReq.Thinking = &Thinking{Type: "disabled"}
+	}
+	return &copyReq
+}
 
+func isThinkingParameterError(err error, style string) bool {
+	var providerErr *Error
+	if !errors.As(err, &providerErr) || (providerErr.StatusCode != http.StatusBadRequest && providerErr.StatusCode != http.StatusUnprocessableEntity) {
+		return false
+	}
+	message := strings.ToLower(providerErr.Title + " " + providerErr.Message)
+	for _, unrelated := range []string{
+		"context length", "maximum context", "too many tokens", "token limit",
+		"insufficient balance", "insufficient quota", "quota exceeded",
+		"content policy", "content filter", "safety", "rate limit",
+		"model not found", "no such model", "permission", "unauthorized",
+		// 鉴权/凭据类 400：与思考参数无关，不能触发回退重试
+		"api key", "api_key", "authentication", "authorization",
+		"credential", "invalid token", "token expired", "not allowed to access",
+	} {
+		if strings.Contains(message, unrelated) {
+			return false
+		}
+	}
+	field := "reasoning_effort"
+	if style == thinkingStyleObject {
+		field = "thinking"
+	}
+	mentionsField := strings.Contains(message, field)
+	if style == thinkingStyleReasoning && !mentionsField {
+		mentionsField = strings.Contains(message, "none") &&
+			(strings.Contains(message, "effort") || strings.Contains(message, "reasoning"))
+	}
+	invalidMarker := strings.Contains(message, "invalid") ||
+		strings.Contains(message, "unsupported") ||
+		strings.Contains(message, "not supported") ||
+		strings.Contains(message, "unknown") ||
+		strings.Contains(message, "unrecognized") ||
+		strings.Contains(message, "not allowed")
+	if mentionsField {
+		return invalidMarker
+	}
+	for _, otherField := range []string{
+		"temperature", "top_p", "top_k", "max_tokens", "messages",
+		"tools", "tool_choice", "image", "attachment", "content",
+		"response_format", "json_schema", "stop", "user_id",
+		"seed", "logprobs",
+	} {
+		if strings.Contains(message, otherField) {
+			return false
+		}
+	}
+	return strings.Contains(message, "invalid_request_error") || strings.Contains(message, "invalid request")
+}
+
+// summarizeProviderError renders a short single-line summary of a provider
+// error. The combined thinking-compatibility error is user visible, so keep
+// each underlying cause bounded instead of pasting two full stack-ish errors.
+func summarizeProviderError(err error, limit int) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	var providerErr *Error
+	if errors.As(err, &providerErr) {
+		if summary := strings.TrimSpace(providerErr.Title + " " + providerErr.Message); summary != "" {
+			text = summary
+		}
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	if r := []rune(text); len(r) > limit {
+		text = strings.TrimSpace(string(r[:limit])) + "…"
+	}
+	return text
+}
+
+func (c *Client) streamWithRetry(ctx context.Context, body []byte, h Handlers, req *Request) error {
 	var lastErr error
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
 		if attempt > 0 {
@@ -219,8 +308,98 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 	return lastErr
 }
 
+// Stream sends req and invokes the handlers as events arrive. It blocks until
+// the stream completes, is cancelled via ctx, or a handler/transport error
+// occurs. StepFinish is always invoked exactly once on a successful stream.
+func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
+	req.Stream = true
+	if req.StreamOptions == nil {
+		req.StreamOptions = &StreamOptions{IncludeUsage: true}
+	}
+
+	style, adaptive := adaptiveThinkingStyle(req)
+	if adaptive {
+		if cached, ok := thinkingStyleCache.Load(thinkingStyleKey(c.baseURL, req.Model)); ok {
+			style, _ = cached.(string)
+		}
+	}
+	activeReq := withThinkingStyle(req, style)
+	var body []byte
+	var err error
+	if adaptive {
+		body, err = c.buildAdaptiveBody(c.toWire(activeReq))
+	} else {
+		body, err = c.buildBody(c.toWire(activeReq))
+	}
+	if err != nil {
+		return err
+	}
+
+	logLLMRequest(c, activeReq)
+	err = c.streamWithRetry(ctx, body, h, activeReq)
+	if err == nil {
+		if adaptive {
+			thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), style)
+		}
+		return nil
+	}
+	if !adaptive || !isThinkingParameterError(err, style) {
+		return err
+	}
+
+	fallbackStyle := thinkingStyleObject
+	if style == thinkingStyleObject {
+		fallbackStyle = thinkingStyleReasoning
+	}
+	slog.Warn("LLM thinking disable style rejected; retrying alternative",
+		"model", req.Model, "style", style, "fallback_style", fallbackStyle, "error", err)
+	fallbackReq := withThinkingStyle(req, fallbackStyle)
+	body, buildErr := c.buildAdaptiveBody(c.toWire(fallbackReq))
+	if buildErr != nil {
+		return buildErr
+	}
+	logLLMRequest(c, fallbackReq)
+	if fallbackErr := c.streamWithRetry(ctx, body, h, fallbackReq); fallbackErr != nil {
+		if isThinkingParameterError(fallbackErr, fallbackStyle) {
+			slog.Warn("LLM thinking disable styles both rejected",
+				"model", req.Model, "first_style", style, "fallback_style", fallbackStyle,
+				"first_error", err, "fallback_error", fallbackErr)
+			return &Error{
+				StatusCode: http.StatusBadRequest,
+				Title:      "thinking mode unsupported",
+				Message: fmt.Sprintf("failed to disable thinking for model %q: neither reasoning_effort=none nor thinking.disabled was accepted (first error: %s; fallback error: %s)",
+					req.Model, summarizeProviderError(err, 160), summarizeProviderError(fallbackErr, 160)),
+			}
+		}
+		return fallbackErr
+	}
+	thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), fallbackStyle)
+	return nil
+}
+
 // buildBody merges the wire request with any configured extra body fields and
 // marshals to JSON.
+func (c *Client) buildAdaptiveBody(req any) ([]byte, error) {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, &Error{Message: fmt.Sprintf("failed to marshal request: %v", err)}
+	}
+	if len(c.extraBody) == 0 {
+		return raw, nil
+	}
+	filtered := make(map[string]any, len(c.extraBody))
+	for k, v := range c.extraBody {
+		if k == "reasoning_effort" || k == "thinking" {
+			continue
+		}
+		filtered[k] = v
+	}
+	if len(filtered) == 0 {
+		return raw, nil
+	}
+	return mergeJSON(raw, filtered)
+}
+
 func (c *Client) buildBody(req any) ([]byte, error) {
 	raw, err := json.Marshal(req)
 	if err != nil {
@@ -896,6 +1075,7 @@ func logLLMRequest(c *Client, req *Request) {
 		"frequency_penalty", req.FrequencyPenalty,
 		"presence_penalty", req.PresencePenalty,
 		"reasoning_effort", req.ReasoningEffort,
+		"thinking", req.Thinking,
 	)
 }
 

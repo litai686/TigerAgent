@@ -690,15 +690,21 @@
         "reasoning_effort": {
           "type": "string",
           "enum": [
+            "none",
             "low",
             "medium",
-            "high"
+            "high",
+            "off"
           ],
-          "description": "Reasoning effort level for OpenAI models that support it"
+          "description": "Reasoning effort level for OpenAI models that support it; none and off disable thinking when supported"
         },
         "think": {
           "type": "boolean",
           "description": "Enable thinking mode for Anthropic models that support reasoning"
+        },
+        "thinking": {
+          "$ref": "#/$defs/ThinkingConfig",
+          "description": "OpenAI-compatible thinking mode configuration"
         },
         "temperature": {
           "type": "number",
@@ -788,6 +794,22 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "ThinkingConfig": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "enabled",
+            "disabled"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "type"
+      ]
     },
     "ToolGlob": {
       "properties": {

@@ -1843,6 +1843,7 @@ func (a *sessionAgent) summarizeInto(
 		Model:     largeModel.ModelCfg.Model,
 		Messages:  stepMessages,
 		MaxTokens: &summaryTarget,
+		Thinking:  effectiveThinking(largeModel),
 	}
 	handlers := llm.Handlers{
 		ReasoningDelta: func(_ string, text string) error {
@@ -1953,6 +1954,7 @@ func (a *sessionAgent) compressToolResult(ctx context.Context, content string) (
 			{Role: llm.RoleUser, RawText: bulkText},
 		},
 		MaxTokens: &maxTokens64,
+		Thinking:  effectiveThinking(largeModel),
 	}
 	var sb strings.Builder
 	handlers := llm.Handlers{
@@ -2415,6 +2417,7 @@ func (a *sessionAgent) GenerateTitle(ctx context.Context, sessionID string, user
 		Model:     model.ModelCfg.Model,
 		Messages:  stepMessages,
 		MaxTokens: &tokenCap,
+		Thinking:  effectiveThinking(model),
 	}
 	var totalUsage fantasy.Usage
 	handlers := llm.Handlers{

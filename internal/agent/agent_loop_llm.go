@@ -645,6 +645,7 @@ stepLoop:
 			// (low/medium/high, resolved with model defaults) instead of a
 			// local output-length cap; empty means the parameter is omitted.
 			ReasoningEffort: reasoningEffort,
+			Thinking:        effectiveThinking(largeModel),
 		}
 		// opencode Console Go (https://opencode.ai/zen/go/...) requires a
 		// stable x-opencode-session header per conversation for routing.
