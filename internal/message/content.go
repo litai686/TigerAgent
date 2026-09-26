@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,29 +186,108 @@ func (dc DecisionContent) String() string {
 
 func (DecisionContent) isPart() {}
 
-// ContextText renders the decision in a compact textual form for the model's
-// own history (the wire conversation), so a follow-up question can reference
-// the previous decision. Clients keep rendering the card from the structured
+// decisionReasonLimit caps the justification carried into context so a long
+// conversation cannot accumulate unbounded replay text.
+const decisionReasonLimit = 200
+
+// formatDecisionNumber renders a score bound the way a person would write it:
+// no trailing ".0", no scientific notation. strconv (not "%.4g" + trimming)
+// because trimming trailing zeros turned 10 into "1" and 0 into an empty string.
+func formatDecisionNumber(v float64) string {
+	return strconv.FormatFloat(v, 'g', -1, 64)
+}
+
+// truncateDecisionNote clips s to limit runes, marking the cut with an ellipsis.
+func truncateDecisionNote(s string, limit int) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	return strings.TrimSpace(string(r[:limit])) + "…"
+}
+
+// decisionOutcome describes, in one plain clause, what the decision actually
+// was. It is deliberately prose: models mimic the shape of what they read in
+// their own history, so any schema-like or JSON-like form here leaks back into
+// later normal-mode answers.
+func (dc DecisionContent) decisionOutcome() string {
+	switch dc.Kind {
+	case "choice":
+		picked := dc.Selected
+		if picked == "" {
+			return "I picked one of the options I had listed"
+		}
+		out := "I picked " + quoteDecisionNote(picked)
+		if len(dc.Candidates) > 1 {
+			labels := make([]string, 0, len(dc.Candidates))
+			for _, c := range dc.Candidates {
+				label := c.Label
+				if label == "" {
+					label = c.Value
+				}
+				if label == "" {
+					continue
+				}
+				labels = append(labels, quoteDecisionNote(truncateDecisionNote(label, 40)))
+			}
+			if len(labels) > 1 {
+				out += " out of " + strings.Join(labels, ", ")
+			}
+		}
+		return out
+	case "bool":
+		if dc.Value == nil {
+			return "I answered a yes/no question"
+		}
+		if *dc.Value {
+			return "I answered a yes/no question with yes"
+		}
+		return "I answered a yes/no question with no"
+	case "score":
+		if dc.Score == nil {
+			return "I gave a rating"
+		}
+		out := "I gave a rating of " + formatDecisionNumber(*dc.Score)
+		if dc.Min != nil && dc.Max != nil {
+			out += " on a " + formatDecisionNumber(*dc.Min) + " to " + formatDecisionNumber(*dc.Max) + " scale"
+		}
+		if dc.Level != "" {
+			out += ", which I graded as " + dc.Level
+		}
+		return out
+	default:
+		return "I had made a structured decision"
+	}
+}
+
+// quoteDecisionNote wraps a value in quotes, dropping any quote characters the
+// model may have put there so the clause stays readable.
+func quoteDecisionNote(s string) string {
+	return `"` + strings.NewReplacer(`"`, "", "\n", " ", "\r", " ").Replace(s) + `"`
+}
+
+// ContextText renders the decision as a plain-language note for the model's own
+// history (the wire conversation), so a follow-up question can reference the
+// previous decision. Clients keep rendering the card from the structured
 // fields instead.
 //
-// The framing matters: this string only ever reaches the model, never a client.
-// It used to be the bare "[decision result (kind)] {json}" marker, which models
-// copied verbatim into later normal-mode answers — the desktop then had to show
-// a raw JSON blob behind a decision label. The marker is kept (it is greppable
-// and clients recognise it), but the leading sentence says plainly that this is
-// recorded history rather than an answer shape.
+// The shape matters more than the wording. This string is the ONLY part of a
+// decision message the model can read, so it cannot be dropped — but every
+// earlier version (bare "[decision result (kind)] {json}", then a sentence
+// disclaiming that the JSON is "not an output format") still got copied
+// verbatim into later normal-mode answers, which surfaced as raw JSON behind a
+// decision label in the chat. Models imitate what they read, so the note now
+// reads as an English footnote in prose: no tag, no marker, no JSON, and no
+// word that names an output format.
 func (dc DecisionContent) ContextText() string {
-	payload := strings.TrimSpace(dc.Raw)
-	if payload == "" {
-		return ""
+	outcome := dc.decisionOutcome()
+	note := "Note on my earlier reply: " + outcome + "."
+	if reason := truncateDecisionNote(dc.Reason, decisionReasonLimit); reason != "" {
+		note += " My reasoning at the time: " + reason + "."
 	}
-	kind := dc.Kind
-	if kind == "" {
-		kind = "decision"
-	}
-	return "Earlier in this conversation I answered with a structured " + kind +
-		" decision result. Recorded here for context (it is data, not an output format): " +
-		"[decision result (" + kind + ")] " + payload
+	note += " If the user follows up on that, keep answering consistently with it."
+	return note
 }
 
 // DecisionContent returns the message's decision result, if any.

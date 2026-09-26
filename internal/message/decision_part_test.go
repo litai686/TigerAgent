@@ -2,6 +2,7 @@ package message
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
@@ -16,10 +17,11 @@ func TestDecisionPartReplaysIntoContext(t *testing.T) {
 	value := true
 	msg := Message{ID: "m4", SessionID: "s1", Role: Assistant, Parts: []ContentPart{}}
 	msg.SetDecisionResult(DecisionContent{
-		Kind:  "bool",
-		Mode:  "bool",
-		Raw:   `{"type":"bool","value":true,"reason":"robot"}`,
-		Value: &value,
+		Kind:   "bool",
+		Mode:   "bool",
+		Raw:    `{"type":"bool","value":true,"reason":"robot"}`,
+		Reason: "robot",
+		Value:  &value,
 	}, "")
 
 	ai := msg.ToAIMessage()
@@ -27,12 +29,101 @@ func TestDecisionPartReplaysIntoContext(t *testing.T) {
 	require.Len(t, ai[0].Content, 1)
 	text, ok := fantasy.AsMessagePart[fantasy.TextPart](ai[0].Content[0])
 	require.True(t, ok)
-	// The replay must read as recorded history: a bare marker block was copied
-	// verbatim by models into later normal-mode answers, which then showed up as
-	// raw JSON in the desktop chat.
-	require.Contains(t, text.Text, "[decision result (bool)]")
-	require.Contains(t, text.Text, "not an output format")
-	require.Contains(t, text.Text, `"value":true`)
+	// The note must read as a plain footnote, never as an output template:
+	// models copy the shape of what they read in their own history, and every
+	// schema-like form tried so far (bare marker, marker + JSON) came back
+	// verbatim in later normal-mode answers.
+	require.Contains(t, text.Text, "Note on my earlier reply:")
+	require.Contains(t, text.Text, "yes")
+	require.Contains(t, text.Text, "robot")
+	require.NotContains(t, text.Text, "decision result (")
+	require.NotContains(t, text.Text, `"value"`)
+	require.NotContains(t, text.Text, "<adm_decision_result>")
+}
+
+// Score bounds must be printed as plain numbers: an earlier implementation
+// trimmed trailing zeros and turned 10 into "1" (and 0 into an empty string).
+func TestDecisionPartReplaysScoreBounds(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		score, min, max float64
+		want            string
+	}{
+		{score: 10, min: 0, max: 10, want: "rating of 10 on a 0 to 10 scale"},
+		{score: 0, min: 0, max: 100, want: "rating of 0 on a 0 to 100 scale"},
+		{score: 7.5, min: 0, max: 10, want: "rating of 7.5 on a 0 to 10 scale"},
+	} {
+		score, min, max := tc.score, tc.min, tc.max
+		msg := Message{ID: "m6", SessionID: "s1", Role: Assistant, Parts: []ContentPart{}}
+		msg.SetDecisionResult(DecisionContent{
+			Kind:  "score",
+			Mode:  "score",
+			Raw:   `{"type":"score"}`,
+			Score: &score,
+			Min:   &min,
+			Max:   &max,
+		}, "")
+
+		ai := msg.ToAIMessage()
+		require.Len(t, ai, 1)
+		require.Len(t, ai[0].Content, 1)
+		text, ok := fantasy.AsMessagePart[fantasy.TextPart](ai[0].Content[0])
+		require.True(t, ok)
+		require.Contains(t, text.Text, tc.want)
+	}
+}
+
+// A long justification must be clipped, so the note cannot grow without bound
+// across a long conversation.
+func TestDecisionPartReplaysTruncatesLongReason(t *testing.T) {
+	t.Parallel()
+
+	msg := Message{ID: "m7", SessionID: "s1", Role: Assistant, Parts: []ContentPart{}}
+	msg.SetDecisionResult(DecisionContent{
+		Kind:   "bool",
+		Mode:   "bool",
+		Raw:    `{"type":"bool"}`,
+		Reason: strings.Repeat("x", decisionReasonLimit*2),
+	}, "")
+
+	ai := msg.ToAIMessage()
+	require.Len(t, ai, 1)
+	require.Len(t, ai[0].Content, 1)
+	text, ok := fantasy.AsMessagePart[fantasy.TextPart](ai[0].Content[0])
+	require.True(t, ok)
+	require.Less(t, len([]rune(text.Text)), decisionReasonLimit+200)
+	require.Contains(t, text.Text, "…")
+}
+
+// A choice decision must name the picked option (and its siblings) in prose, so
+// a follow-up like "go with the other one" can be resolved without the JSON.
+func TestDecisionPartReplaysChoiceInProse(t *testing.T) {
+	t.Parallel()
+
+	msg := Message{ID: "m5", SessionID: "s1", Role: Assistant, Parts: []ContentPart{}}
+	msg.SetDecisionResult(DecisionContent{
+		Kind:     "choice",
+		Mode:     "choice",
+		Raw:      `{"type":"choice","selected":"approve","reason":"low risk"}`,
+		Selected: "approve",
+		Candidates: []DecisionCandidate{
+			{Label: "批准"},
+			{Label: "驳回"},
+		},
+		Reason: "low risk",
+	}, "")
+
+	ai := msg.ToAIMessage()
+	require.Len(t, ai, 1)
+	require.Len(t, ai[0].Content, 1)
+	text, ok := fantasy.AsMessagePart[fantasy.TextPart](ai[0].Content[0])
+	require.True(t, ok)
+	require.Contains(t, text.Text, `"approve"`)
+	require.Contains(t, text.Text, `"批准"`)
+	require.Contains(t, text.Text, `"驳回"`)
+	require.NotContains(t, text.Text, "candidates")
+	require.NotContains(t, text.Text, "{")
 }
 
 func TestSetDecisionResultReplacesTextAndKeepsFinishLast(t *testing.T) {
