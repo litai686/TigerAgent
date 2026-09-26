@@ -775,15 +775,17 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 		choice := chunk.Choices[0]
 		delta := choice.Delta
 
-		// Reasoning (DeepSeek / Qwen style: reasoning_content). A provider that
-		// uses this field never wraps thinking in content tags, so tag parsing
-		// is disabled to keep any literal <think> text intact.
-		if delta.Reasoning != "" {
+		// Reasoning. DeepSeek and Qwen stream it in "reasoning_content",
+		// SenseNova in "reasoning"; reasoningText() accepts either so a backend
+		// swap inside the model pool cannot silently drop thinking. A provider
+		// streaming either field never wraps thinking in content tags, so tag
+		// parsing is disabled to keep any literal <think> text intact.
+		if reasoning := delta.reasoningText(); reasoning != "" {
 			if e := splitter.disable(); e != nil {
 				return step, e
 			}
 			if h.ReasoningDelta != nil {
-				if e := h.ReasoningDelta("", delta.Reasoning); e != nil {
+				if e := h.ReasoningDelta("", reasoning); e != nil {
 					return step, e
 				}
 			}
@@ -1073,21 +1075,58 @@ func readSSELine(r *bufio.Reader) (string, error) {
 
 // ---- OpenAI wire types ----
 
+// openAIDelta is one streaming delta. Chain-of-thought text has two spellings
+// in the wild: the dedicated "reasoning_content" field (DeepSeek, Qwen and the
+// gateways that proxy them) and a plain "reasoning" field (SenseNova). Both
+// carry thinking only; neither is user-visible content.
+type openAIDelta struct {
+	Content          string    `json:"content"`
+	ReasoningContent string    `json:"reasoning_content"`
+	ReasoningAlias   looseText `json:"reasoning"`
+	ToolCalls        []struct {
+		Index    int    `json:"index"`
+		ID       string `json:"id"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	} `json:"tool_calls"`
+}
+
+// reasoningText returns the delta's chain-of-thought text. reasoning_content
+// wins when a gateway mirrors the same text into both fields, so nothing is
+// emitted twice; otherwise the alias carries it alone.
+func (d openAIDelta) reasoningText() string {
+	if d.ReasoningContent != "" {
+		return d.ReasoningContent
+	}
+	return string(d.ReasoningAlias)
+}
+
+// looseText decodes a JSON string and degrades every other JSON type to "".
+// The "reasoning" key is sometimes an object (an OpenAI-style effort/summary
+// passthrough); a strict string would make json.Unmarshal reject the whole
+// chunk and abort the stream, which is worse than ignoring a payload this
+// transport cannot render.
+type looseText string
+
+func (t *looseText) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*t = looseText(s)
+		return nil
+	}
+	*t = ""
+	return nil
+}
+
 type openAIChunk struct {
 	Choices []struct {
-		Delta struct {
-			Content   string `json:"content"`
-			Reasoning string `json:"reasoning_content"`
-			ToolCalls []struct {
-				Index    int    `json:"index"`
-				ID       string `json:"id"`
-				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
-				} `json:"function"`
-			} `json:"tool_calls"`
-		} `json:"delta"`
-		FinishReason string `json:"finish_reason"`
+		Delta        openAIDelta `json:"delta"`
+		FinishReason string      `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *struct {
 		PromptTokens     int `json:"prompt_tokens"`

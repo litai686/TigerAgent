@@ -1007,3 +1007,84 @@ func TestStream_RequestHeadersMergedOnTopOfClientHeaders(t *testing.T) {
 		t.Errorf("request header missing: %q", seenRequest)
 	}
 }
+
+// reasoningAliasChunk is the SenseNova spelling: the chain-of-thought arrives
+// in "reasoning" instead of "reasoning_content".
+func reasoningAliasChunk(text, finish string) string {
+	v := map[string]any{
+		"choices": []map[string]any{
+			{"delta": map[string]any{"reasoning": text}, "finish_reason": finish},
+		},
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// The alias field must reach the reasoning channel and stay out of the text
+// channel, across several chunks.
+func TestStream_ReasoningAlias(t *testing.T) {
+	srv := sseServer(t,
+		reasoningAliasChunk("the plan", ""),
+		textChunk("answer", "", ""),
+		reasoningAliasChunk(" continues", ""),
+		textChunk("", "", "stop"),
+	)
+	defer srv.Close()
+	text, reasoning := collectSplit(t, srv)
+	if reasoning != "the plan continues" {
+		t.Errorf("reasoning = %q, want %q", reasoning, "the plan continues")
+	}
+	if text != "answer" {
+		t.Errorf("text = %q, want %q", text, "answer")
+	}
+}
+
+// Seeing the alias disables <think> tag parsing exactly like reasoning_content
+// does: a literal tag stays in the text channel.
+func TestStream_ReasoningAliasDisablesThinkTags(t *testing.T) {
+	srv := sseServer(t,
+		reasoningAliasChunk("real reasoning", ""),
+		textChunk("<think>literal</think>", "", ""),
+		textChunk("", "", "stop"),
+	)
+	defer srv.Close()
+	text, reasoning := collectSplit(t, srv)
+	if reasoning != "real reasoning" {
+		t.Errorf("reasoning = %q, want %q", reasoning, "real reasoning")
+	}
+	if text != "<think>literal</think>" {
+		t.Errorf("text = %q, want %q", text, "<think>literal</think>")
+	}
+}
+
+// When a gateway mirrors the same text into both fields, only
+// reasoning_content is emitted, so thinking is never duplicated.
+func TestStream_ReasoningAliasPrefersReasoningContent(t *testing.T) {
+	srv := sseServer(t,
+		`{"choices":[{"delta":{"reasoning_content":"kept","reasoning":"discarded"},"finish_reason":""}]}`,
+		textChunk("", "", "stop"),
+	)
+	defer srv.Close()
+	_, reasoning := collectSplit(t, srv)
+	if reasoning != "kept" {
+		t.Errorf("reasoning = %q, want %q", reasoning, "kept")
+	}
+}
+
+// A non-string "reasoning" payload is ignored rather than failing the chunk:
+// the stream must survive providers that redefine the key.
+func TestStream_ReasoningAliasNonStringIgnored(t *testing.T) {
+	srv := sseServer(t,
+		`{"choices":[{"delta":{"reasoning":{"summary":"x"}},"finish_reason":""}]}`,
+		textChunk("ok", "", ""),
+		textChunk("", "", "stop"),
+	)
+	defer srv.Close()
+	text, reasoning := collectSplit(t, srv)
+	if reasoning != "" {
+		t.Errorf("reasoning = %q, want empty", reasoning)
+	}
+	if text != "ok" {
+		t.Errorf("text = %q, want %q", text, "ok")
+	}
+}
