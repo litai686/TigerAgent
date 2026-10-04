@@ -117,14 +117,7 @@ func HandleDiagnostics(client *Client, params json.RawMessage) {
 
 	client.diagnostics.Set(diagParams.URI, diagParams.Diagnostics)
 
-	// Calculate total diagnostic count
-	totalCount := 0
-	for _, diagnostics := range client.diagnostics.Seq2() {
-		totalCount += len(diagnostics)
-	}
-
-	// Trigger callback if set
-	if client.onDiagnosticsChanged != nil {
-		client.onDiagnosticsChanged(client.name, totalCount)
-	}
+	// One save produces one notification per affected file; the debounced
+	// notify collapses the burst into a single downstream event.
+	client.notifyDiagnosticsChanged()
 }

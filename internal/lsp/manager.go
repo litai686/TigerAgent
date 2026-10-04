@@ -517,7 +517,7 @@ func (s *Manager) KillAll(context.Context) {
 	for name, client := range s.clients.Seq2() {
 		wg.Go(func() {
 			defer func() { s.callback(name, client, nil, "") }()
-			client.client.Kill()
+			client.Kill()
 			client.SetServerState(StateStopped)
 			s.clients.Del(name)
 			slog.Debug("Killed LSP client", "name", name)

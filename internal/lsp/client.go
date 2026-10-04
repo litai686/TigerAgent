@@ -58,6 +58,20 @@ type Client struct {
 	diagCountsVersion uint64
 	diagCountsMu      sync.Mutex
 
+	// diagNotify* coalesce bursts of diagnostics notifications. A single save
+	// makes servers publish diagnostics for every affected file, so notifying
+	// once per notification fans one edit out into dozens of downstream events
+	// (73 measured for one save). The cache is still updated immediately; only
+	// the "something changed" notification is throttled.
+	//
+	// diagNotifyStopped latches once the client is shut down: notifications
+	// arriving afterwards (a server answering didClose, or an in-flight burst)
+	// must not schedule a callback into the application.
+	diagNotifyMu      sync.Mutex
+	diagNotifyTimer   *time.Timer
+	diagNotifyPending bool
+	diagNotifyStopped bool
+
 	// Files are currently opened by the LSP
 	openFiles *csync.Map[string, *OpenFileInfo]
 
@@ -132,11 +146,15 @@ func (c *Client) Initialize(ctx context.Context, workspaceDir string) (*protocol
 const closeTimeout = 5 * time.Second
 
 // Kill kills the client without doing anything else.
-func (c *Client) Kill() { c.client.Kill() }
+func (c *Client) Kill() {
+	c.stopDiagnosticsNotify()
+	c.client.Kill()
+}
 
 // Close closes all open files in the client, then shuts down gracefully.
 // If shutdown takes longer than closeTimeout, it falls back to Kill().
 func (c *Client) Close(ctx context.Context) error {
+	c.stopDiagnosticsNotify()
 	c.CloseAllFiles(ctx)
 
 	// Use a timeout to prevent hanging on unresponsive LSP servers.
@@ -310,7 +328,67 @@ func (c *Client) FileTypes() []string {
 
 // SetDiagnosticsCallback sets the callback function for diagnostic changes
 func (c *Client) SetDiagnosticsCallback(callback func(name string, count int)) {
+	c.diagNotifyMu.Lock()
+	defer c.diagNotifyMu.Unlock()
 	c.onDiagnosticsChanged = callback
+}
+
+// diagNotifyDebounce is the window over which diagnostics notifications are
+// coalesced. A save typically produces one publishDiagnostics per affected
+// file within a few milliseconds, so a short window turns the whole burst
+// into a single downstream notification.
+const diagNotifyDebounce = 200 * time.Millisecond
+
+// notifyDiagnosticsChanged marks diagnostics as changed and schedules a single
+// throttled notification. Safe for concurrent use. No-op once the client has
+// been stopped.
+func (c *Client) notifyDiagnosticsChanged() {
+	c.diagNotifyMu.Lock()
+	defer c.diagNotifyMu.Unlock()
+	if c.diagNotifyStopped {
+		return
+	}
+	c.diagNotifyPending = true
+	if c.diagNotifyTimer == nil {
+		c.diagNotifyTimer = time.AfterFunc(diagNotifyDebounce, c.flushDiagnosticsChanged)
+	}
+}
+
+// flushDiagnosticsChanged delivers the coalesced notification, recomputing the
+// total from the current cache so callers always observe the latest state.
+func (c *Client) flushDiagnosticsChanged() {
+	c.diagNotifyMu.Lock()
+	c.diagNotifyTimer = nil
+	pending := c.diagNotifyPending
+	c.diagNotifyPending = false
+	callback := c.onDiagnosticsChanged
+	c.diagNotifyMu.Unlock()
+
+	if !pending || callback == nil {
+		return
+	}
+
+	total := 0
+	for _, diagnostics := range c.diagnostics.Seq2() {
+		total += len(diagnostics)
+	}
+	callback(c.name, total)
+}
+
+// stopDiagnosticsNotify drops the pending notification and latches the client
+// as stopped, so no notification arriving later can schedule a callback into
+// the application. A flush that has already started cannot be cancelled; it
+// carries the pending flag it latched before this call, which is harmless on a
+// client that is being torn down.
+func (c *Client) stopDiagnosticsNotify() {
+	c.diagNotifyMu.Lock()
+	defer c.diagNotifyMu.Unlock()
+	c.diagNotifyStopped = true
+	if c.diagNotifyTimer != nil {
+		c.diagNotifyTimer.Stop()
+		c.diagNotifyTimer = nil
+	}
+	c.diagNotifyPending = false
 }
 
 // WaitForServerReady waits for the server to be ready
