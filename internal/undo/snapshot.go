@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -95,6 +96,7 @@ func NewSnapshotter(workingDir, indexDir string, messages message.Service) *Snap
 		indexCache:  make(map[string][]Record),
 	}
 	s.CleanupStale()
+	s.CleanupBrokenRefs()
 	return s
 }
 
@@ -141,6 +143,170 @@ func (s *Snapshotter) CleanupStale() {
 				slog.Warn("Undo stale cleanup failed", "dir", e.Name(), "error", err)
 			}
 		}
+	}
+}
+
+// staleLockAge is how old a leftover "<ref>.lock" file must be before the
+// startup sweep deletes it. A live git process holds its lock for milliseconds,
+// so anything older is crash residue; deleting a live lock would let two writers
+// race on the same ref.
+const staleLockAge = 10 * time.Minute
+
+// CleanupBrokenRefs drops undo keep-alive refs that git cannot resolve to an
+// object, plus the stale lock files of a crashed write. Both are crash residue
+// (taskkill / kill -9 mid-write), and both are harmful:
+//
+//   - A broken ref makes every `git fetch` / `git pull` in the repository fail
+//     with "did not send all necessary objects", because a fetch advertises the
+//     local refs first; the user sees what looks like a broken remote.
+//   - A stale lock makes git refuse every later write to that ref
+//     ("Unable to create '...lock': File exists"), so that turn's checkpoint can
+//     never be recorded.
+//
+// Only our own ref namespace is touched. Safe to call at startup.
+func (s *Snapshotter) CleanupBrokenRefs() {
+	s.cleanupStaleLocks()
+	broken := s.brokenRefs()
+	for _, ref := range broken {
+		s.dropBrokenRef(ref)
+		slog.Warn("Removed broken undo ref", "ref", ref)
+	}
+	if len(broken) == 0 {
+		return
+	}
+	if root, ok := s.undoRefsDir(); ok {
+		pruneEmptyDirs(root)
+	}
+	slog.Info("Cleaned up broken undo refs", "count", len(broken))
+}
+
+// brokenRefs lists the undo refs git cannot resolve to an object: a loose file
+// with an unreadable value or a ref whose object is gone (pruned, half-copied
+// .git, interrupted repack) both count.
+//
+// `rev-parse --symbolic` is used to list the names because it is the only
+// listing that survives a broken ref (`for-each-ref` and `rev-list --all` abort
+// with "missing object" / "bad object"), and `cat-file --batch-check` then
+// answers in a single process whether each name resolves. The existence check
+// cannot be `rev-parse --verify`: it prints the sha of a ref whose object is
+// missing and exits 0.
+func (s *Snapshotter) brokenRefs() []string {
+	ctx := context.Background()
+	names, err := s.runGit(ctx, "", "rev-parse", "--symbolic", "--glob="+RefNamespace+"/*")
+	names = strings.TrimSpace(names)
+	if err != nil || names == "" {
+		return nil
+	}
+	list := strings.Split(names, "\n")
+	out, err := s.runGitStdin(ctx, strings.Join(list, "\n")+"\n", "cat-file", "--batch-check")
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != len(list) {
+		// One output line per input; a mismatch means failures cannot be
+		// attributed to ref names, so leave every ref alone.
+		return nil
+	}
+	var broken []string
+	for i, line := range lines {
+		if strings.HasSuffix(strings.TrimSpace(line), " missing") {
+			broken = append(broken, list[i])
+		}
+	}
+	return broken
+}
+
+// cleanupStaleLocks removes crash-residue "<ref>.lock" files from the undo
+// namespace. Only locks older than staleLockAge are dropped so a concurrent git
+// process is never left writing without its lock.
+func (s *Snapshotter) cleanupStaleLocks() {
+	root, ok := s.undoRefsDir()
+	if !ok {
+		return
+	}
+	cutoff := time.Now().Add(-staleLockAge)
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".lock") {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil || info.ModTime().After(cutoff) {
+			return nil
+		}
+		if rerr := os.Remove(p); rerr != nil {
+			slog.Warn("Undo stale ref lock not removable", "path", p, "error", rerr)
+			return nil
+		}
+		slog.Warn("Removed stale undo ref lock", "path", p)
+		return nil
+	})
+}
+
+// dropBrokenRef deletes a ref git refuses to resolve. `update-ref -d` is tried
+// first (it also covers a packed ref); when git rejects the delete because the
+// ref is broken, the loose file is removed directly instead.
+func (s *Snapshotter) dropBrokenRef(ref string) {
+	ctx := context.Background()
+	if _, err := s.runGit(ctx, "", "update-ref", "-d", ref); err == nil {
+		return
+	}
+	out, err := s.runGit(ctx, "", "rev-parse", "--git-path", ref)
+	if err != nil {
+		return
+	}
+	p := filepath.FromSlash(strings.TrimSpace(out))
+	if p == "" {
+		return
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(s.workingDir, p)
+	}
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		slog.Warn("Undo broken ref cleanup failed", "ref", ref, "error", err)
+		return
+	}
+	if root, ok := s.undoRefsDir(); ok {
+		pruneEmptyDirs(root)
+	}
+}
+
+// undoRefsDir resolves the directory backing the undo ref namespace. It asks
+// git (`rev-parse --git-path`) instead of joining ".git" so linked worktrees and
+// GIT_DIR overrides resolve to the right place. Reports false when the
+// directory does not exist (not a git repo, or no ref was ever written).
+func (s *Snapshotter) undoRefsDir() (string, bool) {
+	out, err := s.runGit(context.Background(), "", "rev-parse", "--git-path", RefNamespace)
+	if err != nil {
+		return "", false
+	}
+	dir := filepath.FromSlash(strings.TrimSpace(out))
+	if dir == "" {
+		return "", false
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(s.workingDir, dir)
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+	return dir, true
+}
+
+// pruneEmptyDirs removes the now-empty directories below root, deepest first, so
+// a session's ref directory does not linger after its last ref was dropped.
+// root itself is kept; directories that still hold refs fail to remove and stay.
+func pruneEmptyDirs(root string) {
+	var dirs []string
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && p != root {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i])
 	}
 }
 
@@ -220,6 +386,17 @@ func (s *Snapshotter) MaybeSnapshot(ctx context.Context) {
 	ref := path.Join(RefNamespace, sessionID, anchor.ID)
 	if _, err := s.runGit(ctx, "", "update-ref", ref, commit); err != nil {
 		slog.Warn("Undo snapshot skipped: git update-ref failed", "error", err)
+		return
+	}
+	// Verify the ref resolves to a real object before recording it. `rev-parse
+	// --verify` is not enough: it prints the sha of a ref whose object is missing.
+	// A ref git cannot resolve (zero-filled loose file, or an object that is gone)
+	// is reported as a bad object and makes every `git fetch` / `git pull` in this
+	// repository fail ("did not send all necessary objects"). Dropping it here
+	// keeps the repository usable; this turn simply has no checkpoint.
+	if _, err := s.runGit(ctx, "", "cat-file", "-e", ref); err != nil {
+		s.dropBrokenRef(ref)
+		slog.Warn("Undo snapshot ref unreadable after write; dropped", "ref", ref, "error", err)
 		return
 	}
 
@@ -443,6 +620,38 @@ func (s *Snapshotter) isGitRepo(ctx context.Context) bool {
 // the real index is never touched. Commit identity is pinned via env so
 // commit-tree never fails on a machine without git user config.
 func (s *Snapshotter) runGit(ctx context.Context, indexFile string, args ...string) (string, error) {
+	out, err := s.gitCommand(ctx, indexFile, args...).Output()
+	if err != nil {
+		// Surface git's stderr (captured by Output into ExitError.Stderr) so
+		// failures carry the actual reason, not just "exit status N".
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(ee.Stderr)))
+		}
+		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// runGitStdin is runGit with input fed to the command's stdin, for the one
+// caller that streams data in (cat-file --batch-check reads object names).
+func (s *Snapshotter) runGitStdin(ctx context.Context, input string, args ...string) (string, error) {
+	cmd := s.gitCommand(ctx, "", args...)
+	cmd.Stdin = strings.NewReader(input)
+	out, err := cmd.Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(ee.Stderr)))
+		}
+		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// gitCommand builds a git invocation with the working dir and identity env
+// shared by runGit / runGitStdin.
+func (s *Snapshotter) gitCommand(ctx context.Context, indexFile string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = s.workingDir
 	env := append(
@@ -458,17 +667,7 @@ func (s *Snapshotter) runGit(ctx context.Context, indexFile string, args ...stri
 		env = append(env, "GIT_INDEX_FILE="+filepath.ToSlash(indexFile))
 	}
 	cmd.Env = env
-	out, err := cmd.Output()
-	if err != nil {
-		// Surface git's stderr (captured by Output into ExitError.Stderr) so
-		// failures carry the actual reason, not just "exit status N".
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-			return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(ee.Stderr)))
-		}
-		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
-	}
-	return strings.TrimSpace(string(out)), nil
+	return cmd
 }
 
 // sanitize makes a session ID safe to use as a filename component.
