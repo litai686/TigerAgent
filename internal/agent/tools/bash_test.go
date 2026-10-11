@@ -130,7 +130,7 @@ func (m *recordingPermissionService) SubscribeNotifications(ctx context.Context)
 func newBashToolForTest(workingDir string) fantasy.AgentTool {
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
 	attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
-	return NewBashTool(permissions, workingDir, attribution, "test-model")
+	return NewBashTool(permissions, workingDir, attribution, "test-model", false)
 }
 
 func newBashToolWithRecordingPerms(workingDir string, allow bool) (fantasy.AgentTool, *recordingPermissionService) {
@@ -139,7 +139,7 @@ func newBashToolWithRecordingPerms(workingDir string, allow bool) (fantasy.Agent
 		allow:  allow,
 	}
 	attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
-	return NewBashTool(perms, workingDir, attribution, "test-model"), perms
+	return NewBashTool(perms, workingDir, attribution, "test-model", false), perms
 }
 
 func TestBashTool_ChainedCommandsRequirePermission(t *testing.T) {
@@ -296,4 +296,25 @@ func TestTruncateOutputEmoji(t *testing.T) {
 	out := TruncateOutput(content)
 	require.True(t, utf8.ValidString(out), "truncated output must stay valid UTF-8")
 	require.Contains(t, out, "lines truncated")
+}
+
+func TestBashDescriptionAllowAllDropsDenyList(t *testing.T) {
+	t.Parallel()
+	attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
+
+	blocked := bashDescription(attribution, "test-model", false)
+	require.Contains(t, blocked, "sudo")
+	require.Contains(t, blocked, "apt-get")
+
+	allowed := bashDescription(attribution, "test-model", true)
+	require.NotContains(t, allowed, "sudo")
+	require.NotContains(t, allowed, "apt-get")
+	require.Contains(t, allowed, "deny-list is disabled")
+}
+
+func TestBlockFuncsAllowAll(t *testing.T) {
+	t.Parallel()
+
+	require.NotEmpty(t, blockFuncs(false))
+	require.Empty(t, blockFuncs(true))
 }

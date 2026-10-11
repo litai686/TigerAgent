@@ -277,6 +277,11 @@ type Options struct {
 	DisableNotifications    bool         `json:"disable_notifications,omitempty" jsonschema:"description=Deprecated: Use notification_style instead. Disable desktop notifications,default=false"`
 	NotificationStyle       string       `json:"notification_style,omitempty" jsonschema:"description=Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
 	DisabledSkills          []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=admAgent-config"`
+	// BashAllowAll disables the bash command deny-list (sudo, apt, systemctl,
+	// curl, ...), so the agent can run privileged and package-manager commands.
+	// Off by default: the deny-list is the last guard rail against a model
+	// running privileged or destructive commands unattended.
+	BashAllowAll bool `json:"bash_allow_all,omitempty" jsonschema:"description=Disable the bash command deny-list so privileged and package-manager commands (sudo\\, apt\\, systemctl\\, curl\\, ...) can be executed. Only enable this on machines and projects you trust.,default=false"`
 }
 
 type MCPs map[string]MCPConfig
