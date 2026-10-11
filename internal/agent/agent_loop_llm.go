@@ -142,6 +142,29 @@ const thinkingNotifyInterval = 60 * time.Second
 // almost always means the model is genuinely stuck, not still thinking).
 const emptyTextNudgeAfter = 300 * time.Second
 
+// Discard-notice tokens published on the TypeAgentThinking channel whenever the
+// loop drops a step's partial output and retries that step. They are stable
+// classifier keys: interactive clients map them to localized copy so the user
+// learns why the in-progress bubble vanished and a new one started (the desktop
+// otherwise showed an unexplained "the screen just cleared, then it kept
+// thinking"). Keep the values verbatim when rewording the surrounding logs, and
+// publish them only when the step is really retried — on the final attempt the
+// turn ends with an error instead of regenerating. Clients must not assume they
+// arrive before the message-deleted event: the two are published through
+// different brokers, so the order is not guaranteed.
+const (
+	// discardReasoningOverrun: the step exceeded its reasoning/verbatim-loop
+	// budget (reasoningOverrunThreshold), or burned its whole output budget
+	// (max_tokens) on reasoning — no text and no tool call either way.
+	discardReasoningOverrun = "discard_reasoning_overrun"
+	// discardReasoningTimeout: the step streamed reasoning with no visible
+	// output for emptyTextNudgeAfter.
+	discardReasoningTimeout = "discard_reasoning_timeout"
+	// discardStreamInterrupted: the provider's SSE stream was cut
+	// mid-generation and the partial step was discarded.
+	discardStreamInterrupted = "discard_stream_interrupted"
+)
+
 // reasoningOverrunThreshold maps the reasoning effort applied to this run to
 // the maximum chars of output (reasoning + text) a single step may stream
 // without a usable result. This is a SOFT limit: tripping it aborts the step
@@ -667,10 +690,12 @@ stepLoop:
 		// No-visible-output watchdog state for this step: stepStart anchors
 		// the timing checks, thinkingNotifyAt throttles TypeAgentThinking
 		// publishes, emptyTextNudged guarantees the abort+nudge fires at
-		// most once per step attempt.
+		// most once per step attempt, degradeByTimeout records which of the
+		// two abort reasons fired so the discard notice names the right one.
 		stepStart := time.Now()
 		thinkingNotifyAt := stepStart
 		emptyTextNudged := false
+		degradeByTimeout := false
 		// notifyThinking publishes a "still thinking" event for interactive
 		// clients when a step has been reasoning without visible output for
 		// at least thinkingNotifyInterval. Non-blocking and lossy by design.
@@ -706,6 +731,7 @@ stepLoop:
 					}
 					if !emptyTextNudged && time.Since(stepStart) >= emptyTextNudgeAfter {
 						emptyTextNudged = true
+						degradeByTimeout = true
 						slog.Warn("Agent loop: step streamed reasoning with no visible output, retrying with nudge",
 							"step", stepIdx+1, "model", modelID,
 							"elapsed", time.Since(stepStart).Truncate(time.Second),
@@ -865,6 +891,14 @@ stepLoop:
 				}
 				if reasoningOverrunRetries < maxReasoningOverrunRetries {
 					reasoningOverrunRetries++
+					// Tell interactive clients which of the two reasons fired so the
+					// vanishing bubble is explained. Only on a real retry: this is
+					// the branch that regenerates, the exhausted one ends the turn.
+					discardReason := discardReasoningOverrun
+					if degradeByTimeout {
+						discardReason = discardReasoningTimeout
+					}
+					a.notifyDiscard(call, discardReason)
 					slog.Warn("Agent loop: detected output degradation, retrying with nudge",
 						"attempt", reasoningOverrunRetries,
 						"step", stepIdx+1, "model", modelID,
@@ -904,6 +938,9 @@ stepLoop:
 				}
 				if streamInterruptRetries < maxStreamInterruptRetries {
 					streamInterruptRetries++
+					// Notify only when the step is actually re-queued: the exhausted
+					// branch below ends the turn with the real error instead.
+					a.notifyDiscard(call, discardStreamInterrupted)
 					slog.Warn("Agent loop: stream interrupted, retrying step",
 						"attempt", streamInterruptRetries,
 						"step", stepIdx+1, "model", modelID, "error", err.Error())
@@ -1138,6 +1175,7 @@ stepLoop:
 				// giving up.
 				reasoningOverrunRetries++
 				messages = messages[:len(messages)-1]
+				a.notifyDiscard(call, discardReasoningOverrun)
 				if *currentAssistant != nil {
 					if delErr := a.messages.Delete(genCtx, (*currentAssistant).ID); delErr != nil {
 						slog.Warn("Agent loop: failed to delete reasoning-only assistant message", "error", delErr)
@@ -1639,6 +1677,23 @@ func emptyStopNudge() []llm.Message {
 		Role:    llm.RoleUser,
 		RawText: "You returned an empty response. Continue the task: either call a tool to gather more information, or write your final answer now.",
 	}}
+}
+
+// notifyDiscard publishes a discard notice for interactive clients when the loop
+// throws away the current step's partial output and retries it, so they can label
+// the vanishing bubble (and drop their own content-based fallback). Called on the
+// retry path only. token is one of the discardReasoningOverrun /
+// discardReasoningTimeout / discardStreamInterrupted constants declared next to
+// emptyTextNudgeAfter.
+func (a *sessionAgent) notifyDiscard(call SessionAgentCall, token string) {
+	if call.NonInteractive || a.notify == nil {
+		return
+	}
+	a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+		SessionID: call.SessionID,
+		Type:      notify.TypeAgentThinking,
+		Message:   token,
+	})
 }
 
 // reasoningOverrunNudge builds the wire-only nudge sent when the model consumed
