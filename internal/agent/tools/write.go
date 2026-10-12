@@ -68,6 +68,17 @@ func NewWriteTool(
 			}
 
 			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
+			// Serialize the read-check-write sequence against other sessions
+			// writing the same file (parallel sessions / sub-agents): the mtime
+			// guard below is only meaningful if no sibling session can write
+			// between our check and our write. See filelock.go.
+			unlockFileWrite := lockFileWrite(filePath)
+			defer unlockFileWrite()
+
+			// Captured before this session's own write replaces the tracker mark
+			// (see filetracker.RecordWrite below): soft heads-up when a sibling
+			// session in the same working directory just wrote this file.
+			parallelNote := parallelWriteNote(filetracker, sessionID, filePath)
 
 			fileInfo, err := os.Stat(filePath)
 			if err == nil {
@@ -172,6 +183,10 @@ func NewWriteTool(
 			result := fmt.Sprintf("File successfully written: %s", filePath)
 			result = fmt.Sprintf("<result>\n%s\n</result>", result)
 			result += getDiagnostics(filePath, lspManager)
+			// parallelNote was captured before this write replaced the tracker
+			// mark (see filetracker.RecordWrite below).
+			result += parallelNote
+			filetracker.RecordWrite(sessionID, filePath)
 			return fantasy.WithResponseMetadata(
 				fantasy.NewTextResponse(result),
 				WriteResponseMetadata{

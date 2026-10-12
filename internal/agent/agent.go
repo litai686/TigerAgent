@@ -294,6 +294,12 @@ type SessionAgent interface {
 	IsSessionBusy(sessionID string) bool
 	IsSessionActive(sessionID string) bool
 	IsBusy() bool
+	// ActiveSessionIDs returns the IDs of the sessions that have a run which is
+	// active (streaming) or accepted (dispatched, not yet streaming). Callers
+	// use it to decide whether a workspace-wide filesystem operation is safe:
+	// undo restores the whole working tree and would revert a sibling session's
+	// changes too (see coordinator.Undo).
+	ActiveSessionIDs() []string
 	QueuedPrompts(sessionID string) int
 	QueuedPromptsList(sessionID string) []string
 	ClearQueue(sessionID string)
@@ -2765,6 +2771,31 @@ func (a *sessionAgent) IsSessionActive(sessionID string) bool {
 	}
 	n, ok := a.acceptedRuns.Get(sessionID)
 	return ok && n > 0
+}
+
+// ActiveSessionIDs returns the IDs of sessions whose run is active (registered
+// in activeRequests) or accepted-but-not-yet-active (acceptedRuns > 0, i.e.
+// dispatched and still inside the coordinator's ready/UpdateModels window).
+//
+// Used by coordinator.Undo to refuse rolling back the working tree while other
+// runs in the same working directory are in flight: undo is a whole-worktree
+// operation (git reset --hard + checkout-index + clean) that would revert a
+// sibling session's changes and commits as well.
+func (a *sessionAgent) ActiveSessionIDs() []string {
+	var ids []string
+	for sessionID := range a.activeRequests.Seq2() {
+		ids = append(ids, sessionID)
+	}
+	for sessionID, n := range a.acceptedRuns.Seq2() {
+		if n <= 0 {
+			continue
+		}
+		if _, already := a.activeRequests.Get(sessionID); already {
+			continue // already listed via activeRequests
+		}
+		ids = append(ids, sessionID)
+	}
+	return ids
 }
 
 func (a *sessionAgent) QueuedPrompts(sessionID string) int {

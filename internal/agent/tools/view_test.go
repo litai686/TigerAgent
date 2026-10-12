@@ -299,6 +299,12 @@ func (m mockFileTracker) ListReadFiles(ctx context.Context, sessionID string) ([
 	return nil, nil
 }
 
+func (m mockFileTracker) RecordWrite(sessionID, path string) {}
+
+func (m mockFileTracker) LastWriteBy(path string) (string, time.Time, bool) {
+	return "", time.Time{}, false
+}
+
 func newViewToolForTest(workingDir string) fantasy.AgentTool {
 	permissions := &mockViewPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
 	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir)

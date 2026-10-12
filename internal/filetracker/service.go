@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/admAgent/admAgent/internal/csync"
 	"github.com/admAgent/admAgent/internal/db"
 )
 
@@ -27,15 +28,45 @@ type Service interface {
 
 	// ListReadFiles returns the paths of all files read in a session.
 	ListReadFiles(ctx context.Context, sessionID string) ([]string, error)
+
+	// RecordWrite records that sessionID just wrote path. Writes are kept in
+	// memory only (they answer "did another session touch this file just
+	// now?", which only matters while the process serving those sessions runs).
+	RecordWrite(sessionID, path string)
+
+	// LastWriteBy returns the last session observed writing path in this
+	// process and when it happened. ok is false when no write was recorded.
+	LastWriteBy(path string) (sessionID string, at time.Time, ok bool)
 }
 
 type service struct {
 	q *db.Queries
+	// writes holds the most recent write per path, keyed by readKey so it
+	// matches the identity used for reads. Several sessions can run against
+	// one working directory at the same time (parallel sessions in the desktop
+	// client, tool sub-agents), and a session that is about to rewrite a file
+	// another session just changed should be told about it.
+	writes *csync.Map[string, writeMark]
 }
+
+// writeMark is the last observed write of one path.
+type writeMark struct {
+	sessionID string
+	at        time.Time
+}
+
+// writeMarkTTL bounds how long a write mark is reported. Older marks are
+// dropped lazily (on record and on lookup), so the map stays small without a
+// background reaper.
+const writeMarkTTL = 10 * time.Minute
+
+// maxWriteMarks caps the tracker's memory when a session touches a very large
+// number of files.
+const maxWriteMarks = 4096
 
 // NewService creates a new file tracker service.
 func NewService(q *db.Queries) Service {
-	return &service{q: q}
+	return &service{q: q, writes: csync.NewMap[string, writeMark]()}
 }
 
 // RecordRead records when a file was read.
@@ -61,6 +92,54 @@ func (s *service) LastReadTime(ctx context.Context, sessionID, path string) time
 	}
 
 	return time.Unix(readFile.ReadAt, 0)
+}
+
+// RecordWrite records that sessionID just wrote path.
+func (s *service) RecordWrite(sessionID, path string) {
+	if s == nil || s.writes == nil || sessionID == "" || path == "" {
+		return
+	}
+	now := time.Now()
+	if s.writes.Len() >= maxWriteMarks {
+		s.pruneWrites(now)
+	}
+	s.writes.Set(readKey(path), writeMark{sessionID: sessionID, at: now})
+}
+
+// LastWriteBy returns the last session observed writing path in this process
+// and when. Marks older than writeMarkTTL are reported as absent (and dropped).
+func (s *service) LastWriteBy(path string) (string, time.Time, bool) {
+	if s == nil || s.writes == nil || path == "" {
+		return "", time.Time{}, false
+	}
+	key := readKey(path)
+	mark, ok := s.writes.Get(key)
+	if !ok {
+		return "", time.Time{}, false
+	}
+	if time.Since(mark.at) > writeMarkTTL {
+		s.writes.Del(key)
+		return "", time.Time{}, false
+	}
+	return mark.sessionID, mark.at, true
+}
+
+// pruneWrites drops expired marks, keeping the map bounded on long sessions.
+func (s *service) pruneWrites(now time.Time) {
+	for key, mark := range s.writes.Seq2() {
+		if now.Sub(mark.at) > writeMarkTTL {
+			s.writes.Del(key)
+		}
+	}
+}
+
+// ReadKey exposes readKey so other components can key on the same file identity
+// instead of deriving a weaker one. The tools' per-path write lock uses it: a
+// raw absolute path would treat "C:\ws\A.go" and "c:\ws\a.go" as two different
+// files on a case-insensitive volume, so two sessions writing the same file
+// through different spellings would not serialize.
+func ReadKey(path string) string {
+	return readKey(path)
 }
 
 // canonicalPath returns the absolute, cleaned form of path. It is what the tool

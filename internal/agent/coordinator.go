@@ -96,6 +96,10 @@ type Coordinator interface {
 var (
 	// ErrUndoUnavailable means the coordinator has no snapshotter wired.
 	ErrUndoUnavailable = errors.New("undo is unavailable")
+	// ErrUndoConcurrentSession means a run is still in flight in the same
+	// working directory, so restoring the previous turn's checkpoint would
+	// also revert that run's file changes (the restore is whole-worktree).
+	ErrUndoConcurrentSession = errors.New("undo is unavailable while an agent run is in progress in this working directory; wait for it to finish and retry")
 	// ErrNothingToUndo means there is genuinely no previous turn to roll
 	// back (the session has no messages at all).
 	ErrNothingToUndo = errors.New("nothing to undo: this session has no previous turn to roll back")
@@ -1022,6 +1026,27 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID string) error {
 func (c *coordinator) Undo(ctx context.Context, sessionID string) error {
 	if c.snapshotter == nil {
 		return ErrUndoUnavailable
+	}
+	// Refuse while any run is still in flight in this working directory.
+	// undo.Snapshotter.Restore is whole-worktree (git reset --hard to the
+	// pre-turn HEAD, then checkout-index + clean): running it while a sibling
+	// session keeps editing the same directory would silently revert that
+	// session's files, and reset --hard would also drop commits it created.
+	// The same applies to this session's own run (undoing a turn while its
+	// tools are still writing is never meaningful).
+	// currentAgent is nil only for coordinators that never built an agent
+	// (unit tests, or a workspace whose init failed), where nothing can be
+	// running either.
+	var active []string
+	if c.currentAgent != nil {
+		active = c.currentAgent.ActiveSessionIDs()
+	}
+	if len(active) > 0 {
+		// The active session list goes to the log only: it is diagnostic
+		// (which run is in the way), while the user-facing error has to stay
+		// readable in the TUI and in the desktop client.
+		slog.Warn("Undo refused: agent run in progress", "session", sessionID, "active_sessions", active)
+		return ErrUndoConcurrentSession
 	}
 	rec, err := c.snapshotter.Latest(sessionID)
 	if err != nil {

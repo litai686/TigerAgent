@@ -87,10 +87,21 @@ func NewMultiEditTool(
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
 
+			// Serialize the read-check-write sequence against other sessions
+			// writing the same file (parallel sessions / sub-agents); see
+			// filelock.go and the mtime guard inside processMultiEdit*.
+			unlockFileWrite := lockFileWrite(params.FilePath)
+			defer unlockFileWrite()
+
 			var response fantasy.ToolResponse
 			var err error
 
 			editCtx := editContext{ctx, permissions, files, filetracker, workingDir}
+			// Captured before this session's own write replaces the tracker mark
+			// (see filetracker.RecordWrite below): soft heads-up when a sibling
+			// session in the same working directory just wrote this file.
+			sessionID := GetSessionFromContext(ctx)
+			parallelNote := parallelWriteNote(filetracker, sessionID, params.FilePath)
 			// Handle file creation case (first edit has empty old_string)
 			if len(params.Edits) > 0 && params.Edits[0].OldString == "" {
 				response, err = processMultiEditWithCreation(editCtx, params, call)
@@ -106,12 +117,15 @@ func NewMultiEditTool(
 				return response, nil
 			}
 
+			filetracker.RecordWrite(sessionID, params.FilePath)
+
 			// Notify LSP clients about the change
 			notifyLSPs(ctx, lspManager, params.FilePath)
 
 			// Wait for LSP diagnostics and add them to the response
 			text := fmt.Sprintf("<result>\n%s\n</result>\n", response.Content)
 			text += getDiagnostics(params.FilePath, lspManager)
+			text += parallelNote
 			response.Content = text
 			return response, nil
 		},

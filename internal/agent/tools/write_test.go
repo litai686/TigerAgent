@@ -24,6 +24,12 @@ func (m mockFileTrackerService) ListReadFiles(ctx context.Context, sessionID str
 	return nil, nil
 }
 
+func (m mockFileTrackerService) RecordWrite(sessionID, path string) {}
+
+func (m mockFileTrackerService) LastWriteBy(path string) (string, time.Time, bool) {
+	return "", time.Time{}, false
+}
+
 func TestWriteToolWritesEmptyNewFile(t *testing.T) {
 	t.Parallel()
 

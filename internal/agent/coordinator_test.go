@@ -20,6 +20,8 @@ type mockSessionAgent struct {
 	model     Model
 	runFunc   func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error)
 	cancelled []string
+	// activeIDs is what ActiveSessionIDs reports (empty = no run in flight).
+	activeIDs []string
 }
 
 func (m *mockSessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
@@ -41,6 +43,7 @@ func (m *mockSessionAgent) CancelAll()                                  {}
 func (m *mockSessionAgent) IsSessionBusy(sessionID string) bool         { return false }
 func (m *mockSessionAgent) IsSessionActive(sessionID string) bool       { return false }
 func (m *mockSessionAgent) IsBusy() bool                                { return false }
+func (m *mockSessionAgent) ActiveSessionIDs() []string                  { return m.activeIDs }
 func (m *mockSessionAgent) QueuedPrompts(sessionID string) int          { return 0 }
 func (m *mockSessionAgent) QueuedPromptsList(sessionID string) []string { return nil }
 func (m *mockSessionAgent) ClearQueue(sessionID string)                 {}
@@ -558,6 +561,50 @@ func TestUndoConversationOnly(t *testing.T) {
 	emptySess, err := env.sessions.Create(ctx, "empty")
 	require.NoError(t, err)
 	require.ErrorIs(t, coord.Undo(ctx, emptySess.ID), ErrNothingToUndo)
+}
+
+// TestUndoRefusedWhileRunInFlight verifies undo refuses to run while any
+// session in the same working directory still has a run in flight. The
+// restore is whole-worktree (git reset --hard + checkout-index + clean), so
+// running it meanwhile would revert a sibling session's files and commits.
+func TestUndoRefusedWhileRunInFlight(t *testing.T) {
+	t.Parallel()
+	const providerID = "test-provider"
+	providerCfg := config.ProviderConfig{ID: providerID}
+
+	env := testEnv(t)
+	coord := newTestCoordinator(t, env, providerID, providerCfg)
+	coord.history = env.history
+	coord.snapshotter = undo.NewSnapshotter(t.TempDir(), t.TempDir(), env.messages)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "chat")
+	require.NoError(t, err)
+
+	agent := newMockAgent(providerID, 4096, nil)
+	// A sibling session is running in the same directory.
+	agent.activeIDs = []string{"sibling-session"}
+	coord.currentAgent = agent
+	require.ErrorIs(t, coord.Undo(ctx, sess.ID), ErrUndoConcurrentSession)
+
+	// And nothing is rolled back while the guard holds.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "what is 2+2?"}},
+	})
+	require.NoError(t, err)
+	require.ErrorIs(t, coord.Undo(ctx, sess.ID), ErrUndoConcurrentSession)
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 1, "a refused undo must not delete messages")
+
+	// Once every run finished the guard lets the undo through (this session has
+	// no checkpoint and a user message, so the rollback itself proceeds).
+	agent.activeIDs = nil
+	require.NoError(t, coord.Undo(ctx, sess.ID))
+	msgs, err = env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Empty(t, msgs, "undo should delete the turn's messages once unblocked")
 }
 
 // TestUndoPurgesNestedSessionAndReadFiles verifies that undoing a

@@ -96,11 +96,22 @@ func NewEditTool(
 			}
 
 			params.FilePath = filepathext.SmartJoin(workingDir, params.FilePath)
+			// Serialize the read-check-write sequence against other sessions
+			// writing the same file (parallel sessions / sub-agents): the mtime
+			// guard below is only meaningful if no sibling session can write
+			// between our check and our write. See filelock.go.
+			unlockFileWrite := lockFileWrite(params.FilePath)
+			defer unlockFileWrite()
 
 			var response fantasy.ToolResponse
 			var err error
 
 			editCtx := editContext{ctx, permissions, files, filetracker, workingDir}
+			// Captured before this session's own write replaces the tracker mark
+			// (see filetracker.RecordWrite below): soft heads-up when a sibling
+			// session in the same working directory just wrote this file.
+			sessionID := GetSessionFromContext(ctx)
+			parallelNote := parallelWriteNote(filetracker, sessionID, params.FilePath)
 
 			if params.OldString == "" {
 				response, err = createNewFile(editCtx, params.FilePath, params.NewString, call)
@@ -119,10 +130,13 @@ func NewEditTool(
 				return response, nil
 			}
 
+			filetracker.RecordWrite(sessionID, params.FilePath)
+
 			notifyLSPs(ctx, lspManager, params.FilePath)
 
 			text := fmt.Sprintf("<result>\n%s\n</result>\n", response.Content)
 			text += getDiagnostics(params.FilePath, lspManager)
+			text += parallelNote
 			response.Content = text
 			return response, nil
 		},

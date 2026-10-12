@@ -284,3 +284,69 @@ func (e *testEnv) insertKeylessRead(t *testing.T, sessionID, path string, readAt
 		sessionID, path, readAt)
 	require.NoError(t, err)
 }
+
+// TestService_RecordWrite covers the tracker used by the parallel-sessions
+// hint: a write by one session must be visible to another session looking up
+// the same file, while each session's own write is not an "other session".
+func TestService_RecordWrite(t *testing.T) {
+	env := setupTest(t)
+	file := filepath.Join(t.TempDir(), "shared.go")
+	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
+
+	// Unknown path: nothing recorded yet.
+	_, _, ok := env.svc.LastWriteBy(file)
+	require.False(t, ok)
+
+	env.svc.RecordWrite("session-1", file)
+	other, at, ok := env.svc.LastWriteBy(file)
+	require.True(t, ok)
+	require.Equal(t, "session-1", other)
+	require.False(t, at.IsZero())
+
+	// A later write by another session replaces the mark.
+	env.svc.RecordWrite("session-2", file)
+	other, _, ok = env.svc.LastWriteBy(file)
+	require.True(t, ok)
+	require.Equal(t, "session-2", other)
+
+	// Paths are matched by the same identity as reads (absolute, cleaned), so a
+	// relative spelling of the same file sees the mark.
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(filepath.Dir(file)))
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	_, _, ok = env.svc.LastWriteBy(filepath.Base(file))
+	require.True(t, ok, "relative spelling must resolve to the same write mark")
+}
+
+// TestService_LastWriteByExpires verifies old marks stop being reported, so a
+// stale write from earlier in the session never triggers a misleading hint.
+func TestService_LastWriteByExpires(t *testing.T) {
+	env := setupTest(t)
+	file := filepath.Join(t.TempDir(), "old.go")
+
+	synctest.Test(t, func(t *testing.T) {
+		env.svc.RecordWrite("session-1", file)
+		_, _, ok := env.svc.LastWriteBy(file)
+		require.True(t, ok)
+
+		time.Sleep(writeMarkTTL + time.Minute)
+		synctest.Wait()
+
+		_, _, ok = env.svc.LastWriteBy(file)
+		require.False(t, ok, "marks older than the TTL must not be reported")
+	})
+}
+
+// TestService_RecordWriteIgnoresEmptyInput keeps the tracker clean when the
+// session or path is unknown (tool call without a session context).
+func TestService_RecordWriteIgnoresEmptyInput(t *testing.T) {
+	env := setupTest(t)
+	file := filepath.Join(t.TempDir(), "empty-input.go")
+
+	env.svc.RecordWrite("", file)
+	env.svc.RecordWrite("session-1", "")
+
+	_, _, ok := env.svc.LastWriteBy(file)
+	require.False(t, ok)
+}
