@@ -32,12 +32,6 @@ func (m *mockPermissionService) AutoApproveSession(sessionID string) {}
 
 func (m *mockPermissionService) SetSkipRequests(skip bool) {}
 
-func (m *mockPermissionService) SetPlanMode(plan bool) {}
-
-func (m *mockPermissionService) PlanMode() bool {
-	return false
-}
-
 func (m *mockPermissionService) SkipRequests() bool {
 	return false
 }

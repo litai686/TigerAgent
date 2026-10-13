@@ -58,27 +58,3 @@ func (b *Backend) GetPermissionsSkip(workspaceID string) (bool, error) {
 
 	return ws.Permissions.SkipRequests(), nil
 }
-
-// SetAgentPlanMode sets whether the agent runs in plan (read-only) mode.
-// The flag is stored on the permission service so it is available even
-// before the agent coordinator is initialized; the coordinator applies it
-// on the next run.
-func (b *Backend) SetAgentPlanMode(workspaceID string, plan bool) error {
-	ws, err := b.GetWorkspace(workspaceID)
-	if err != nil {
-		return err
-	}
-
-	ws.Permissions.SetPlanMode(plan)
-	return nil
-}
-
-// GetAgentPlanMode returns whether the agent runs in plan (read-only) mode.
-func (b *Backend) GetAgentPlanMode(workspaceID string) (bool, error) {
-	ws, err := b.GetWorkspace(workspaceID)
-	if err != nil {
-		return false, err
-	}
-
-	return ws.Permissions.PlanMode(), nil
-}

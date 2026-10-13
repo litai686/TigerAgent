@@ -143,13 +143,6 @@ type coordinator struct {
 	// each other's update.
 	apiKeyRefreshMu sync.Mutex
 
-	// planPromptMu guards lastPlanMode, which tracks the plan-mode state
-	// the current system prompt was built for. UpdateModels rebuilds the
-	// system prompt only when the state flips, so the (relatively costly)
-	// prompt build does not run on every turn.
-	planPromptMu sync.Mutex
-	lastPlanMode bool
-
 	readyWg errgroup.Group
 }
 
@@ -937,16 +930,6 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 		return errCoderAgentNotConfigured
 	}
 
-	// Plan mode: restrict the coder agent to read-only tools (plus todos
-	// for writing the plan itself) and drop MCP tools entirely. The state
-	// lives on the permission service so it survives agent rebuilds and is
-	// reachable from the server API.
-	planMode := c.permissions.PlanMode()
-	if planMode {
-		agentCfg.AllowedTools = config.ResolvePlanModeTools(agentCfg.AllowedTools)
-		agentCfg.AllowedMCP = map[string][]string{}
-	}
-
 	t1 := time.Now()
 	tools, err := c.buildTools(ctx, agentCfg, false)
 	slog.Info("UpdateModels: buildTools done", "elapsed", time.Since(t1), "tools", len(tools), "error", err)
@@ -954,45 +937,8 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 		return err
 	}
 	c.currentAgent.SetTools(tools)
-
-	// Rebuild the system prompt only when the plan-mode state flipped since
-	// the last build; in plan mode the plan instructions are appended.
-	c.planPromptMu.Lock()
-	defer c.planPromptMu.Unlock()
-	if planMode != c.lastPlanMode {
-		t2 := time.Now()
-		p, err := coderPrompt(prompt.WithWorkingDir(c.cfg.WorkingDir()))
-		if err != nil {
-			return err
-		}
-		systemPrompt, err := p.Build(ctx, model.ModelCfg.Provider, model.ModelCfg.Model, c.cfg)
-		slog.Info("UpdateModels: prompt.Build done", "elapsed", time.Since(t2), "error", err)
-		if err != nil {
-			return err
-		}
-		if planMode {
-			systemPrompt += planModeInstructions
-		}
-		c.currentAgent.SetSystemPrompt(systemPrompt)
-		c.lastPlanMode = planMode
-	}
 	return nil
 }
-
-// planModeInstructions is appended to the coder system prompt while plan
-// mode is active. The tool catalogue is already restricted to read-only
-// tools at this point; the instructions make the model produce a plan
-// instead of repeatedly attempting unavailable mutations.
-const planModeInstructions = "\n\n# Plan Mode (IMPORTANT)\n" +
-	"You are currently in PLAN MODE, a read-only research and planning mode.\n" +
-	"- You may ONLY read: search, list, and view files, inspect code, and use read-only analysis tools.\n" +
-	"- The editing tools (edit, multiedit, write, download) and the todos tool have been REMOVED from your tool list in this mode. They are not available — do not attempt to call them; a call will simply fail. Do not try to modify, create, delete, or move any file, and do not try to create a todo list.\n" +
-	"- The bash tool only accepts read-only commands (cd, git log/status/diff/show/branch, ls, cat, grep, head, wc, etc.). Chaining (&&, ;, |) is allowed when every part is read-only; output redirection (>) and command substitution ($()) are rejected.\n" +
-	"- If the task concerns EXISTING code or files, investigate them first (ls/grep/view) so your plan is grounded in the actual code — do not guess file contents. If this is greenfield planning (a brand-new project, an empty workspace, or a purely conceptual design question), plan directly from the requirements; do NOT invent tool calls or read unrelated files just to look busy. When unsure whether relevant files exist, a quick ls/grep to check is fine, but an empty result means proceed to plan.\n" +
-	"- Produce a clear, actionable implementation plan: what to change (or create), in which files, in what order, and the risks involved.\n" +
-	"- Present the plan steps directly in your response text (e.g. a numbered list). Do NOT use a todo list; todo tracking belongs to execute mode.\n" +
-	"- End your response with the complete plan as plain text. The user will review it and switch to execute mode to apply it.\n" +
-	"- Reply in the same language the user is using.\n"
 
 func (c *coordinator) QueuedPrompts(sessionID string) int {
 	return c.currentAgent.QueuedPrompts(sessionID)

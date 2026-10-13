@@ -211,11 +211,6 @@ type UI struct {
 	bangMode     bool
 	bangWasEmpty bool // true when bang prompt became empty on last keystroke
 
-	// planMode mirrors the workspace agent plan (read-only) state so hot
-	// paths (editor prompt, placeholders) never hit the workspace layer
-	// (an HTTP round-trip in client mode). Toggling keeps it in sync.
-	planMode bool
-
 	// pendingBangCommand holds a shell command that was issued before
 	// the session finished loading. The loadSessionMsg handler creates
 	// the pending UI item and starts execution once the chat list is
@@ -473,10 +468,8 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		ui.themeKey = styles.ThemeKeyForProvider(cfg.ActiveModel.Provider)
 	}
 
-	// The standard approval mode is gone: the TUI only has plan/yolo, so
-	// permission prompts are always skipped and the read-only guarantee
-	// comes from the plan-mode tool catalogue.
-	ui.planMode = com.Workspace.AgentPlanMode()
+	// The standard approval mode is gone: the TUI always runs in yolo
+	// mode, so permission prompts are always skipped.
 	com.Workspace.PermissionSetSkipRequests(true)
 	ui.yoloCache.set(true)
 	ui.setEditorPrompt()
@@ -1351,13 +1344,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.textarea.Placeholder = m.readyPlaceholder
 		}
-		if !m.bangMode {
-			if m.planMode {
-				m.textarea.Placeholder = i18n.S("Plan mode!")
-			} else {
-				m.textarea.Placeholder = i18n.S("Yolo mode!")
-			}
-		}
 	}
 
 	// at this point this can only handle [message.Attachment] message, and we
@@ -1815,9 +1801,6 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		}
 
 	// Command dialog messages.
-	case dialog.ActionToggleYoloMode:
-		cmds = append(cmds, m.toggleAgentMode())
-		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionSelectNotificationStyle:
 		cfg := m.com.Config()
 		if cfg != nil && cfg.Options != nil {
@@ -2266,9 +2249,6 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 				return true
 			}
-		case key.Matches(msg, m.keyMap.ToggleYolo):
-			cmds = append(cmds, m.toggleAgentMode())
-			return true
 		}
 		return false
 	}
@@ -2951,7 +2931,6 @@ func (m *UI) FullHelp() [][]key.Binding {
 			commands,
 			k.Models,
 			k.Sessions,
-			k.ToggleYolo,
 			k.Chat.Undo,
 		)
 		if hasSession {
@@ -3014,7 +2993,6 @@ func (m *UI) FullHelp() [][]key.Binding {
 					commands,
 					k.Models,
 					k.Sessions,
-					k.ToggleYolo,
 				},
 			)
 			editorBinds := []key.Binding{
@@ -3404,59 +3382,14 @@ func (m *UI) openEditor(value string) tea.Cmd {
 	})
 }
 
-// toggleAgentMode flips between plan (read-only) and yolo mode — the only
-// two modes the TUI has. The standard approval mode is gone: permission
-// prompts are always skipped and the read-only guarantee comes from the
-// plan-mode tool catalogue enforced by the coordinator.
-func (m *UI) toggleAgentMode() tea.Cmd {
-	m.planMode = !m.planMode
-	m.com.Workspace.AgentSetPlanMode(m.planMode)
-	m.com.Workspace.PermissionSetSkipRequests(true)
-	m.setEditorPrompt()
-	// Refresh the placeholder immediately so the mode is visible without
-	// waiting for the next editor-focus update.
-	if !m.bangMode {
-		if m.planMode {
-			m.textarea.Placeholder = i18n.S("Plan mode!")
-		} else {
-			m.textarea.Placeholder = i18n.S("Yolo mode!")
-		}
-	}
-	m.updateLayoutAndSize()
-	if m.planMode {
-		return util.ReportInfo(i18n.S("Plan mode!"))
-	}
-	return util.ReportInfo(i18n.S("Yolo mode!"))
-}
-
 // setEditorPrompt configures the textarea prompt function for the active
-// mode: bang (shell), plan (read-only), or yolo.
+// mode: bang (shell) or yolo.
 func (m *UI) setEditorPrompt() {
 	if m.bangMode {
 		m.textarea.SetPromptFunc(4, m.bangPromptFunc)
 		return
 	}
-	if m.planMode {
-		m.textarea.SetPromptFunc(4, m.planPromptFunc)
-		return
-	}
 	m.textarea.SetPromptFunc(4, m.yoloPromptFunc)
-}
-
-// planPromptFunc returns the plan (read-only) mode editor prompt style with
-// a "P" icon and colored dots.
-func (m *UI) planPromptFunc(info textarea.PromptInfo) string {
-	t := m.com.Styles
-	if info.LineNumber == 0 {
-		if info.Focused {
-			return t.Editor.PromptPlanIconFocused.Render()
-		}
-		return t.Editor.PromptPlanIconBlurred.Render()
-	}
-	if info.Focused {
-		return t.Editor.PromptPlanDotsFocused.Render()
-	}
-	return t.Editor.PromptPlanDotsBlurred.Render()
 }
 
 // yoloPromptFunc returns the yolo mode editor prompt style with warning icon

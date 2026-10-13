@@ -72,10 +72,6 @@ func NewMultiEditTool(
 				return fantasy.NewTextErrorResponse("file_path is required"), nil
 			}
 
-			if permissions.PlanMode() {
-				return planModeWriteBlockedErr, nil
-			}
-
 			if len(params.Edits) == 0 {
 				return fantasy.NewTextErrorResponse("at least one edit operation is required"), nil
 			}

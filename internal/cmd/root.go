@@ -100,9 +100,9 @@ admAgent --continue
 
 		// YOLO mode is the default for the interactive TUI: every tool
 		// call auto-accepts so the agent runs without permission prompts.
-		// The user can switch back to normal mode at any time from the
-		// command menu (ctrl+y / "Toggle Yolo Mode"), and an explicit
-		// --yolo=false (or --yolo) on the command line still wins.
+		// The TUI has no in-app mode switch any more (the plan/yolo
+		// toggle was removed), but an explicit --yolo=false (or --yolo)
+		// on the command line still wins.
 		if !cmd.Flags().Changed("yolo") {
 			_ = cmd.Flags().Set("yolo", "true")
 		}

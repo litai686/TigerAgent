@@ -164,11 +164,6 @@ type Workspace interface {
 	PermissionSkipRequests() bool
 	PermissionSetSkipRequests(skip bool)
 
-	// Agent plan (read-only) mode. When enabled the coordinator restricts
-	// the tool catalogue to read-only tools on the next run.
-	AgentPlanMode() bool
-	AgentSetPlanMode(plan bool)
-
 	// FileTracker
 	FileTrackerRecordRead(ctx context.Context, sessionID, path string)
 	FileTrackerLastReadTime(ctx context.Context, sessionID, path string) time.Time

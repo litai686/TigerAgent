@@ -21,8 +21,8 @@ import (
 //
 // Resolution stays conservative: an alias only applies when the emitted name is
 // NOT in the catalogue and its canonical target IS. A restricted catalogue
-// therefore stays restricted — plan mode drops edit/write, and no alias can
-// reach them because their canonical names are absent too.
+// therefore stays restricted — no alias can reach a tool whose canonical
+// name is absent from it.
 var toolAliases = map[string]string{
 	"read":        tools.ViewToolName,
 	"readfile":    tools.ViewToolName,

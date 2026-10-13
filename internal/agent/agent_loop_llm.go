@@ -1243,9 +1243,9 @@ stepLoop:
 			//  1. The model completes all work but forgets to mark todos as done.
 			//  2. The model stops prematurely without doing the work, and needs
 			//     a nudge to continue rather than just update status.
-			// Skipped when the todos tool is not in the catalogue (plan mode):
-			// the model can neither execute leftover todos from an earlier
-			// execute-mode turn nor mark them, so nudging would only spin.
+			// Skipped when the todos tool is not in the catalogue: the model
+			// can neither execute leftover todos from an earlier turn nor mark
+			// them, so nudging would only spin.
 			if session.HasIncompleteTodos(currentSession.Todos) && toolInCatalogue(agentTools, tools.TodosToolName) {
 				// Progress since the previous nudge (a snapshotted todo got
 				// completed, or a state-mutating tool ran successfully)
@@ -1361,7 +1361,7 @@ stepLoop:
 			if tool == nil {
 				// A tool the model asked for is not in this session's
 				// catalogue. This is deterministic — retrying can never
-				// succeed (e.g. plan/read-only mode removes edit/write, or
+				// succeed (e.g. the catalogue dropped edit/write, or
 				// the model hallucinated a tool name), so the result is
 				// phrased to make the model self-correct on the first hit
 				// instead of spinning until the circuit breaker trips. The

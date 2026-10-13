@@ -134,33 +134,3 @@ func TestIsSafeReadOnlyCommand(t *testing.T) {
 		})
 	}
 }
-
-func TestIsPlanReadOnlyCommand(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name  string
-		input string
-		want  bool
-	}{
-		{"plain ls", "ls -la", true},
-		{"chained read-only", "cd internal && git log --oneline", true},
-		{"pipe filter", "git log | head -20", true},
-		{"common filter", "cat file.txt", true},
-		{"git branch delete", "git branch -d old", false},
-		{"git tag create", "git tag v1.0", false},
-		{"command substitution", "ls $(rm x)", false},
-		{"process substitution", "diff <(rm x) <(ls a)", false},
-		{"redirect", "ls > out.txt", false},
-		{"stderr merge only", "ls 2>&1", true},
-		{"write command", "rm -rf /tmp/x", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := isPlanReadOnlyCommand(tt.input)
-			assert.Equal(t, tt.want, got, "isPlanReadOnlyCommand(%q)", tt.input)
-		})
-	}
-}

@@ -82,11 +82,6 @@ type Service interface {
 	AutoApproveSession(sessionID string)
 	SetSkipRequests(skip bool)
 	SkipRequests() bool
-	// SetPlanMode toggles plan (read-only) mode. The flag itself lives here
-	// so it survives agent rebuilds; the coordinator reads it on every run
-	// to restrict the tool catalogue to read-only tools.
-	SetPlanMode(plan bool)
-	PlanMode() bool
 	SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[PermissionNotification]
 }
 
@@ -108,7 +103,6 @@ type permissionService struct {
 	autoApproveSessions   map[string]bool
 	autoApproveSessionsMu sync.RWMutex
 	skip                  atomic.Bool
-	planMode              atomic.Bool
 	allowedTools          []string
 
 	// used to make sure we only process one request at a time
@@ -318,14 +312,6 @@ func (s *permissionService) SetSkipRequests(skip bool) {
 
 func (s *permissionService) SkipRequests() bool {
 	return s.skip.Load()
-}
-
-func (s *permissionService) SetPlanMode(plan bool) {
-	s.planMode.Store(plan)
-}
-
-func (s *permissionService) PlanMode() bool {
-	return s.planMode.Load()
 }
 
 func NewPermissionService(workingDir string, skip bool, allowedTools []string) Service {

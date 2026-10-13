@@ -71,7 +71,6 @@ type KeyMap struct {
 	Suspend    key.Binding
 	Sessions   key.Binding
 	Tab        key.Binding
-	ToggleYolo key.Binding
 }
 
 func DefaultKeyMap() KeyMap {
@@ -103,10 +102,6 @@ func DefaultKeyMap() KeyMap {
 		Tab: key.NewBinding(
 			key.WithKeys("tab"),
 			key.WithHelp("tab", i18n.S("change focus")),
-		),
-		ToggleYolo: key.NewBinding(
-			key.WithKeys("ctrl+y"),
-			key.WithHelp("ctrl+y", i18n.S("plan/yolo")),
 		),
 	}
 

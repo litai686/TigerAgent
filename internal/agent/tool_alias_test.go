@@ -69,7 +69,7 @@ func TestResolveToolAlias(t *testing.T) {
 	t.Run("no alias when the target is not in the catalogue", func(t *testing.T) {
 		t.Parallel()
 
-		// A restricted catalogue (plan mode) drops the mutating tools; an alias
+		// A restricted catalogue drops the mutating tools; an alias
 		// must not become a way back in, and an unknown name stays unknown.
 		tool, canonical := resolveToolAlias(aliasCatalogue(tools.TodosToolName), "read_file")
 		require.Nil(t, tool)

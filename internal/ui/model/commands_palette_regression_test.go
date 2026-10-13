@@ -18,15 +18,12 @@ import (
 // actually calls during Update / handleKeyPressMsg.
 type reproWorkspace struct {
 	workspace.Workspace
-	cfg      *config.Config
-	planMode bool
+	cfg *config.Config
 }
 
 func (w *reproWorkspace) Config() *config.Config { return w.cfg }
 func (w *reproWorkspace) PermissionSkipRequests() bool { return false }
 func (w *reproWorkspace) PermissionSetSkipRequests(bool)    {}
-func (w *reproWorkspace) AgentPlanMode() bool         { return w.planMode }
-func (w *reproWorkspace) AgentSetPlanMode(plan bool)  { w.planMode = plan }
 func (w *reproWorkspace) ProjectNeedsInitialization() (bool, error) {
 	return false, nil
 }

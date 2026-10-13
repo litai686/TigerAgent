@@ -222,19 +222,7 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 			if sessionID == "" {
 				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for executing shell command")
 			}
-			// Plan (read-only) mode: chained commands are fine as long as every
-			// segment is read-only (models habitually write `cd dir && git log`);
-			// command substitution and output redirection are rejected. Note this
-			// deliberately ignores isSafeReadOnly: a safe-prefixed command with a
-			// redirection (`echo hi > file`) passes the permission-bypass check
-			// but still writes a file, so plan mode revalidates from scratch.
-			// Rejection returns guidance instead of a permission round-trip so
-			// the model can self-correct; allowed commands run without prompts.
-			if permissions.PlanMode() {
-				if !isPlanReadOnlyCommand(params.Command) {
-					return fantasy.NewTextErrorResponse("Plan mode: only read-only commands are allowed (e.g. cd, git log/status/diff/show/branch, ls, cat, grep, head, wc). Chaining (&&, ;, |) is fine when every part is read-only. Output redirection (>) and command substitution ($(), backticks) are not permitted. File modifications are unavailable in plan mode. For calculations, do the math in your reasoning instead of running awk/node/python."), nil
-				}
-			} else if !isSafeReadOnly {
+			if !isSafeReadOnly {
 				p, err := permissions.Request(
 					ctx,
 					permission.CreatePermissionRequest{

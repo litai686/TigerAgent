@@ -254,14 +254,6 @@ func (w *AppWorkspace) PermissionSetSkipRequests(skip bool) {
 	w.app.Permissions.SetSkipRequests(skip)
 }
 
-func (w *AppWorkspace) AgentPlanMode() bool {
-	return w.app.Permissions.PlanMode()
-}
-
-func (w *AppWorkspace) AgentSetPlanMode(plan bool) {
-	w.app.Permissions.SetPlanMode(plan)
-}
-
 // -- FileTracker --
 
 func (w *AppWorkspace) FileTrackerRecordRead(ctx context.Context, sessionID, path string) {

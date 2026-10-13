@@ -35,12 +35,6 @@ func (m *mockBashPermissionService) AutoApproveSession(sessionID string) {}
 
 func (m *mockBashPermissionService) SetSkipRequests(skip bool) {}
 
-func (m *mockBashPermissionService) SetPlanMode(plan bool) {}
-
-func (m *mockBashPermissionService) PlanMode() bool {
-	return false
-}
-
 func (m *mockBashPermissionService) SkipRequests() bool {
 	return false
 }
@@ -93,7 +87,6 @@ type recordingPermissionService struct {
 	*pubsub.Broker[permission.PermissionRequest]
 	requestCount int
 	allow        bool
-	planMode     bool
 }
 
 func (m *recordingPermissionService) Request(ctx context.Context, req permission.CreatePermissionRequest) (bool, error) {
@@ -112,12 +105,6 @@ func (m *recordingPermissionService) GrantPersistent(req permission.PermissionRe
 func (m *recordingPermissionService) AutoApproveSession(sessionID string) {}
 
 func (m *recordingPermissionService) SetSkipRequests(skip bool) {}
-
-func (m *recordingPermissionService) SetPlanMode(plan bool) {}
-
-func (m *recordingPermissionService) PlanMode() bool {
-	return m.planMode
-}
 
 func (m *recordingPermissionService) SkipRequests() bool {
 	return false
@@ -179,79 +166,6 @@ func TestBashTool_ChainedCommandsDenied(t *testing.T) {
 
 	require.Equal(t, 1, perms.requestCount)
 	require.Contains(t, resp.Content, "User denied permission")
-}
-
-func TestBashTool_PlanModeRejectsNonReadOnly(t *testing.T) {
-	workingDir := t.TempDir()
-	tool, perms := newBashToolWithRecordingPerms(workingDir, true)
-	perms.planMode = true
-	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
-
-	// Non-whitelisted command is rejected without a permission round-trip.
-	resp := runBashTool(t, tool, ctx, BashParams{
-		Description: "write attempt in plan mode",
-		Command:     "rm -rf /tmp/foo",
-	})
-	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "Plan mode")
-	require.Equal(t, 0, perms.requestCount, "plan-mode rejection must not request permission")
-
-	// Chain with a non-read-only segment is rejected.
-	resp = runBashTool(t, tool, ctx, BashParams{
-		Description: "chained write in plan mode",
-		Command:     "ls && rm -rf /tmp/foo",
-	})
-	require.True(t, resp.IsError)
-	require.Equal(t, 0, perms.requestCount)
-
-	// Output redirection is rejected (creates/truncates files).
-	resp = runBashTool(t, tool, ctx, BashParams{
-		Description: "redirection in plan mode",
-		Command:     "echo hi > out.txt",
-	})
-	require.True(t, resp.IsError)
-	require.Equal(t, 0, perms.requestCount)
-
-	// Command substitution is rejected (can hide arbitrary commands).
-	resp = runBashTool(t, tool, ctx, BashParams{
-		Description: "substitution in plan mode",
-		Command:     "echo $(rm -rf /tmp/foo)",
-	})
-	require.True(t, resp.IsError)
-	require.Equal(t, 0, perms.requestCount)
-
-	// Whitelisted read-only command still runs.
-	resp = runBashTool(t, tool, ctx, BashParams{
-		Description: "read-only in plan mode",
-		Command:     "echo plan-ok",
-	})
-	require.False(t, resp.IsError)
-	require.Contains(t, resp.Content, "plan-ok")
-	require.Equal(t, 0, perms.requestCount)
-}
-
-func TestBashTool_PlanModeAllowsReadOnlyChains(t *testing.T) {
-	workingDir := t.TempDir()
-	tool, perms := newBashToolWithRecordingPerms(workingDir, true)
-	perms.planMode = true
-	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
-
-	// cd + read-only command chained with && (the habitual model pattern).
-	resp := runBashTool(t, tool, ctx, BashParams{
-		Description: "cd chained with echo",
-		Command:     "cd . && echo chained-ok",
-	})
-	require.False(t, resp.IsError)
-	require.Contains(t, resp.Content, "chained-ok")
-	require.Equal(t, 0, perms.requestCount, "plan-safe chain must not request permission")
-
-	// Read-only pipe with stderr merge and || fallback.
-	resp = runBashTool(t, tool, ctx, BashParams{
-		Description: "pipe and fallback",
-		Command:     "echo a 2>&1 | wc -l || echo fallback",
-	})
-	require.False(t, resp.IsError)
-	require.Equal(t, 0, perms.requestCount)
 }
 
 func runBashTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params BashParams) fantasy.ToolResponse {
