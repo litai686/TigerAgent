@@ -539,6 +539,12 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 
 	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	opts := c.cfg.Config().Options
+	// The Read category of the fact block is opt-in: wiring the callback is
+	// the switch, so a disabled option costs nothing.
+	var readFiles func(ctx context.Context, sessionID string) ([]string, error)
+	if opts.FactBlockRead && c.filetracker != nil {
+		readFiles = c.filetracker.ListReadFiles
+	}
 	result := NewSessionAgent(SessionAgentOptions{
 		Model:                     model,
 		SystemPromptPrefix:        cmp.Or(providerCfg.SystemPromptPrefix, ""),
@@ -548,6 +554,8 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 		MaxNarrativeStopRetries:   opts.MaxNarrativeStopRetries,
 		ContextDataDir:            opts.DataDirectory,
 		ProjectStore:              c.projectStore,
+		FactBlock:                 opts.FactBlock == nil || *opts.FactBlock,
+		ReadFiles:                 readFiles,
 		// LLM query expansion (no-embedding recall) is wired on
 		// unconditionally: this is a local-model agent with no per-call
 		// cost, and the goal is to keep recall accurate as history grows

@@ -1068,6 +1068,173 @@ func TestDeriveKeepRecentShrinksWithOverhead(t *testing.T) {
 	require.Equal(t, 12, deriveKeepRecent(200000, 5000))
 }
 
+// TestDeriveKeepRecentCountEnforcesTokenBudget pins the second half of the tail
+// fix: the count heuristic alone let a single oversized message (an 88KB model
+// output kept "verbatim") blow past everything left under the guard, so the
+// tail must also be cut by tokens.
+func TestDeriveKeepRecentCountEnforcesTokenBudget(t *testing.T) {
+	const cw, overhead = 65536, 16381
+	budget := recentTailBudget(cw, overhead)
+	require.Greater(t, budget, int64(0), "test needs a usable budget")
+
+	msg := func(text string) message.Message {
+		return message.Message{
+			ID:    text[:min(len(text), 8)],
+			Role:  message.Assistant,
+			Parts: []message.ContentPart{message.TextContent{Text: text}},
+		}
+	}
+
+	// 6 small messages fit the budget: the count heuristic decides.
+	small := make([]message.Message, 0, 8)
+	small = append(small, msg("goal"))
+	for i := 0; i < 7; i++ {
+		small = append(small, msg("small tool result"))
+	}
+	kept, limited := deriveKeepRecentCount(small, 0, cw, overhead)
+	require.False(t, limited, "small messages must not trigger the token cut")
+	require.Equal(t, deriveKeepRecent(cw, overhead), kept)
+
+	// One huge message inside the would-be tail: the token budget must cut the
+	// tail below the count heuristic, but never below the floor that keeps the
+	// turn alive. The huge message sits far enough from the end that the count
+	// heuristic WOULD have kept it, which is exactly the case the budget must
+	// override.
+	huge := make([]message.Message, 0, 12)
+	huge = append(huge, msg("goal"))
+	for i := 0; i < 12; i++ {
+		huge = append(huge, msg("small tool result"))
+	}
+	huge = append(huge, msg(strings.Repeat("x", int(budget*4)*3)))
+	huge = append(huge, msg("small tool result"))
+	huge = append(huge, msg("small tool result"))
+	kept, limited = deriveKeepRecentCount(huge, 0, cw, overhead)
+	require.True(t, limited, "an oversized message must trip the token cut")
+	require.GreaterOrEqual(t, kept, minRecentTail)
+	require.Less(t, kept, deriveKeepRecent(cw, overhead))
+
+	// The goal is never part of the tail: keep can never exceed it.
+	require.LessOrEqual(t, kept, len(huge)-1)
+}
+
+func TestRecentTailBudgetLeavesRoomForTheSummary(t *testing.T) {
+	const cw = 65536
+	budget := recentTailBudget(cw, 16381)
+	require.Less(t, budget, committedGuardLimit(cw)-16381,
+		"the tail budget must reserve room for the summary and the clamp margin")
+	require.Greater(t, budget, int64(512), "the floor keeps the tail usable on tiny windows")
+}
+
+// TestCompactionTargetLeavesAWorkWindow pins the anti-thrash target: a
+// compaction must land meaningfully BELOW the guard, otherwise the local-model
+// runs compacted every ~4 steps (15-70s each).
+func TestCompactionTargetLeavesAWorkWindow(t *testing.T) {
+	const cw, overhead = 65536, 16381
+	guard := committedGuardLimit(cw)
+	target := compactionTargetBudget(cw, overhead)
+	require.Greater(t, target, int64(0))
+	require.Less(t, target, guard-overhead)
+	require.Equal(t, int64(float64(guard-overhead)*compactionHeadroomRatio), target)
+
+	// No usable budget (overhead eats the window): the target collapses to 0
+	// rather than going negative, and the clamp's own floor takes over.
+	require.Equal(t, int64(0), compactionTargetBudget(cw, guard+1))
+}
+
+// TestNextSummarizeResumeIsProgressAware pins the fix for the local-model
+// symptom: a long turn that needs several compactions was killed by a
+// per-turn cap even though every compaction worked.
+func TestNextSummarizeResumeIsProgressAware(t *testing.T) {
+	// A run that did real work before tripping resets the counter, so a long
+	// productive turn never reaches the cap no matter how often it compacts.
+	require.Equal(t, 1, nextSummarizeResume(compactionSignal{steps: compactionProgressSteps}, 4))
+	require.Equal(t, 1, nextSummarizeResume(compactionSignal{steps: 12}, 99))
+
+	// A run that re-trips after a step or two is a spin: the counter keeps
+	// accumulating so the cap (maxSummarizeResumes) can end the turn.
+	require.Equal(t, 5, nextSummarizeResume(compactionSignal{steps: 1}, 4))
+	require.Equal(t, 2, nextSummarizeResume(compactionSignal{steps: compactionProgressSteps - 1}, 1))
+}
+
+func TestDedupeSummaryDigest(t *testing.T) {
+	text := strings.Join([]string{
+		"[Session Facts]",
+		"- Modified: internal/agent/agent.go",
+		"The auth bug was fixed by refreshing the token after reset.",
+		"",
+		"---",
+		"The auth bug was fixed by refreshing the token after reset.",
+		"Short.",
+		"Short.",
+	}, "\n")
+	merged, dropped := dedupeSummaryDigest(text)
+	require.Equal(t, 1, dropped, "the repeated sentence must collapse")
+	require.Equal(t, 1, strings.Count(merged, "refreshing the token"))
+	// Structural lines and very short lines are preserved as written.
+	require.Contains(t, merged, "[Session Facts]")
+	require.Contains(t, merged, "---")
+	require.Equal(t, 2, strings.Count(merged, "Short."))
+
+	// Nothing to collapse -> identical text, zero count.
+	same, n := dedupeSummaryDigest("a single line of prose")
+	require.Zero(t, n)
+	require.Equal(t, "a single line of prose", same)
+}
+
+func TestTruncateToolOutputDeterministically(t *testing.T) {
+	cw := int64(64000)
+	capTokens := int64(deriveToolResultMaxTokens(cw))
+
+	big := strings.Repeat("filler line of output\n", 4000) // ~20k tokens raw
+	out := truncateToolOutputDeterministically(big, cw)
+	require.LessOrEqual(t, approxTokenCount(out), capTokens,
+		"the deterministic fallback must respect the tool-result cap")
+	require.Contains(t, out, "dropped to fit the context window")
+
+	// Small outputs pass through untouched.
+	small := "ok: 3 files changed"
+	require.Equal(t, small, truncateToolOutputDeterministically(small, cw))
+}
+
+// TestToolResultCompressThresholdIsEager pins the lower ingress threshold: at
+// 12% a single 10k-token dump entered history raw on every step. The floor
+// stays at 2000 so a recall result (recallToolTokenBudget) is never large
+// enough to be compressed again.
+func TestToolResultCompressThresholdIsEager(t *testing.T) {
+	require.Equal(t, 3840, deriveToolResultCompressThreshold(64000))
+	require.Equal(t, 2000, deriveToolResultCompressThreshold(8000), "floor keeps tiny windows sane")
+	require.GreaterOrEqual(t, deriveToolResultCompressThreshold(8000), recallToolTokenBudget)
+}
+
+// TestCapsScaleAtRecommendedWindow pins the 128k tier: the 64k-class caps are
+// kept below it byte-for-byte, and windows at/above it get more room for the
+// summary and for compressed tool output (in-context detail = accuracy).
+func TestCapsScaleAtRecommendedWindow(t *testing.T) {
+	// Below the recommended window: unchanged from the 64k-era behaviour.
+	require.Equal(t, 3072, deriveSummaryMaxTokens(64000))
+	require.Equal(t, 1920, deriveToolResultMaxTokens(64000)) // 3% of 64k, under the small cap
+
+	// At and above it: the larger caps apply (still bounded).
+	require.Equal(t, summaryMaxTokensCapLarge, deriveSummaryMaxTokens(int64(recommendedContextWindow)))
+	require.Equal(t, summaryMaxTokensCapLarge, deriveSummaryMaxTokens(262144))
+	require.Equal(t, toolResultMaxTokensCapLarge, deriveToolResultMaxTokens(int64(recommendedContextWindow)))
+	require.Equal(t, toolResultMaxTokensCapLarge, deriveToolResultMaxTokens(262144))
+
+	// The documented line: 128k clears the work window, 64k is the borderline
+	// case that compacts every few steps, 32k cannot land a compaction at all.
+	usableAt128k, shortAt128k := contextWindowShortfall(int64(recommendedContextWindow), 22900)
+	require.False(t, shortAt128k, "128k must clear the recommended work window")
+	require.Greater(t, usableAt128k, int64(minUsableWorkWindow))
+
+	usableAt64k, shortAt64k := contextWindowShortfall(64000, 22900)
+	require.True(t, shortAt64k, "64k is below the recommended window and must warn")
+	require.Greater(t, usableAt64k, int64(0), "64k can still land, just often")
+
+	usableAt32k, shortAt32k := contextWindowShortfall(32768, 22900)
+	require.True(t, shortAt32k, "32k with a 28-tool catalogue leaves no usable work window")
+	require.Less(t, usableAt32k, int64(0), "the fixed cost alone already exceeds the guard")
+}
+
 func TestWorkaroundProviderMediaLimitations_TextOnlyModel(t *testing.T) {
 	env := testEnv(t)
 	sa := testSessionAgent(env, nil, nil, "test prompt")

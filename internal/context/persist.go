@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	_ "modernc.org/sqlite"
@@ -26,6 +27,11 @@ type StoredEntry struct {
 type EntryStore interface {
 	Save(e Entry, vec []float32)
 	LoadAll(sessionID string) []StoredEntry
+	// LoadByTurns returns the archived entries of one session whose
+	// session-global #N is in turns. Order is not guaranteed; callers sort.
+	// Used by range/expand recall to fetch exactly the entries a summary
+	// reference points at.
+	LoadByTurns(sessionID string, turns []int) []StoredEntry
 	// Delete removes every archived entry for a session. It is the cascade
 	// counterpart to session deletion in the main DB; best-effort at the call
 	// site — a failure must never block deleting the conversation itself.
@@ -149,6 +155,47 @@ func (s *SQLiteStore) LoadAll(sessionID string) []StoredEntry {
 	if err := rows.Err(); err != nil {
 		// Best-effort: return what was read, but leave a trace so a
 		// mid-iteration failure (truncated rehydrate) is not invisible.
+		slog.Warn("rail3: archived entry iteration ended early", "session", sessionID, "error", err)
+	}
+	return out
+}
+
+// LoadByTurns returns the archived entries matching the given #N indices of
+// one session. Rows are read in a single statement so an expand/range call
+// costs one query instead of a full-table rehydrate.
+func (s *SQLiteStore) LoadByTurns(sessionID string, turns []int) []StoredEntry {
+	if sessionID == "" || len(turns) == 0 {
+		return nil
+	}
+	args := make([]any, 0, len(turns)+1)
+	args = append(args, sessionID)
+	placeholders := make([]string, len(turns))
+	for i, t := range turns {
+		placeholders[i] = "?"
+		args = append(args, t)
+	}
+	rows, err := s.db.QueryContext(context.Background(),
+		`SELECT id, session_id, text, turn, created_at, embedding
+		 FROM rail3_entries WHERE session_id = ? AND turn IN (`+strings.Join(placeholders, ",")+`)
+		 ORDER BY turn ASC`, args...)
+	if err != nil {
+		slog.Warn("rail3: failed to query archived entries by turn", "session", sessionID, "error", err)
+		return nil
+	}
+	defer rows.Close()
+	out := make([]StoredEntry, 0, len(turns))
+	for rows.Next() {
+		var e StoredEntry
+		var emb sql.NullString
+		if err := rows.Scan(&e.ID, &e.SessionID, &e.Text, &e.Turn, &e.CreatedAt, &emb); err != nil {
+			continue
+		}
+		if emb.Valid && emb.String != "" {
+			_ = json.Unmarshal([]byte(emb.String), &e.Vec)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
 		slog.Warn("rail3: archived entry iteration ended early", "session", sessionID, "error", err)
 	}
 	return out

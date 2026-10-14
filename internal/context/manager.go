@@ -2,6 +2,7 @@ package context
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +54,26 @@ type Manager struct {
 	// Manager is shared by every session of an agent, so a per-Summarize
 	// write would be a data race.
 	AnchorBudget int
+	// FactBlock pins the deterministic [Session Facts] block (files touched,
+	// commits, archived #N refs) onto each summary. Plain field with no lock,
+	// same rules as AnchorBudget: NewManagerWithStore enables it, the agent
+	// disables it when the user opts out via config.
+	FactBlock bool
+	// facts holds the per-session fact ledger, guarded by factsMu. Same
+	// lifecycle as anchors: one ledger per session, merged into every
+	// compaction and never shared across sessions.
+	factsMu sync.Mutex
+	facts   map[string]*FactLedger
+	// archive numbering (#N) — guarded by archiveMu. turnUsed is the set of
+	// session-global indices already claimed by archived entries, so a reused
+	// index (after an undo deleted messages) can never be handed out twice;
+	// memEntries keeps the archived text when no durable store is attached so
+	// #N recall still works in in-memory mode.
+	archiveMu  sync.Mutex
+	turnUsed   map[string]map[int]bool
+	turnMax    map[string]int
+	turnReady  map[string]bool
+	memEntries map[string]map[int]Entry
 }
 
 // NewManagerWithStore returns a manager wired with the default offline
@@ -68,12 +89,27 @@ func NewManagerWithStore(store EntryStore) *Manager {
 		States:      NewStateStore(),
 		Extractor:   RuleExtractor{},
 		Store:       store,
+		facts:       make(map[string]*FactLedger),
+		turnUsed:    make(map[string]map[int]bool),
+		turnMax:     make(map[string]int),
+		turnReady:   make(map[string]bool),
+		memEntries:  make(map[string]map[int]Entry),
+		// Deterministic facts are on by default: they are code-extracted
+		// (never model-written) and bounded, so the failure mode of a bad
+		// guess is "a few extra lines in the summary".
+		FactBlock: true,
 	}
 	if store != nil {
 		for _, se := range store.LoadAll("") {
 			m.Index.AddPrecomputed(se.Entry, se.Vec)
 			if m.EntityIndex != nil {
 				m.EntityIndex.AddPrecomputed(se.Entry, se.Vec)
+			}
+			if se.Entry.Turn >= 0 {
+				// Seed the used-index set but leave the session "not ready":
+				// a later BackfillTurns must still be able to rewrite these
+				// legacy slice-local turns before numbering continues.
+				m.markTurnLocked(se.SessionID, se.Entry.Turn)
 			}
 		}
 	}
@@ -117,24 +153,42 @@ func (m *Manager) AnchorsFor(sessionID string) *AnchorStore {
 //     with their anchor block stripped (the live block is re-pinned onto the
 //     new summary separately).
 //
+// CompactResult is what a compaction produces for the surviving context: the
+// Rail 0 anchor block and the deterministic facts block, both already stripped
+// from the archived text so they are never stored or summarized twice.
+type CompactResult struct {
+	Anchors string
+	Facts   string
+}
+
 // It returns the rendered anchor block to inject into the surviving context.
 func (m *Manager) Compact(sessionID string, msgs []message.Message) string {
-	return m.CompactWithBudget(sessionID, msgs, m.AnchorBudget)
+	return m.CompactWithBudget(sessionID, msgs, m.AnchorBudget, nil).Anchors
 }
 
 // CompactWithBudget is Compact with an explicit Rail 0 token budget
 // (<=0 falls back to AnchorBudget, then defaultAnchorTokenBudget). Concurrent
 // callers (one Manager serves every session of an agent) must use this
 // instead of writing AnchorBudget, which is unsynchronized.
-func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, budget int) string {
+//
+// indexByMessageID maps a message id to its session-global #N (its position in
+// the session's message order). When supplied, archived entries are numbered
+// with it so summary references resolve back to the exact entry; nil keeps the
+// slice-local turn (callers with no session view, mostly tests).
+func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, budget int, indexByMessageID map[string]int) CompactResult {
 	anchors := m.AnchorsFor(sessionID)
+	facts := m.FactsFor(sessionID)
 	texts := make([]string, len(msgs))
 	regular := make([]message.Message, 0, len(msgs))
 	for i, msg := range msgs {
 		text := msg.Content().Text
 		if msg.IsSummaryMessage {
 			anchors.Merge(ParseAnchorsFromText(text))
-			text = StripAnchorBlock(text)
+			facts.MergeFromText(text)
+			// Stripping the anchor block also removes the facts block that
+			// follows it (both sit between the same "---" fences); the second
+			// call covers a facts block rendered without anchors.
+			text = StripFactBlock(StripAnchorBlock(text))
 		} else {
 			regular = append(regular, msg)
 		}
@@ -142,6 +196,9 @@ func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, bu
 	}
 	if m.Extractor != nil {
 		anchors.Merge(m.Extractor.Extract(regular))
+	}
+	if m.FactBlock {
+		facts.MergeFromMessages(regular, nil)
 	}
 	// Cross-session tier: sync durable anchors (constraints/decisions) into
 	// the project memory BEFORE budget trimming, so a constraint evicted
@@ -183,16 +240,34 @@ func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, bu
 			m.Store.Save(e, nil)
 		}
 	}
+	var archivedMin, archivedMax = -1, -1
 	for i, msg := range msgs {
 		text := texts[i]
 		if text == "" {
 			continue
 		}
+		turn := i
+		if idx, ok := indexByMessageID[msg.ID]; ok {
+			turn = m.claimTurn(sessionID, idx)
+		} else if indexByMessageID != nil {
+			// The caller has a session view but this message is not in it
+			// (deleted mid-flight): -1 marks it unaddressable rather than
+			// handing out a number that points at something else.
+			turn = -1
+		}
+		if turn >= 0 {
+			if archivedMin < 0 || turn < archivedMin {
+				archivedMin = turn
+			}
+			if turn > archivedMax {
+				archivedMax = turn
+			}
+		}
 		e := Entry{
 			ID:        msg.ID,
 			SessionID: sessionID,
 			Text:      text,
-			Turn:      i,
+			Turn:      turn,
 			CreatedAt: msg.CreatedAt,
 		}
 		m.Index.Add(e)
@@ -204,9 +279,354 @@ func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, bu
 		// summarization step.
 		if m.Store != nil {
 			m.Store.Save(e, nil)
+		} else if turn >= 0 {
+			m.archiveMu.Lock()
+			if m.memEntries[sessionID] == nil {
+				m.memEntries[sessionID] = make(map[int]Entry)
+			}
+			m.memEntries[sessionID][turn] = e
+			m.archiveMu.Unlock()
 		}
 	}
-	return anchors.Render()
+	factsBlock := ""
+	if archivedMin >= 0 {
+		// The addressable range widens monotonically: entries archived by an
+		// earlier compaction stay reachable, so the block reports the union.
+		facts.NoteArchived(archivedMin, archivedMax)
+	}
+	if m.FactBlock {
+		factsBlock = facts.Render()
+	}
+	return CompactResult{Anchors: anchors.Render(), Facts: factsBlock}
+}
+
+// FactsFor returns the per-session deterministic fact ledger, creating it on
+// first use. Same lifecycle and locking shape as AnchorsFor.
+func (m *Manager) FactsFor(sessionID string) *FactLedger {
+	m.factsMu.Lock()
+	defer m.factsMu.Unlock()
+	if m.facts == nil {
+		m.facts = make(map[string]*FactLedger)
+	}
+	l, ok := m.facts[sessionID]
+	if !ok {
+		l = NewFactLedger()
+		m.facts[sessionID] = l
+	}
+	return l
+}
+
+// MergeReadFiles records the files read in this session into its fact ledger.
+// Split from Compact because the authoritative source (the persisted
+// read_files table) lives outside the archive messages, and because the
+// category is opt-in.
+func (m *Manager) MergeReadFiles(sessionID string, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	m.FactsFor(sessionID).MergeReadFiles(paths)
+}
+
+// BackfillTurns rewrites the stored #N of a session's archived entries to the
+// session-global indices, once per session per process. Entries whose message
+// no longer exists (or has no index) become -1, the same "no turn" sentinel
+// evicted anchors use. Without this an upgraded session would mix slice-local
+// turns with global ones and a range/expand call could silently return the
+// wrong entry — the one failure mode that must never happen here.
+func (m *Manager) BackfillTurns(sessionID string, indexByMessageID map[string]int) {
+	if m.Store == nil || indexByMessageID == nil {
+		return
+	}
+	m.archiveMu.Lock()
+	done := m.turnReady[sessionID]
+	m.archiveMu.Unlock()
+	if done {
+		return
+	}
+	// Load outside the lock: the store serializes its own writes and a full
+	// session load must not block another session's compaction.
+	entries := m.Store.LoadAll(sessionID)
+
+	m.archiveMu.Lock()
+	if m.turnReady[sessionID] {
+		m.archiveMu.Unlock()
+		return
+	}
+	// Collect the rewrites under the lock, persist them after releasing it: a
+	// slow disk must not block another session's #N recall for the duration of
+	// a full-session rewrite.
+	type pendingRewrite struct {
+		entry Entry
+		vec   []float32
+	}
+	var rewrites []pendingRewrite
+	for _, se := range entries {
+		want := -1
+		if idx, ok := indexByMessageID[se.Entry.ID]; ok {
+			want = idx
+		}
+		if se.Entry.Turn != want {
+			e := se.Entry
+			e.Turn = want
+			rewrites = append(rewrites, pendingRewrite{entry: e, vec: se.Vec})
+		}
+		if want >= 0 {
+			m.markTurnLocked(sessionID, want)
+		}
+	}
+	m.turnReady[sessionID] = true
+	m.archiveMu.Unlock()
+
+	for _, r := range rewrites {
+		m.Store.Save(r.entry, r.vec)
+	}
+}
+
+// claimTurn assigns the session-global index for a newly archived entry,
+// bumping to max+1 when the wanted index is already taken (an undo can delete
+// the tail message that once owned it). Guarantees #N -> entry stays
+// one-to-one.
+func (m *Manager) claimTurn(sessionID string, want int) int {
+	m.ensureTurnsLoaded(sessionID)
+	m.archiveMu.Lock()
+	defer m.archiveMu.Unlock()
+	if want < 0 {
+		want = 0
+	}
+	if m.turnUsed[sessionID][want] {
+		want = m.turnMax[sessionID] + 1
+	}
+	m.markTurnLocked(sessionID, want)
+	return want
+}
+
+// ensureTurnsLoaded hydrates the used-index set for a session that was never
+// backfilled (tests, direct callers that skip BackfillTurns). The store read
+// happens OUTSIDE archiveMu so a full session load cannot block another
+// session's recall or archive.
+func (m *Manager) ensureTurnsLoaded(sessionID string) {
+	m.archiveMu.Lock()
+	loaded := m.turnReady[sessionID]
+	m.archiveMu.Unlock()
+	if loaded {
+		return
+	}
+	var entries []StoredEntry
+	if m.Store != nil {
+		entries = m.Store.LoadAll(sessionID)
+	}
+	m.archiveMu.Lock()
+	defer m.archiveMu.Unlock()
+	if m.turnReady[sessionID] {
+		return
+	}
+	for _, se := range entries {
+		if se.Entry.Turn >= 0 {
+			m.markTurnLocked(sessionID, se.Entry.Turn)
+		}
+	}
+	m.turnReady[sessionID] = true
+}
+
+func (m *Manager) markTurnLocked(sessionID string, turn int) {
+	if turn < 0 {
+		return
+	}
+	if m.turnUsed[sessionID] == nil {
+		m.turnUsed[sessionID] = make(map[int]bool)
+	}
+	m.turnUsed[sessionID][turn] = true
+	if turn > m.turnMax[sessionID] {
+		m.turnMax[sessionID] = turn
+	}
+}
+
+// ── #N recall (range / expand) ──
+
+// RecallResult is what a range/expand call resolved, with the counts needed to
+// report truncation and out-of-range requests honestly instead of returning a
+// silently shorter list.
+type RecallResult struct {
+	Entries   []Entry
+	Total     int // entries matching the request before paging/budget limits
+	Shown     int
+	Truncated bool
+	Missing   []int // expand only: requested indices with no archived entry
+	First     int   // lowest matching #N (inclusive), 0 when none
+	Last      int   // highest matching #N (inclusive), 0 when none
+
+	// Dropped names the #N values the token budget cut off this answer. They
+	// stay archived and stay reachable with expand, so the caller learns which
+	// entries it has not read instead of reading a short page as a complete one.
+	Dropped []int
+	// ClippedText reports that the per-entry cap shortened a returned entry, so
+	// its text is a fragment rather than the whole entry.
+	ClippedText bool
+}
+
+// RecallByRange returns archived entries whose session-global #N falls in
+// [from, to], page pageSize at a time. Entries are ordered by #N.
+func (m *Manager) RecallByRange(sessionID string, from, to, page, pageSize int, tokenBudget, maxEntryTokens int64) RecallResult {
+	if from > to {
+		from, to = to, from
+	}
+	matches := m.archivedTurnsInRange(sessionID, from, to)
+	res := RecallResult{Total: len(matches)}
+	if res.Total == 0 {
+		return res
+	}
+	res.First, res.Last = matches[0], matches[len(matches)-1]
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if page < 1 {
+		page = 1
+	}
+	start := (page - 1) * pageSize
+	if start >= len(matches) {
+		res.Truncated = true
+		return res
+	}
+	end := start + pageSize
+	if end > len(matches) {
+		end = len(matches)
+	}
+	res.Truncated = end < len(matches)
+	pageTurns := matches[start:end]
+	entries := m.loadTurns(sessionID, pageTurns)
+	res.Entries, res.ClippedText = clipEntriesToBudget(entries, tokenBudget, maxEntryTokens)
+	res.Shown = len(res.Entries)
+	// The budget, not the page, is what cut this answer short. Name the entries
+	// that did not fit: they are still archived and readable with expand, while
+	// a silently short page reads as "those entries do not exist".
+	// clipEntriesToBudget keeps a prefix, so the missing ones are the tail.
+	for _, e := range entries[len(res.Entries):] {
+		res.Dropped = append(res.Dropped, e.Turn)
+	}
+	if len(res.Dropped) > 0 {
+		res.Truncated = true
+	}
+	return res
+}
+
+// RecallByIndex returns the archived entries for the requested #N indices, in
+// the order requested. Indices with no entry are reported in Missing rather
+// than silently dropped.
+func (m *Manager) RecallByIndex(sessionID string, indices []int, tokenBudget, maxEntryTokens int64) RecallResult {
+	res := RecallResult{Total: len(indices)}
+	// Load the whole request in one go: a query per #N turns a five-entry expand
+	// into five statements, which is what LoadByTurns exists to avoid.
+	present := make([]int, 0, len(indices))
+	for _, idx := range indices {
+		if m.turnArchived(sessionID, idx) {
+			present = append(present, idx)
+		} else {
+			res.Missing = append(res.Missing, idx)
+		}
+	}
+	byTurn := make(map[int]Entry, len(present))
+	for _, e := range m.loadTurns(sessionID, present) {
+		byTurn[e.Turn] = e
+	}
+	// loadTurns sorts by #N and this method promises the order the caller asked
+	// for, so restore it — and name an index that vanished in between rather
+	// than dropping it silently.
+	found := make([]Entry, 0, len(present))
+	for _, idx := range present {
+		e, ok := byTurn[idx]
+		if !ok {
+			res.Missing = append(res.Missing, idx)
+			continue
+		}
+		found = append(found, e)
+	}
+	res.Entries, res.ClippedText = clipEntriesToBudget(found, tokenBudget, maxEntryTokens)
+	res.Shown = len(res.Entries)
+	res.Truncated = res.Shown < len(found)
+	for _, e := range found[len(res.Entries):] {
+		res.Dropped = append(res.Dropped, e.Turn)
+	}
+	return res
+}
+
+// archivedTurnsInRange returns the archived #N values of one session inside
+// [from, to], ascending.
+func (m *Manager) archivedTurnsInRange(sessionID string, from, to int) []int {
+	m.ensureTurnsLoaded(sessionID)
+	m.archiveMu.Lock()
+	defer m.archiveMu.Unlock()
+	used := m.turnUsed[sessionID]
+	out := make([]int, 0, len(used))
+	for t := range used {
+		if t >= from && t <= to {
+			out = append(out, t)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+func (m *Manager) turnArchived(sessionID string, turn int) bool {
+	if turn < 0 {
+		return false
+	}
+	m.ensureTurnsLoaded(sessionID)
+	m.archiveMu.Lock()
+	defer m.archiveMu.Unlock()
+	return m.turnUsed[sessionID][turn]
+}
+
+// loadTurns fetches the archived entries for specific #N values, from the
+// durable store when one is attached and from the in-memory archive otherwise.
+func (m *Manager) loadTurns(sessionID string, turns []int) []Entry {
+	if len(turns) == 0 {
+		return nil
+	}
+	if m.Store != nil {
+		stored := m.Store.LoadByTurns(sessionID, turns)
+		out := make([]Entry, 0, len(stored))
+		for _, se := range stored {
+			out = append(out, se.Entry)
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Turn < out[j].Turn })
+		return out
+	}
+	m.archiveMu.Lock()
+	defer m.archiveMu.Unlock()
+	out := make([]Entry, 0, len(turns))
+	for _, t := range turns {
+		if e, ok := m.memEntries[sessionID][t]; ok {
+			out = append(out, e)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Turn < out[j].Turn })
+	return out
+}
+
+// clipEntriesToBudget applies a per-entry cap and a total budget, keeping the
+// order intact. A call that asked for specific entries always gets the first
+// one, so an oversized entry cannot produce an empty answer. clippedText
+// reports that the per-entry cap shortened at least one kept entry, so the
+// caller can say the text is partial instead of passing a fragment off as whole.
+func clipEntriesToBudget(entries []Entry, tokenBudget, maxEntryTokens int64) (kept []Entry, clippedText bool) {
+	out := make([]Entry, 0, len(entries))
+	var used int64
+	for _, e := range entries {
+		if maxEntryTokens > 0 {
+			capped := truncateRunesToTokens(e.Text, maxEntryTokens)
+			if capped != e.Text {
+				clippedText = true
+			}
+			e.Text = capped
+		}
+		t := approxTokens(e.Text)
+		if tokenBudget > 0 && used+t > tokenBudget && len(out) > 0 {
+			break
+		}
+		out = append(out, e)
+		used += t
+	}
+	return out, clippedText
 }
 
 // Recall retrieves the most relevant archived history for a query.
@@ -555,6 +975,18 @@ func (m *Manager) DeleteSession(sessionID string) error {
 	m.anchorsMu.Lock()
 	delete(m.anchors, sessionID)
 	m.anchorsMu.Unlock()
+	m.factsMu.Lock()
+	delete(m.facts, sessionID)
+	m.factsMu.Unlock()
+	// Archive numbering: a deleted session's #N space dies with it, so the
+	// locator tables must go too — otherwise a (re-created) session id would
+	// resolve references against the wrong entries.
+	m.archiveMu.Lock()
+	delete(m.turnUsed, sessionID)
+	delete(m.turnMax, sessionID)
+	delete(m.turnReady, sessionID)
+	delete(m.memEntries, sessionID)
+	m.archiveMu.Unlock()
 	if m.Store == nil {
 		return nil
 	}

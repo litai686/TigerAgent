@@ -636,6 +636,10 @@ stepLoop:
 					"step", stepIdx+1, "committed", committedTokens,
 					"limit", limit, "cw", cw)
 				shouldSummarize = true
+				// Record how far this run got: Run's re-queue step uses it to
+				// tell a compaction that bought a usable work window from one
+				// that immediately refilled (see compactionProgressSteps).
+				a.noteGuardTrip(call.SessionID, stepIdx+1)
 				break
 			}
 		}
@@ -1439,8 +1443,19 @@ stepLoop:
 						rawTokens = est
 						compressed = true
 					} else {
-						slog.Warn("Loop tool result compression failed",
-							"step", stepIdx+1, "tool", tc.Name, "raw_tokens", est, "error", cErr)
+						// The abstraction pass failed (provider error, cancel).
+						// Never let the raw dump enter history: cut it
+						// deterministically instead. This is what let 10k+ token
+						// tool results through per step in the local-model runs,
+						// forcing a compaction every ~4 steps.
+						trunc := truncateToolOutputDeterministically(resp.Content, largeModel.ModelInfo.ContextWindow)
+						resp.Content = fmt.Sprintf("[tool output truncated deterministically, ~%d→%d tokens]\n%s",
+							est, approxTokenCount(trunc), trunc)
+						rawTokens = est
+						compressed = true
+						slog.Warn("Loop tool result compression failed; truncated deterministically",
+							"step", stepIdx+1, "tool", tc.Name, "raw_tokens", est,
+							"truncated_tokens", approxTokenCount(trunc), "error", cErr)
 					}
 				}
 			}

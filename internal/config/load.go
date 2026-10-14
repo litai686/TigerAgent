@@ -469,6 +469,11 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	slices.Sort(c.Options.GlobalContextPaths)
 	c.Options.GlobalContextPaths = slices.Compact(c.Options.GlobalContextPaths)
 
+	// Deterministic facts on summaries are on unless explicitly disabled: the
+	// block is code-extracted and bounded, and it is what keeps paths and
+	// commit hashes out of the model's paraphrase.
+	assignIfNil(&c.Options.FactBlock, true)
+
 	if dataDir != "" {
 		c.Options.DataDirectory = dataDir
 	} else if c.Options.DataDirectory == "" {

@@ -282,6 +282,14 @@ type Options struct {
 	// Off by default: the deny-list is the last guard rail against a model
 	// running privileged or destructive commands unattended.
 	BashAllowAll bool `json:"bash_allow_all,omitempty" jsonschema:"description=Disable the bash command deny-list so privileged and package-manager commands (sudo\\, apt\\, systemctl\\, curl\\, ...) can be executed. Only enable this on machines and projects you trust.,default=false"`
+	// FactBlock pins a deterministic [Session Facts] block onto each summary:
+	// files modified/created, commits, and the archived-entry range (#N) that
+	// recall can fetch. Code-extracted, never model-written, so a path or
+	// commit hash can no longer come back paraphrased. Default true.
+	FactBlock *bool `json:"fact_block,omitempty" jsonschema:"description=Pin a deterministic [Session Facts] block onto summaries (files touched\\, commits\\, archived entry refs). Extracted from the message stream\\, never written by the model. Default true,default=true"`
+	// FactBlockRead also lists the files the session read. Off by default:
+	// lowest-signal category and the longest list.
+	FactBlockRead bool `json:"fact_block_read,omitempty" jsonschema:"description=Include the Read category in the [Session Facts] block. Off by default: lowest signal and the longest list,default=false"`
 }
 
 type MCPs map[string]MCPConfig
