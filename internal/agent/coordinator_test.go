@@ -33,7 +33,7 @@ func (m *mockSessionAgent) BeginAccepted(sessionID string) *AcceptedRun {
 }
 
 func (m *mockSessionAgent) Model() Model                        { return m.model }
-func (m *mockSessionAgent) SetModel(model Model)              {}
+func (m *mockSessionAgent) SetModel(model Model)                {}
 func (m *mockSessionAgent) SetTools(tools []fantasy.AgentTool)  {}
 func (m *mockSessionAgent) SetSystemPrompt(systemPrompt string) {}
 func (m *mockSessionAgent) Cancel(sessionID string) {
@@ -93,14 +93,24 @@ func agentResultWithText(text string) *fantasy.AgentResult {
 
 func TestEffectiveMaxTokens(t *testing.T) {
 	t.Parallel()
-	// Unset: stays 0 so max_tokens is omitted from the request.
-	require.Equal(t, int64(0), effectiveMaxTokens(config.ModelInfo{}))
+	// No window and no threshold: stays 0 so max_tokens is omitted from the request.
+	require.Equal(t, int64(0), effectiveMaxTokens(config.ModelInfo{}, 0))
 	// Configured value passes through untouched.
-	require.Equal(t, int64(4096), effectiveMaxTokens(config.ModelInfo{DefaultMaxTokens: 4096}))
+	require.Equal(t, int64(4096), effectiveMaxTokens(config.ModelInfo{DefaultMaxTokens: 4096}, 0))
 	// Misconfigured value is clamped to the provider's hard ceiling.
-	require.Equal(t, int64(65536), effectiveMaxTokens(config.ModelInfo{DefaultMaxTokens: 128000, MaxOutputTokens: 65536}))
+	require.Equal(t, int64(65536), effectiveMaxTokens(config.ModelInfo{DefaultMaxTokens: 128000, MaxOutputTokens: 65536}, 0))
 	// A ceiling alone does not introduce a limit.
-	require.Equal(t, int64(0), effectiveMaxTokens(config.ModelInfo{MaxOutputTokens: 65536}))
+	require.Equal(t, int64(0), effectiveMaxTokens(config.ModelInfo{MaxOutputTokens: 65536}, 0))
+
+	// output_tokens unset: derived from the room the compaction threshold
+	// leaves in the window, so prompt (bounded by the threshold) plus output
+	// can never exceed the window. 0 keeps the window's own ratio (70%).
+	require.Equal(t, int64(28000), effectiveMaxTokens(config.ModelInfo{ContextWindow: 128000}, 100000))
+	require.Equal(t, int64(38400), effectiveMaxTokens(config.ModelInfo{ContextWindow: 128000}, 0))
+	// The derived value is still clamped by the provider ceiling, and an
+	// explicit output_tokens always wins over the derivation.
+	require.Equal(t, int64(20000), effectiveMaxTokens(config.ModelInfo{ContextWindow: 128000, MaxOutputTokens: 20000}, 100000))
+	require.Equal(t, int64(500), effectiveMaxTokens(config.ModelInfo{ContextWindow: 128000, DefaultMaxTokens: 500}, 100000))
 }
 
 func TestRunSubAgent(t *testing.T) {

@@ -279,13 +279,13 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 		return nil, errModelProviderNotConfigured
 	}
 
-	// Max output tokens is no longer derived in code: it comes straight from
-	// the model's configured API parameter (default_max_tokens in
-	// admAgent.json or from discovery). When unset it stays 0 and max_tokens
-	// is omitted from the request, letting the provider apply its own
-	// default. effectiveMaxTokens only clamps a misconfigured value to the
-	// provider's hard output ceiling.
-	maxTokens := effectiveMaxTokens(model.ModelInfo)
+	// max_output_tokens is INTERNAL: logged with every step (and available to
+	// future budget math) but never sent — no request carries max_tokens, so the
+	// provider decides how much to generate. The value comes from the model's
+	// configured output_tokens or, when unset, is derived from the room the
+	// compaction threshold leaves in the window, clamped to the provider's hard
+	// ceiling.
+	maxTokens := effectiveMaxTokens(model.ModelInfo, c.cfg.Config().Options.MaxSummarizeTokens)
 
 	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg)
 
@@ -451,12 +451,27 @@ func isDeepSeekModel(model Model) bool {
 	return strings.Contains(s, "deepseek")
 }
 
-// effectiveMaxTokens returns the model's configured default_max_tokens,
-// clamped to the provider-enforced hard output ceiling (max_output_tokens)
-// so a misconfigured value is never sent to the API. Zero means "omit
-// max_tokens from the request"; no value is ever derived in code.
-func effectiveMaxTokens(info config.ModelInfo) int64 {
+// effectiveMaxTokens returns the model's configured output_tokens, clamped to
+// the provider-enforced hard output ceiling (provider_max_output_tokens) so a
+// misconfigured value is never rejected by the API. When the model sets none,
+// the cap is derived from the room the compaction threshold leaves in the
+// window (maxSummarizeTokens, or the window's own ratio when 0): the prompt
+// never exceeds the threshold, so the derived value can never exceed what the
+// provider accepts. The result is INTERNAL: it is logged with every step and
+// never sent as max_tokens, so the provider decides how much to generate.
+func effectiveMaxTokens(info config.ModelInfo, maxSummarizeTokens int64) int64 {
 	maxTokens := info.DefaultMaxTokens
+	if maxTokens <= 0 {
+		if cw := info.ContextWindow; cw > 0 {
+			limit := maxSummarizeTokens
+			if limit <= 0 {
+				limit = contextLimit(cw)
+			}
+			if left := cw - limit; left > 0 {
+				maxTokens = left
+			}
+		}
+	}
 	if limit := info.MaxOutputTokens; limit > 0 && maxTokens > limit {
 		maxTokens = limit
 	}
@@ -556,6 +571,7 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 		ProjectStore:              c.projectStore,
 		FactBlock:                 opts.FactBlock == nil || *opts.FactBlock,
 		ReadFiles:                 readFiles,
+		MaxSummarizeTokens:        opts.MaxSummarizeTokens,
 		// LLM query expansion (no-embedding recall) is wired on
 		// unconditionally: this is a local-model agent with no per-call
 		// cost, and the goal is to keep recall accurate as history grows
@@ -1243,7 +1259,7 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 
 	// Get model configuration
 	model := params.Agent.Model()
-	maxTokens := effectiveMaxTokens(model.ModelInfo)
+	maxTokens := effectiveMaxTokens(model.ModelInfo, c.cfg.Config().Options.MaxSummarizeTokens)
 
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	if !ok {

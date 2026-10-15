@@ -336,13 +336,13 @@
         "name": {
           "type": "string"
         },
-        "context_window": {
+        "ctx_size": {
           "type": "integer"
         },
-        "default_max_tokens": {
+        "output_tokens": {
           "type": "integer"
         },
-        "max_output_tokens": {
+        "provider_max_output_tokens": {
           "type": "integer"
         },
         "default_reasoning_effort": {
@@ -374,6 +374,18 @@
         },
         "options": {
           "$ref": "#/$defs/ModelInfoOptions"
+        },
+        "context_window": {
+          "type": "integer",
+          "description": "Deprecated: use ctx_size"
+        },
+        "default_max_tokens": {
+          "type": "integer",
+          "description": "Deprecated: use output_tokens"
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "description": "Deprecated: use provider_max_output_tokens"
         }
       },
       "additionalProperties": false,
@@ -560,6 +572,11 @@
           "type": "boolean",
           "description": "Include the Read category in the [Session Facts] block. Off by default: lowest signal and the longest list",
           "default": false
+        },
+        "max_summarize_tokens": {
+          "type": "integer",
+          "description": "Compaction threshold in tokens (system prompt + tool schemas + history). 0 derives it from the context window (62% at or below 64k",
+          "default": 0
         }
       },
       "additionalProperties": false,

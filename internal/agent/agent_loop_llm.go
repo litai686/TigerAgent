@@ -630,7 +630,7 @@ stepLoop:
 		// output. committedTokens includes recall, so the total input is
 		// accurately measured.
 		if cw := int64(largeModel.ModelInfo.ContextWindow); cw != 0 {
-			limit := contextLimit(cw)
+			limit := a.summarizeLimit(cw)
 			if committedTokens > limit {
 				slog.Debug("Loop guard summarize trigger",
 					"step", stepIdx+1, "committed", committedTokens,
@@ -665,7 +665,6 @@ stepLoop:
 			Temperature:      call.Temperature,
 			TopP:             call.TopP,
 			TopK:             call.TopK,
-			MaxTokens:        maxOutputTokens,
 			FrequencyPenalty: call.FrequencyPenalty,
 			PresencePenalty:  call.PresencePenalty,
 			// Reasoning volume is governed by the user-selected effort
@@ -1794,7 +1793,7 @@ func (a *sessionAgent) recallContextForStep(
 	// than recallBudgetRatio of the window — recall is a supporting signal,
 	// not the payload.
 	cw := int64(largeModel.ModelInfo.ContextWindow)
-	limit := contextLimit(cw)
+	limit := a.summarizeLimit(cw)
 	budget := limit - committedTokens
 	if cap := int64(float64(cw) * recallBudgetRatio); cw > 0 && budget > cap {
 		budget = cap

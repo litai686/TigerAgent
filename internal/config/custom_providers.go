@@ -66,13 +66,25 @@ func (b *BackendModel) UnmarshalJSON(data []byte) error {
 		Name            string          `json:"name"`
 		Index           int64           `json:"index"`
 		ContextWindow   json.RawMessage `json:"context_window"`
+		CtxSize         json.RawMessage `json:"ctx_size"`
 		MaxOutputTokens json.RawMessage `json:"max_output_tokens"`
+		ProviderMaxOut  json.RawMessage `json:"provider_max_output_tokens"`
 		SupportsImages  bool            `json:"supports_images"`
 		BaseURL         string          `json:"base_url"`
 		APIKey          string          `json:"api_key"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
+	}
+	// The pool still ships the field names this struct started with; the
+	// unified names (ctx_size, provider_max_output_tokens) win when a pool
+	// publishes them — but only when they parse, otherwise a malformed new
+	// key would reject an entry the legacy key made perfectly valid.
+	if _, err := parseJSONInt64(raw.CtxSize); len(raw.CtxSize) > 0 && err == nil {
+		raw.ContextWindow = raw.CtxSize
+	}
+	if _, err := parseJSONInt64(raw.ProviderMaxOut); len(raw.ProviderMaxOut) > 0 && err == nil {
+		raw.MaxOutputTokens = raw.ProviderMaxOut
 	}
 	cw, err := parseJSONInt64(raw.ContextWindow)
 	if err != nil {

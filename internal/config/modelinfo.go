@@ -1,5 +1,7 @@
 package config
 
+import "encoding/json"
+
 // ModelInfo describes a single model's capabilities and pricing. It is the
 // config-driven replacement for the previous catwalk.Model metadata: instead
 // of being fetched from an embedded/remote vendor catalog, every field is
@@ -14,17 +16,24 @@ type ModelInfo struct {
 	// Name is a human-readable label for UI display.
 	Name string `json:"name,omitempty"`
 
-	// ContextWindow is the total token window (prompt + completion).
-	ContextWindow int64 `json:"context_window,omitempty"`
-	// DefaultMaxTokens caps a single response when the user does not set one.
-	DefaultMaxTokens int64 `json:"default_max_tokens,omitempty"`
+	// ContextWindow is the total token window (prompt + completion). The
+	// config key is ctx_size; the older context_window is still accepted.
+	ContextWindow int64 `json:"ctx_size,omitempty"`
+	// DefaultMaxTokens is the model's output-token budget (config key
+	// output_tokens; the older default_max_tokens is still accepted). Zero
+	// means "derive it": the room left in the window once the compaction
+	// threshold (options.max_summarize_tokens) is respected. The value is
+	// informational — requests never carry max_tokens, so it cannot bound what
+	// the provider generates (it is surfaced in the step log).
+	DefaultMaxTokens int64 `json:"output_tokens,omitempty"`
 	// MaxOutputTokens is the hard ceiling on a single response's length for
-	// this model, as enforced by the provider. Requests never derive
-	// max_tokens in code — only default_max_tokens (when set) is sent,
-	// clamped to this ceiling so a misconfigured value is not rejected by
-	// the API; when both are unset the parameter is omitted and the
-	// provider's own default applies.
-	MaxOutputTokens int64 `json:"max_output_tokens,omitempty"`
+	// this model, as enforced by the provider. It is metadata, not a user
+	// setting: requests never derive max_tokens from it, DefaultMaxTokens is
+	// only clamped to it so a misconfigured value is not rejected by the API;
+	// when both are unset the parameter is omitted and the provider's own
+	// default applies. Both provider_max_output_tokens and the older
+	// max_output_tokens are accepted.
+	MaxOutputTokens int64 `json:"provider_max_output_tokens,omitempty"`
 	// DefaultReasoningEffort is the provider's default reasoning level
 	// (e.g. "low"/"medium"/"high" for OpenAI reasoning models).
 	DefaultReasoningEffort string `json:"default_reasoning_effort,omitempty"`
@@ -57,6 +66,38 @@ type ModelInfo struct {
 
 	// Options carries provider-specific extensions.
 	Options ModelInfoOptions `json:"options,omitempty"`
+
+	// The three fields below are the pre-unification spellings. They exist as
+	// real fields for one release so the generated JSON schema stays valid for
+	// a config written by a desktop build that still dual-writes them. They are
+	// never written back: they stay empty unless the input carried them.
+	LegacyContextWindow    int64 `json:"context_window,omitempty" jsonschema:"description=Deprecated: use ctx_size"`
+	LegacyDefaultMaxTokens int64 `json:"default_max_tokens,omitempty" jsonschema:"description=Deprecated: use output_tokens"`
+	LegacyMaxOutputTokens  int64 `json:"max_output_tokens,omitempty" jsonschema:"description=Deprecated: use provider_max_output_tokens"`
+}
+
+// UnmarshalJSON accepts the current keys (ctx_size, output_tokens,
+// provider_max_output_tokens) and the names this struct used before the
+// vocabulary was unified (context_window, default_max_tokens,
+// max_output_tokens), so an existing admAgent.json keeps working unchanged.
+// A unified key wins only when it is non-zero: an explicit `"ctx_size": 0`
+// (or a legacy-only file) falls back to the deprecated spelling rather than
+// dropping a value the file does carry.
+func (m *ModelInfo) UnmarshalJSON(data []byte) error {
+	type plain ModelInfo
+	if err := json.Unmarshal(data, (*plain)(m)); err != nil {
+		return err
+	}
+	if m.ContextWindow == 0 {
+		m.ContextWindow = m.LegacyContextWindow
+	}
+	if m.DefaultMaxTokens == 0 {
+		m.DefaultMaxTokens = m.LegacyDefaultMaxTokens
+	}
+	if m.MaxOutputTokens == 0 {
+		m.MaxOutputTokens = m.LegacyMaxOutputTokens
+	}
+	return nil
 }
 
 // ModelInfoOptions holds provider-specific model options.

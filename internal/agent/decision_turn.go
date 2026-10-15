@@ -97,9 +97,9 @@ func (a *sessionAgent) runDecisionTurn(
 	for _, m := range messages {
 		submitted += approxTokenCount(m.RawText) + approxTokenCount(contentText(m.Content))
 	}
-	if cw := int64(largeModel.ModelInfo.ContextWindow); cw != 0 && submitted > contextLimit(cw) {
+	if cw := int64(largeModel.ModelInfo.ContextWindow); cw != 0 && submitted > a.summarizeLimit(cw) {
 		slog.Info("Decision turn: context over limit, deferring to summarize",
-			"session", call.SessionID, "model", modelID, "submitted", submitted, "limit", contextLimit(cw))
+			"session", call.SessionID, "model", modelID, "submitted", submitted, "limit", a.summarizeLimit(cw))
 		return nil, true, nil
 	}
 
@@ -114,10 +114,8 @@ func (a *sessionAgent) runDecisionTurn(
 		totalText   strings.Builder
 		lastParseEr error
 	)
-	var maxOutputTokens *int64
-	if call.MaxOutputTokens > 0 {
-		maxOutputTokens = &call.MaxOutputTokens
-	}
+	// max_output_tokens is internal only (never sent): the provider decides
+	// how much a decision turn may generate.
 	// Structured output is probed per request. It is also dropped for the
 	// remaining attempts when the provider rejects it: the llm client's own
 	// probe only recognises rejections that name the parameter, so a provider
@@ -145,7 +143,6 @@ func (a *sessionAgent) runDecisionTurn(
 			Temperature:      call.Temperature,
 			TopP:             call.TopP,
 			TopK:             call.TopK,
-			MaxTokens:        maxOutputTokens,
 			FrequencyPenalty: call.FrequencyPenalty,
 			PresencePenalty:  call.PresencePenalty,
 			// A decision turn must answer with exactly one JSON block and no

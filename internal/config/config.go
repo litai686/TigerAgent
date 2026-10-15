@@ -70,7 +70,7 @@ type SelectedModel struct {
 	ReasoningEffort string `json:"reasoning_effort,omitempty" jsonschema:"description=Reasoning effort level for OpenAI models that support it; none and off disable thinking when supported,enum=none,enum=low,enum=medium,enum=high,enum=off"`
 
 	// Used by anthropic models that can reason to indicate if the model should think.
-	Think bool `json:"think,omitempty" jsonschema:"description=Enable thinking mode for Anthropic models that support reasoning"`
+	Think    bool            `json:"think,omitempty" jsonschema:"description=Enable thinking mode for Anthropic models that support reasoning"`
 	Thinking *ThinkingConfig `json:"thinking,omitempty" jsonschema:"description=OpenAI-compatible thinking mode configuration"`
 
 	Temperature      *float64 `json:"temperature,omitempty" jsonschema:"description=Sampling temperature,minimum=0,maximum=1,example=0.7"`
@@ -290,6 +290,13 @@ type Options struct {
 	// FactBlockRead also lists the files the session read. Off by default:
 	// lowest-signal category and the longest list.
 	FactBlockRead bool `json:"fact_block_read,omitempty" jsonschema:"description=Include the Read category in the [Session Facts] block. Off by default: lowest signal and the longest list,default=false"`
+	// MaxSummarizeTokens is the compaction threshold, counted in committed
+	// tokens (system prompt + tool schemas + history + recall): the agent
+	// compacts first, then sends. Zero derives it from the model's window the
+	// way it always did (62% at or below 64k, 70% above). A value above the
+	// window's own derived guard is clamped to it, so it can only make
+	// compaction earlier.
+	MaxSummarizeTokens int64 `json:"max_summarize_tokens,omitempty" jsonschema:"description=Compaction threshold in tokens (system prompt + tool schemas + history). 0 derives it from the context window (62% at or below 64k, 70% above),default=0"`
 }
 
 type MCPs map[string]MCPConfig

@@ -612,7 +612,9 @@ type SessionAgentCall struct {
 	// InlineFiles 当轮内联（wire-only）的图片附件（多模态主模型直接看图）；
 	// 不持久化，下轮不重放。由 coordinator 在 ingestAttachments 按
 	// ModelInfo.SupportsImages 生成。
-	InlineFiles      []fantasy.FilePart
+	InlineFiles []fantasy.FilePart
+	// MaxOutputTokens is internal only: logged with each step, never sent (no
+	// request carries max_tokens), so the provider decides its own length.
 	MaxOutputTokens  int64
 	Temperature      *float64
 	TopP             *float64
@@ -733,6 +735,9 @@ type sessionAgent struct {
 	// because concurrent sessions share this agent.
 	lastSummarizeMu sync.Mutex
 	lastSummarizeAt map[string]time.Time
+	// maxSummarizeTokens is the configured compaction threshold in committed
+	// tokens; 0 keeps the window-derived rule (see summarizeLimit).
+	maxSummarizeTokens int64
 
 	// guardSignals carries what the main loop learned when it tripped the
 	// pre-send guard for a session, so Run's re-queue step can tell a
@@ -810,6 +815,12 @@ type SessionAgentOptions struct {
 	// keeps project-memory syncs in one read-modify-write domain; nil creates a
 	// standalone store for direct/test SessionAgent construction.
 	ProjectStore *railctx.ProjectStore
+	// MaxSummarizeTokens is the compaction threshold in committed tokens
+	// (system prompt + tool schemas + history + recall). Zero keeps the
+	// window-derived rule; a configured value only makes compaction earlier
+	// (it is clamped to the window's own guard). See
+	// config.Options.MaxSummarizeTokens.
+	MaxSummarizeTokens int64
 	// Expander, when non-nil, enables LLM query expansion for Rail 3 recall
 	// (the no-embedding answer to paraphrase recall). Nil keeps the single
 	// query recall path and is the default.
@@ -900,7 +911,42 @@ func NewSessionAgent(
 		cancelMark:                csync.NewMap[string, uint64](),
 		lastSummarizeAt:           make(map[string]time.Time),
 		guardSignals:              make(map[string]compactionSignal),
+		maxSummarizeTokens:        opts.MaxSummarizeTokens,
 	}
+}
+
+// summarizeLimit is the compaction threshold in committed tokens: the
+// configured options.max_summarize_tokens when set, otherwise the
+// window-derived rule (contextLimit). It is what the pre-send guard and the
+// post-compaction closure check compare against.
+func (a *sessionAgent) summarizeLimit(cw int64) int64 {
+	if a.maxSummarizeTokens > 0 {
+		return a.maxSummarizeTokens
+	}
+	return contextLimit(cw)
+}
+
+// sizingContext is the window compaction sizes itself against. A configured
+// threshold is translated back into the window it implies, so every budget
+// derived from the window -- compaction target, tail budget, keep count,
+// summary/tool-result caps -- follows the threshold instead of contradicting
+// it (a target above the threshold would re-trip the guard immediately). A
+// threshold above the window's own guard is clamped to the real window, i.e.
+// it can only make compaction earlier.
+func (a *sessionAgent) sizingContext(model Model) int64 {
+	cw := int64(model.ModelInfo.ContextWindow)
+	if a.maxSummarizeTokens <= 0 || cw <= 0 {
+		return cw
+	}
+	ratio := contextLimitRatio
+	if cw <= smallContextWindow {
+		ratio = smallContextLimitRatio
+	}
+	scaled := int64(float64(a.maxSummarizeTokens) / ratio)
+	if scaled >= cw {
+		return cw
+	}
+	return scaled
 }
 
 // noteGuardTrip records that the main loop tripped the pre-send guard for a
@@ -1572,7 +1618,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	a.takeGuardSignal(call.SessionID)
 
 	var shouldSummarize bool
-	// Don't send MaxOutputTokens if 0 — some providers (e.g. LM Studio) reject it
+	// max_output_tokens is INTERNAL only: it feeds the step log (and any
+	// future budget math) but is never sent to the provider — the API decides
+	// how much to generate. Sending it exposed a derived cap (up to 30% of a
+	// 1M window) to APIs that reject values above their own ceiling.
 	var maxOutputTokens *int64
 	if call.MaxOutputTokens > 0 {
 		maxOutputTokens = &call.MaxOutputTokens
@@ -1973,7 +2022,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		}
 	}
 	recentCount, tailBudgetLimited := deriveKeepRecentCount(msgs, firstUserIdx,
-		largeModel.ModelInfo.ContextWindow, a.fixedRequestOverhead())
+		a.sizingContext(largeModel), a.fixedRequestOverhead())
 	if tailBudgetLimited {
 		// The count heuristic wanted to keep more messages than the token
 		// budget allows: the conversation carries one oversized message (a
@@ -1983,9 +2032,9 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		// cure is upstream (bound the size of a single message).
 		slog.Warn("Agent: kept tail truncated to the token budget; recent history carries an oversized message",
 			"session", sessionID,
-			"keep_by_count", deriveKeepRecent(largeModel.ModelInfo.ContextWindow, a.fixedRequestOverhead()),
+			"keep_by_count", deriveKeepRecent(a.sizingContext(largeModel), a.fixedRequestOverhead()),
 			"keep_by_budget", recentCount,
-			"budget_tokens", recentTailBudget(largeModel.ModelInfo.ContextWindow, a.fixedRequestOverhead()))
+			"budget_tokens", recentTailBudget(a.sizingContext(largeModel), a.fixedRequestOverhead()))
 	}
 	startCompress := firstUserIdx + 1
 	endCompress := len(msgs) - recentCount
@@ -2016,10 +2065,10 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	// room to work in, compaction becomes the dominant activity (the local-model
 	// runs compacted every ~4 steps, 15-70s each). Say so with the numbers, so
 	// "it keeps pausing to compress" has a visible cause.
-	if usable, short := contextWindowShortfall(largeModel.ModelInfo.ContextWindow, a.fixedRequestOverhead()); short {
+	if usable, short := contextWindowShortfall(a.sizingContext(largeModel), a.fixedRequestOverhead()); short {
 		slog.Warn("Agent: context window leaves a small work window; compaction will run often",
 			"session", sessionID,
-			"context_window", largeModel.ModelInfo.ContextWindow,
+			"context_window", a.sizingContext(largeModel),
 			"recommended_min", recommendedContextWindow,
 			"work_window_tokens", usable,
 			"fixed_overhead", a.fixedRequestOverhead(),
@@ -2038,7 +2087,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		}
 	}
 	compact := a.ctxMgr.CompactWithBudget(sessionID, oldMsgs,
-		deriveAnchorTokenBudget(largeModel.ModelInfo.ContextWindow), indexByID)
+		deriveAnchorTokenBudget(int64(largeModel.ModelInfo.ContextWindow)), indexByID)
 
 	// Prior summary messages are already once-compressed distillate. Feeding
 	// them through the LLM tiers again re-abstracts them on every cycle, so
@@ -2122,7 +2171,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 
 	tierRecentRatio := tierRatioRecent
 	tierOldRatio := tierRatioOld
-	summaryMax := deriveSummaryMaxTokens(largeModel.ModelInfo.ContextWindow)
+	summaryMax := deriveSummaryMaxTokens(a.sizingContext(largeModel))
 
 	// Cap the carried-forward distillate so the summary itself cannot push the
 	// next request over the guard. The summary competes for the SAME budget
@@ -2132,7 +2181,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	// messages) wins, because a summary is worthless without the turn in
 	// progress it is supposed to continue.
 	carryBudget := int64(summaryMax)
-	if tb := recentTailBudget(largeModel.ModelInfo.ContextWindow, a.fixedRequestOverhead()); carryBudget > tb {
+	if tb := recentTailBudget(a.sizingContext(largeModel), a.fixedRequestOverhead()); carryBudget > tb {
 		carryBudget = tb
 	}
 	if carryBudget < int64(summaryMax)/2 {
@@ -2252,7 +2301,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		// overhead (tool schemas + system prompt). Only the oldest
 		// dispensable recent steps are dropped, so the summary, task goal, and
 		// final turn survive.
-		postMsgs, postHistoryTokens = a.clampContextUnderLimit(ctx, postMsgs, postHistoryTokens, sessionID, largeModel.ModelInfo.ContextWindow, a.fixedRequestOverhead())
+		postMsgs, postHistoryTokens = a.clampContextUnderLimit(ctx, postMsgs, postHistoryTokens, sessionID, a.sizingContext(largeModel), a.fixedRequestOverhead())
 		// Post-compression request estimate: the conversation history that
 		// survives compression plus the fixed system prompt + prompt prefix +
 		// full tool-catalogue schemas every main-loop request carries. This
@@ -2279,7 +2328,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		// looping through another compaction that cannot help, and the user
 		// gets the real reason rather than a turn that silently stops
 		// (the "跑着跑着突然停了" symptom).
-		cw := largeModel.ModelInfo.ContextWindow
+		cw := a.sizingContext(largeModel)
 		if nextRequestTokens := currentSession.ContextTokens; nextRequestTokens > committedGuardLimit(cw) {
 			a.markCompactionOverGuard(sessionID)
 			slog.Error("Agent: compaction could not bring the context under the guard; the turn will end with this error",
@@ -2306,9 +2355,9 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			"anchors_chars", len(compact.Anchors),
 			"facts_chars", len(compact.Facts),
 			"carry_budget", carryBudget,
-			"tail_budget", recentTailBudget(largeModel.ModelInfo.ContextWindow, a.fixedRequestOverhead()),
+			"tail_budget", recentTailBudget(a.sizingContext(largeModel), a.fixedRequestOverhead()),
 			"tail_budget_limited", tailBudgetLimited,
-			"guard_limit", committedGuardLimit(largeModel.ModelInfo.ContextWindow),
+			"guard_limit", committedGuardLimit(a.sizingContext(largeModel)),
 			"context_tokens", currentSession.ContextTokens)
 	} else {
 		// Conservative fallback if we cannot recompute: keep the old behaviour

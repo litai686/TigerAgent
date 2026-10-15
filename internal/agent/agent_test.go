@@ -1223,6 +1223,33 @@ func TestToolResultCompressThresholdIsEager(t *testing.T) {
 		"still above the recall budget, so a recall result is never re-compressed")
 }
 
+// TestSummarizeLimitHonoursConfiguredThreshold pins options.max_summarize_tokens:
+// it replaces the window-derived guard, and compaction sizes itself against the
+// window that threshold implies — otherwise the derived target/tail budgets
+// would land above the threshold and re-trip it on the very next step.
+func TestSummarizeLimitHonoursConfiguredThreshold(t *testing.T) {
+	const cw = 128000
+	model := Model{ModelInfo: config.ModelInfo{ContextWindow: cw}}
+
+	a := &sessionAgent{}
+	require.Equal(t, contextLimit(cw), a.summarizeLimit(cw))
+	require.Equal(t, int64(cw), a.sizingContext(model))
+
+	// A threshold below the window's own guard is honoured: the sizing window
+	// maps back to it, so the derived budgets cannot land above the threshold.
+	a.maxSummarizeTokens = 50000
+	require.Equal(t, int64(50000), a.summarizeLimit(cw))
+	sized := a.sizingContext(model)
+	require.Less(t, sized, int64(cw))
+	require.InDelta(t, 50000, contextLimit(sized), 2,
+		"the sizing window maps back to the configured threshold")
+
+	// A threshold above the window's own guard cannot raise it: the window is
+	// the hard ceiling, so compaction can only be made earlier.
+	a.maxSummarizeTokens = 500000
+	require.Equal(t, int64(cw), a.sizingContext(model))
+}
+
 // TestCapsScaleAtRecommendedWindow pins the 128k tier: the 64k-class caps are
 // kept below it byte-for-byte, and windows at/above it get more room for the
 // summary and for compressed tool output (in-context detail = accuracy).
