@@ -59,6 +59,17 @@ type Manager struct {
 	// same rules as AnchorBudget: NewManagerWithStore enables it, the agent
 	// disables it when the user opts out via config.
 	FactBlock bool
+	// ProjectMemorySync reports whether a compaction may merge durable
+	// constraints/decisions into the cross-session project store. Nil means
+	// enabled. It is a callback rather than a bool because the manager — and
+	// the agent holding it — outlives individual config changes: the
+	// coordinator builds its agent once at startup, so a bool captured here
+	// would keep the startup value until the process restarted. Evaluating
+	// the live config per compaction makes options.project_memory_sync take
+	// effect on the very next compaction, including on the manual /summarize
+	// path, which reuses the cached agent. Disabling only stops new entries:
+	// the tier keeps rendering what is already stored.
+	ProjectMemorySync func() bool
 	// facts holds the per-session fact ledger, guarded by factsMu. Same
 	// lifecycle as anchors: one ledger per session, merged into every
 	// compaction and never shared across sessions.
@@ -204,7 +215,14 @@ func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, bu
 	// the project memory BEFORE budget trimming, so a constraint evicted
 	// from the session store still persists at the project level.
 	// Best-effort: a failed persist must never break a summarization step.
-	_ = m.Project.Sync(anchors.All())
+	// options.project_memory_sync=false turns the auto-extraction off: this
+	// compaction adds nothing to the project memory, while entries already
+	// stored keep being rendered into every turn (ProjectRender is untouched).
+	// Evaluated here, not at construction, so flipping the switch applies to
+	// the next compaction even though the agent (and this manager) is cached.
+	if m.ProjectMemorySync == nil || m.ProjectMemorySync() {
+		_ = m.Project.Sync(anchors.All())
+	}
 	// Prevent unbounded anchor accumulation across many summarizations.
 	// The default 512 tokens (~2KB of stored anchors) per session is
 	// generous for any realistic session; the lowest-salience facts drop

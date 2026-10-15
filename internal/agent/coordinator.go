@@ -560,6 +560,15 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 	if opts.FactBlockRead && c.filetracker != nil {
 		readFiles = c.filetracker.ListReadFiles
 	}
+	// Project-memory sync is read through a callback, not a captured value:
+	// this agent is built once per coordinator and reused by every run and by
+	// the manual /summarize path, so a bool snapshot here would ignore
+	// options.project_memory_sync until the server restarted. Reading the live
+	// store makes /config/set (which reloads it) apply to the next compaction.
+	projectMemorySync := func() bool {
+		o := c.cfg.Config().Options
+		return o.ProjectMemorySync == nil || *o.ProjectMemorySync
+	}
 	result := NewSessionAgent(SessionAgentOptions{
 		Model:                     model,
 		SystemPromptPrefix:        cmp.Or(providerCfg.SystemPromptPrefix, ""),
@@ -570,6 +579,7 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 		ContextDataDir:            opts.DataDirectory,
 		ProjectStore:              c.projectStore,
 		FactBlock:                 opts.FactBlock == nil || *opts.FactBlock,
+		ProjectMemorySync:         projectMemorySync,
 		ReadFiles:                 readFiles,
 		MaxSummarizeTokens:        opts.MaxSummarizeTokens,
 		// LLM query expansion (no-embedding recall) is wired on

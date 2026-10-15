@@ -290,6 +290,12 @@ type Options struct {
 	// FactBlockRead also lists the files the session read. Off by default:
 	// lowest-signal category and the longest list.
 	FactBlockRead bool `json:"fact_block_read,omitempty" jsonschema:"description=Include the Read category in the [Session Facts] block. Off by default: lowest signal and the longest list,default=false"`
+	// ProjectMemorySync controls whether each compaction syncs its durable
+	// anchors (constraints/decisions) into the cross-session project memory.
+	// On by default: surviving session boundaries is the whole point of that
+	// tier. Turning it off keeps existing entries injected into every turn
+	// but stops a compaction from adding new ones.
+	ProjectMemorySync *bool `json:"project_memory_sync,omitempty" jsonschema:"description=Sync durable constraints and decisions into the cross-session project memory during compaction. Existing entries stay injected when disabled. Default true,default=true"`
 	// MaxSummarizeTokens is the compaction threshold, counted in committed
 	// tokens (system prompt + tool schemas + history + recall): the agent
 	// compacts first, then sends. Zero derives it from the model's window the

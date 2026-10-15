@@ -105,6 +105,48 @@ func TestManagerCompactSyncsProjectMemory(t *testing.T) {
 	require.Contains(t, m2.ProjectRender(), "never edit the crush source directory")
 }
 
+// TestManagerCompactSkipsProjectMemorySync: options.project_memory_sync=false
+// must stop a compaction from persisting new entries, while entries already
+// stored keep being rendered into every turn. The session-scoped Rail 0
+// anchor is unaffected: only the cross-session sync is gated.
+func TestManagerCompactSkipsProjectMemorySync(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManager()
+	m.Project = NewProjectStore(dir)
+	m.ProjectMemorySync = func() bool { return false }
+
+	m.Compact("session-a", []message.Message{{
+		ID:   "u1",
+		Role: message.User,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "You must never edit the crush source directory."},
+		},
+	}})
+
+	require.Equal(t, 0, m.Project.Len(), "sync disabled: nothing may be persisted")
+	require.NotContains(t, m.ProjectRender(), "never edit the crush source directory")
+	require.NoFileExists(t, filepath.Join(dir, projectMemoryFile),
+		"a disabled sync must not even create the file")
+	require.Greater(t, m.AnchorsFor("session-a").Len(), 0,
+		"the session-scoped Rail 0 anchor must still be extracted")
+
+	// Re-enabling sync persists on the next compaction, and disabling again
+	// only stops new entries — what is stored keeps being injected.
+	m.ProjectMemorySync = func() bool { return true }
+	m.Compact("session-a", []message.Message{{
+		ID:   "u2",
+		Role: message.User,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "You must never edit the crush source directory."},
+		},
+	}})
+	require.Contains(t, m.ProjectRender(), "never edit the crush source directory")
+
+	m.ProjectMemorySync = func() bool { return false }
+	require.Contains(t, m.ProjectRender(), "never edit the crush source directory",
+		"existing entries keep being rendered while the sync is off")
+}
+
 // TestCompactToBudgetEvictsToRail3: anchors squeezed out by the session
 // budget are downgraded into the Rail 3 archive (recallable), not dropped.
 func TestCompactToBudgetEvictsToRail3(t *testing.T) {

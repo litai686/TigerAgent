@@ -808,6 +808,12 @@ type SessionAgentOptions struct {
 	// touched, commits, archived #N refs) on summaries. Code-extracted and
 	// bounded, so it is on by default where the option is resolved.
 	FactBlock bool
+	// ProjectMemorySync mirrors options.project_memory_sync: false stops each
+	// compaction from merging new constraints/decisions into the cross-session
+	// project memory. Entries already stored keep being rendered. Nil means
+	// enabled. Coordinators pass a callback that reads the live config, so a
+	// config change reaches the already-built agent's compactions.
+	ProjectMemorySync func() bool
 	// ReadFiles lists the files a session read; nil leaves the Read category
 	// out of the fact block (opt-in).
 	ReadFiles func(ctx context.Context, sessionID string) ([]string, error)
@@ -862,6 +868,7 @@ func newContextManager(dataDir string, projectStore *railctx.ProjectStore) *rail
 func buildContextManager(opts SessionAgentOptions) *railctx.Manager {
 	mgr := newContextManager(opts.ContextDataDir, opts.ProjectStore)
 	mgr.FactBlock = opts.FactBlock
+	mgr.ProjectMemorySync = opts.ProjectMemorySync
 	if opts.Expander != nil {
 		mgr.SetExpander(opts.Expander)
 	}
