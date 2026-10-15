@@ -129,7 +129,13 @@ const compactionHeadroomRatio = 0.85
 // of ~36%, which is the difference between compacting every few steps and
 // every dozen. The summary / tool-result caps below scale up at this point —
 // small windows keep their previous behaviour exactly.
-const recommendedContextWindow = 128 * 1024
+//
+// The number is 128000, not 128KiB (131072): a model advertised as "128k" is
+// configured with 128000, and the KiB boundary excluded exactly that case
+// (field log: cw=128000 → guard 89600 kept the small caps and raised no
+// shortfall, so the window the design treats as its minimum got none of the
+// extra headroom and none of the diagnosis).
+const recommendedContextWindow = 128_000
 
 // summaryMaxTokensCapSmall / Large: the summary output cap before and at/after
 // recommendedContextWindow (see deriveSummaryMaxTokens).
@@ -140,6 +146,13 @@ const (
 	toolResultMaxTokensCapSmall = 2000
 	toolResultMaxTokensCapLarge = 3000
 )
+
+// toolResultCompressThresholdCap bounds the ingress-compression trigger on very
+// large windows (see deriveToolResultCompressThreshold): 6% of a 1M-token
+// window is 60k, which lets a single oversized tool result through exactly
+// where it costs the most. It stays well above recallToolTokenBudget so a
+// recall result is never re-compressed.
+const toolResultCompressThresholdCap = 12_000
 
 // minUsableWorkWindow is the work space (tokens) a compaction should leave
 // under the guard for the agent to actually work in. Below it compaction is
@@ -325,10 +338,32 @@ func recentTailBudget(cw, fixedOverhead int64) int64 {
 	budget := compactionTargetBudget(cw, fixedOverhead)
 	budget -= int64(deriveSummaryMaxTokens(cw)) * 2
 	budget -= fixedOverhead / 20 // same margin the clamp reserves
+	// The tail also must not eat the work window a compaction exists to leave.
+	// Sized up to the clamp's own limit it lands the next request right under
+	// the guard: the field log shows the tail growing 1.9k → 16.6k across four
+	// compactions while the landing point rose 19k → 36k, i.e. a compaction
+	// every few steps. Reserve that window here as well.
+	if window := usableRequestBudget(cw, fixedOverhead) -
+		int64(deriveSummaryMaxTokens(cw))*2 - reservedWorkWindow(cw, fixedOverhead); window < budget {
+		budget = window
+	}
 	if budget < 512 {
 		budget = 512
 	}
 	return budget
+}
+
+// reservedWorkWindow is how much of the usable budget the verbatim tail leaves
+// for the run itself: minUsableWorkWindow where the window can afford it, and
+// at most half the usable budget where it cannot (a 64k window cannot hold 25k
+// of work space next to a ~23k fixed cost — the window-size warning reports
+// that case separately).
+func reservedWorkWindow(cw, fixedOverhead int64) int64 {
+	half := usableRequestBudget(cw, fixedOverhead) / 2
+	if half < minUsableWorkWindow {
+		return half
+	}
+	return minUsableWorkWindow
 }
 
 // dedupeSummaryDigest collapses repeated lines in a summary digest. It returns
@@ -493,7 +528,9 @@ func deriveToolResultMaxTokens(cw int64) int {
 //
 // The floor is 2000 rather than lower so it always stays ABOVE the recall
 // tool's result budget (recallToolTokenBudget): a recall result must never be
-// large enough to be re-fed to the compressor.
+// large enough to be re-fed to the compressor. The ceiling stops the trigger
+// from scaling away on huge windows (6% of 1M = 60k): the field log shows a
+// 25.6k-token fetch result entering the context untouched on a 1M-window model.
 func deriveToolResultCompressThreshold(cw int64) int {
 	if cw <= 0 {
 		cw = 65536
@@ -501,6 +538,9 @@ func deriveToolResultCompressThreshold(cw int64) int {
 	t := int(float64(cw) * 0.06)
 	if t < 2000 {
 		t = 2000
+	}
+	if t > toolResultCompressThresholdCap {
+		t = toolResultCompressThresholdCap
 	}
 	return t
 }

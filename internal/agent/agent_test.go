@@ -1123,6 +1123,17 @@ func TestRecentTailBudgetLeavesRoomForTheSummary(t *testing.T) {
 	require.Less(t, budget, committedGuardLimit(cw)-16381,
 		"the tail budget must reserve room for the summary and the clamp margin")
 	require.Greater(t, budget, int64(512), "the floor keeps the tail usable on tiny windows")
+
+	// The tail must also leave the work window behind: sized up to the clamp's
+	// own limit it lands the next request right under the guard and compaction
+	// runs every few steps (field log: tail 1.9k → 16.6k while the landing
+	// point rose 19k → 36k across four compactions).
+	left := func(cw int64) int64 {
+		return usableRequestBudget(cw, 16381) - int64(deriveSummaryMaxTokens(cw))*2 - recentTailBudget(cw, 16381)
+	}
+	require.GreaterOrEqual(t, left(cw), reservedWorkWindow(cw, 16381))
+	require.GreaterOrEqual(t, left(int64(recommendedContextWindow)), int64(minUsableWorkWindow),
+		"on the target window the whole work window survives the tail")
 }
 
 // TestCompactionTargetLeavesAWorkWindow pins the anti-thrash target: a
@@ -1204,6 +1215,12 @@ func TestToolResultCompressThresholdIsEager(t *testing.T) {
 	require.Equal(t, 3840, deriveToolResultCompressThreshold(64000))
 	require.Equal(t, 2000, deriveToolResultCompressThreshold(8000), "floor keeps tiny windows sane")
 	require.GreaterOrEqual(t, deriveToolResultCompressThreshold(8000), recallToolTokenBudget)
+
+	// Ceiling: 6% of a 1M-token window is 60k, which let a 25.6k-token tool
+	// result enter the context untouched on a huge-window model.
+	require.Equal(t, toolResultCompressThresholdCap, deriveToolResultCompressThreshold(1_000_000))
+	require.Greater(t, deriveToolResultCompressThreshold(1_000_000), recallToolTokenBudget,
+		"still above the recall budget, so a recall result is never re-compressed")
 }
 
 // TestCapsScaleAtRecommendedWindow pins the 128k tier: the 64k-class caps are
@@ -1213,6 +1230,12 @@ func TestCapsScaleAtRecommendedWindow(t *testing.T) {
 	// Below the recommended window: unchanged from the 64k-era behaviour.
 	require.Equal(t, 3072, deriveSummaryMaxTokens(64000))
 	require.Equal(t, 1920, deriveToolResultMaxTokens(64000)) // 3% of 64k, under the small cap
+
+	// The field case this boundary exists for: a model advertised as "128k" is
+	// configured with 128000, and it must get the larger caps — the KiB
+	// boundary (131072) missed exactly that window.
+	require.Equal(t, summaryMaxTokensCapLarge, deriveSummaryMaxTokens(128000))
+	require.Equal(t, toolResultMaxTokensCapLarge, deriveToolResultMaxTokens(128000))
 
 	// At and above it: the larger caps apply (still bounded).
 	require.Equal(t, summaryMaxTokensCapLarge, deriveSummaryMaxTokens(int64(recommendedContextWindow)))
