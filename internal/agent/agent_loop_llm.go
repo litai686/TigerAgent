@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/admAgent/admAgent/internal/agent/notify"
 	"github.com/admAgent/admAgent/internal/agent/tools"
@@ -108,11 +109,11 @@ func stepCapError(stepIdx int, loopErr error, summarize bool, ctxErr error) erro
 	return errStepCap
 }
 
-// outputDegradationWindowChars is the size of the trailing window the
+// outputDegradationWindowBytes is the size of the trailing window the
 // degradation detector compares against earlier output to spot a verbatim
-// repeat (the model echoing itself). A 2048-char exact repeat is almost always
+// repeat (the model echoing itself). A 2048-byte exact repeat is almost always
 // a genuine loop.
-const outputDegradationWindowChars = 2048
+const outputDegradationWindowBytes = 2048
 
 // maxReasoningOverrunRetries is how many times a single turn may recover from
 // a reasoning overrun (soft-cap trip or a max_tokens truncation with zero
@@ -132,16 +133,6 @@ const maxStreamInterruptRetries = 2
 // thinking…" instead of looking frozen on multi-minute silent generations.
 const thinkingNotifyInterval = 60 * time.Second
 
-// emptyTextNudgeAfter is how long a step may stream reasoning with zero
-// usable output before the loop aborts it and retries with a nudge. It
-// bounds the degenerate "all output goes to thinking" case that otherwise
-// renders as an endless blank bubble (e.g. a thinking model on an oversized
-// long context). Generous on purpose: legitimate deep thinking regularly
-// takes well over a minute before the first text token, and most providers'
-// per-turn reasoning caps land comfortably below this value (so reaching it
-// almost always means the model is genuinely stuck, not still thinking).
-const emptyTextNudgeAfter = 300 * time.Second
-
 // Discard-notice tokens published on the TypeAgentThinking channel whenever the
 // loop drops a step's partial output and retries that step. They are stable
 // classifier keys: interactive clients map them to localized copy so the user
@@ -154,39 +145,24 @@ const emptyTextNudgeAfter = 300 * time.Second
 // different brokers, so the order is not guaranteed.
 const (
 	// discardReasoningOverrun: the step exceeded its reasoning/verbatim-loop
-	// budget (reasoningOverrunThreshold), or burned its whole output budget
+	// budget (reasoningOverrunMaxTokens), or burned its whole output budget
 	// (max_tokens) on reasoning — no text and no tool call either way.
 	discardReasoningOverrun = "discard_reasoning_overrun"
-	// discardReasoningTimeout: the step streamed reasoning with no visible
-	// output for emptyTextNudgeAfter.
-	discardReasoningTimeout = "discard_reasoning_timeout"
 	// discardStreamInterrupted: the provider's SSE stream was cut
 	// mid-generation and the partial step was discarded.
 	discardStreamInterrupted = "discard_stream_interrupted"
 )
 
-// reasoningOverrunThreshold maps the reasoning effort applied to this run to
-// the maximum chars of output (reasoning + text) a single step may stream
-// without a usable result. This is a SOFT limit: tripping it aborts the step
-// and retries once with a wire-only nudge instead of killing the turn (the
-// former hard 32768 cap mis-killed legitimate CJK long reasoning, ≈1 token
-// per char). It exists as the local backstop for providers that ignore the
+// reasoningOverrunMaxTokens is the maximum output (reasoning + text) a single
+// step may stream without a usable result, in ESTIMATED tokens — see
+// outputDegradationDetector.tokens, which bills ~4 ASCII bytes or one non-ASCII
+// rune as one token. This is a SOFT limit: tripping it aborts the step and
+// retries with a wire-only nudge instead of killing the turn (the former hard
+// 32768-char cap mis-killed legitimate CJK long reasoning, ≈1 token per char).
+// It exists as the local backstop for providers that ignore the
 // reasoning_effort request parameter: without it such a model would burn its
 // whole output budget on reasoning before the provider truncates.
-func reasoningOverrunThreshold(effort string) int {
-	switch effort {
-	case "low":
-		return 16384
-	case "medium":
-		return 32768
-	case "high", "max":
-		return 65536
-	default:
-		// Empty/unknown (non-reasoning model or parameter omitted): keep a
-		// generous guard so a runaway generation is still bounded.
-		return 65536
-	}
-}
+const reasoningOverrunMaxTokens = 120000
 
 // crossTurnAnchorCompensation estimates the tokens the persisted context
 // anchor cannot have seen when a new turn seeds from it: the previous turn's
@@ -255,15 +231,30 @@ func isMutatingToolName(name string) bool {
 
 // outputDegradationDetector watches a single step's streamed output and reports
 // when it has become degenerate: the model keeps emitting output yet never
-// reaches a usable result (past the soft maxChars budget), or its recent output
-// is a verbatim repeat of what it already produced. usableResult should be true
-// the moment the step yields text or starts a tool call, which suppresses
-// detection so legitimate long answers are never aborted.
+// reaches a usable result (past the soft token budget), or its recent output is
+// a verbatim repeat of what it already produced. usableResult should be true the
+// moment the step yields text or starts a tool call, which suppresses detection
+// so legitimate long answers are never aborted.
 type outputDegradationDetector struct {
 	buf strings.Builder
-	// maxChars is the soft reasoning budget for this step (0 = unbounded);
-	// see reasoningOverrunThreshold.
-	maxChars int
+	// asciiBytes/wideRunes accumulate the step's output for the token estimate
+	// (see tokens). The buffer stays byte-oriented because the verbatim-repeat
+	// window below slices it by byte offset.
+	asciiBytes int
+	wideRunes  int
+	// maxTokens is the soft reasoning budget for this step (0 = unbounded);
+	// see reasoningOverrunMaxTokens.
+	maxTokens int
+}
+
+// tokens estimates how many tokens the step has streamed so far, using the same
+// cheap heuristic as approxTokenCount (~4 ASCII bytes per token) extended to
+// non-ASCII text: a CJK rune is 3 bytes but ≈1 token, so a plain bytes/4 count
+// would undercount a Chinese reasoning stream roughly 3x. The counters are
+// accumulated per chunk and divided only here, so a stream of tiny deltas does
+// not round itself away.
+func (d *outputDegradationDetector) tokens() int {
+	return d.asciiBytes/4 + d.wideRunes
 }
 
 // feed appends a chunk of newly streamed output (reasoning or text). usable
@@ -275,17 +266,25 @@ func (d *outputDegradationDetector) feed(chunk string, usable bool) bool {
 		// producing output. Stop tracking so a long preamble of reasoning
 		// cannot carry over and trip the checks later.
 		d.buf.Reset()
+		d.asciiBytes, d.wideRunes = 0, 0
 		return false
 	}
 	d.buf.WriteString(chunk)
-	n := d.buf.Len()
-	if d.maxChars > 0 && n >= d.maxChars {
+	for _, r := range chunk {
+		if r < utf8.RuneSelf {
+			d.asciiBytes++
+		} else {
+			d.wideRunes++
+		}
+	}
+	if d.maxTokens > 0 && d.tokens() >= d.maxTokens {
 		return true
 	}
-	if n >= 2*outputDegradationWindowChars {
+	n := d.buf.Len()
+	if n >= 2*outputDegradationWindowBytes {
 		s := d.buf.String()
-		win := s[n-outputDegradationWindowChars:]
-		prefix := s[:n-outputDegradationWindowChars]
+		win := s[n-outputDegradationWindowBytes:]
+		prefix := s[:n-outputDegradationWindowBytes]
 		if strings.Contains(prefix, win) {
 			return true
 		}
@@ -481,9 +480,8 @@ func (a *sessionAgent) runMainLoopWithLLM(
 		projectBlock = a.ctxMgr.ProjectRender()
 	}
 
-	// Reasoning-effort plumbing: resolved once per turn, sent with every
-	// request, and used to size the per-step soft reasoning budget below.
-	// reasoningOverrunRetries counts nudge recoveries from a reasoning
+	// Reasoning-effort plumbing: resolved once per turn and sent with every
+	// request. reasoningOverrunRetries counts nudge recoveries from a reasoning
 	// overrun (soft-cap trip or max_tokens truncation with zero output).
 	reasoningEffort := effectiveReasoningEffort(largeModel)
 	reasoningOverrunRetries := 0
@@ -684,21 +682,18 @@ stepLoop:
 		var stepText strings.Builder
 		// Per-step output-degradation watchdog. It accumulates the step's
 		// streamed output (reasoning + text) and trips when the model exceeds
-		// its effort-sized soft reasoning budget or verbatim-repeats itself
-		// without producing anything usable. The handlers below feed it and
-		// abort the stream with errOutputDegraded when it fires (see the
-		// client.Stream handling further down), which triggers a nudge retry.
-		det := &outputDegradationDetector{maxChars: reasoningOverrunThreshold(reasoningEffort)}
+		// its soft reasoning budget or verbatim-repeats itself without
+		// producing anything usable. The handlers below feed it and abort the
+		// stream with errOutputDegraded when it fires (see the client.Stream
+		// handling further down), which triggers a nudge retry.
+		det := &outputDegradationDetector{maxTokens: reasoningOverrunMaxTokens}
 
-		// No-visible-output watchdog state for this step: stepStart anchors
-		// the timing checks, thinkingNotifyAt throttles TypeAgentThinking
-		// publishes, emptyTextNudged guarantees the abort+nudge fires at
-		// most once per step attempt, degradeByTimeout records which of the
-		// two abort reasons fired so the discard notice names the right one.
+		// No-visible-output bookkeeping for this step: stepStart anchors the
+		// elapsed-time note and thinkingNotifyAt throttles the TypeAgentThinking
+		// publishes. The step is never aborted on a timer — a model may think
+		// for as long as it needs; only the char budget above bounds it.
 		stepStart := time.Now()
 		thinkingNotifyAt := stepStart
-		emptyTextNudged := false
-		degradeByTimeout := false
 		// notifyThinking publishes a "still thinking" event for interactive
 		// clients when a step has been reasoning without visible output for
 		// at least thinkingNotifyInterval. Non-blocking and lossy by design.
@@ -721,25 +716,14 @@ stepLoop:
 					return errOutputDegraded
 				}
 				// The model is emitting reasoning but no text or tool call
-				// yet. Periodically reassure the UI, and once the step has
-				// spun past emptyTextNudgeAfter abort it so the loop retries
-				// with a nudge (the retry path discards the reasoning-only
-				// message; see errOutputDegraded handling). This bounds the
-				// "all output goes to thinking" blank-bubble case.
+				// yet. Periodically reassure the UI; a step is never aborted on
+				// elapsed time, so the model may keep thinking until it either
+				// produces something usable or trips the token budget above.
 				if stepText.Len() == 0 && len(stepToolCallOrder) == 0 {
 					if elapsed := time.Since(stepStart); elapsed >= thinkingNotifyInterval &&
 						time.Since(thinkingNotifyAt) >= thinkingNotifyInterval {
 						thinkingNotifyAt = time.Now()
 						notifyThinking()
-					}
-					if !emptyTextNudged && time.Since(stepStart) >= emptyTextNudgeAfter {
-						emptyTextNudged = true
-						degradeByTimeout = true
-						slog.Warn("Agent loop: step streamed reasoning with no visible output, retrying with nudge",
-							"step", stepIdx+1, "model", modelID,
-							"elapsed", time.Since(stepStart).Truncate(time.Second),
-							"reasoning_chars", det.buf.Len())
-						return errOutputDegraded
 					}
 				}
 				return a.messages.Update(genCtx, **currentAssistant)
@@ -894,20 +878,17 @@ stepLoop:
 				}
 				if reasoningOverrunRetries < maxReasoningOverrunRetries {
 					reasoningOverrunRetries++
-					// Tell interactive clients which of the two reasons fired so the
-					// vanishing bubble is explained. Only on a real retry: this is
-					// the branch that regenerates, the exhausted one ends the turn.
-					discardReason := discardReasoningOverrun
-					if degradeByTimeout {
-						discardReason = discardReasoningTimeout
-					}
-					a.notifyDiscard(call, discardReason)
+					// Tell interactive clients why the bubble vanished. Only on a
+					// real retry: the exhausted branch below ends the turn with an
+					// error instead of regenerating.
+					a.notifyDiscard(call, discardReasoningOverrun)
 					slog.Warn("Agent loop: detected output degradation, retrying with nudge",
 						"attempt", reasoningOverrunRetries,
 						"step", stepIdx+1, "model", modelID,
 						"reasoning_effort", reasoningEffort,
-						"budget_chars", det.maxChars,
-						"output_chars", det.buf.Len(),
+						"budget_tokens", det.maxTokens,
+						"est_output_tokens", det.tokens(),
+						"output_bytes", det.buf.Len(),
 						"text_bytes", stepText.Len(),
 						"tool_calls", len(stepToolCallOrder))
 					nudges = reasoningOverrunNudge()
@@ -917,8 +898,9 @@ stepLoop:
 					"attempts", reasoningOverrunRetries,
 					"step", stepIdx+1, "model", modelID,
 					"reasoning_effort", reasoningEffort,
-					"budget_chars", det.maxChars,
-					"output_chars", det.buf.Len(),
+					"budget_tokens", det.maxTokens,
+					"est_output_tokens", det.tokens(),
+					"output_bytes", det.buf.Len(),
 					"text_bytes", stepText.Len(),
 					"tool_calls", len(stepToolCallOrder))
 				loopErr = fmt.Errorf("model output degradation: the model kept streaming reasoning without producing any text or tool call after %d attempt(s); the task is left incomplete", reasoningOverrunRetries+1)
@@ -1697,8 +1679,8 @@ func emptyStopNudge() []llm.Message {
 // throws away the current step's partial output and retries it, so they can label
 // the vanishing bubble (and drop their own content-based fallback). Called on the
 // retry path only. token is one of the discardReasoningOverrun /
-// discardReasoningTimeout / discardStreamInterrupted constants declared next to
-// emptyTextNudgeAfter.
+// discardStreamInterrupted constants declared next to the discard-notice
+// block above.
 func (a *sessionAgent) notifyDiscard(call SessionAgentCall, token string) {
 	if call.NonInteractive || a.notify == nil {
 		return
