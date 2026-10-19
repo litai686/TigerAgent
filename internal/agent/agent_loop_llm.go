@@ -2357,6 +2357,19 @@ func buildLLMTools(agentTools []fantasy.AgentTool) []llm.Tool {
 	llmTools := make([]llm.Tool, 0, len(agentTools))
 	for _, t := range agentTools {
 		info := t.Info()
+		// Tools that bring their own complete schema (MCP servers) send it
+		// as-is: rebuilding from Parameters drops every sibling keyword their
+		// parameters depend on. See toolSchema in tools/mcp-tools.go.
+		if len(info.Schema) > 0 {
+			if schema, err := json.Marshal(info.Schema); err == nil {
+				llmTools = append(llmTools, llm.Tool{
+					Name:        info.Name,
+					Description: info.Description,
+					InputSchema: schema,
+				})
+				continue
+			}
+		}
 		params := info.Parameters
 		if params == nil {
 			params = map[string]any{}

@@ -13,7 +13,13 @@ type ToolInfo struct {
 	Description string         `json:"description"`
 	Parameters  map[string]any `json:"parameters"`
 	Required    []string       `json:"required"`
-	Parallel    bool           `json:"parallel"` // Whether this tool can run in parallel with other tools
+	// Schema, when set, is the tool's complete JSON Schema as supplied by its
+	// source (today only MCP servers fill it in). It travels to the wire
+	// unchanged, because rebuilding a schema from Parameters alone silently
+	// drops every sibling keyword: "$defs" (leaving "$ref" dangling),
+	// root-level "allOf"/"anyOf", "additionalProperties".
+	Schema   map[string]any `json:"schema,omitempty"`
+	Parallel bool           `json:"parallel"` // Whether this tool can run in parallel with other tools
 }
 
 // ToolCall represents a tool invocation, matching the fantasy pattern.
