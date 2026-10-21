@@ -47,7 +47,7 @@ const recallToolDescription = `Search this session's ARCHIVED history: content t
 Pick ONE action per call:
 - query: keyword search (e.g. "redis cache"), ranked; 5 results per page.
 - range: [from, to] — archived entries #from..#to in order, 20 per page (add page:2 for more).
-- expand: [N, ...] — the FULL untruncated text of those entries (max 5).
+- expand: [N, ...] — those entries' full text, capped at ~1200 tokens each (max 5). When an entry is longer, the result says so.
 
 #N is the session-global entry number shown in the summary's [Session Facts] block, in
 references like (#1253), and as "#N" in recall results. Use range/expand to read exactly
@@ -61,7 +61,7 @@ Results are historical snapshots and may be outdated; if they conflict with the 
 type RecallToolParams struct {
 	Query      string `json:"query,omitempty" description:"What to look for in the archived session history (topic, symbol, file path, error text, decision...)"`
 	Range      []int  `json:"range,omitempty" description:"[from, to]: read archived entries #from..#to in order, 20 per page. Use #N values from summary references."`
-	Expand     []int  `json:"expand,omitempty" description:"#N values whose full untruncated text to return (max 5). Use the numbers from summary references like (#1253)."`
+	Expand     []int  `json:"expand,omitempty" description:"#N values whose full text to return (max 5, ~1200 tokens each). Use the numbers from summary references like (#1253)."`
 	Page       int    `json:"page,omitempty" description:"Page number (1-based) for range results. Default 1."`
 	MaxResults int    `json:"max_results,omitempty" description:"Maximum number of archived entries a query returns (1-8, default 5)"`
 }

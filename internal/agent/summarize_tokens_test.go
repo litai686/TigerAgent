@@ -28,7 +28,7 @@ func TestEstimatePostSummarizePromptTokensIgnoresSummarizeInput(t *testing.T) {
 	postHistoryTokens := int64(6000) // roughly the post-compression history seen in the wild
 	schemaTok := int64(0)            // no tool catalogue wired in this unit test
 
-	got := a.estimatePostSummarizePromptTokens(postHistoryTokens, schemaTok)
+	got := a.estimatePostSummarizePromptTokens("s", postHistoryTokens, schemaTok)
 
 	want := postHistoryTokens +
 		schemaTok +

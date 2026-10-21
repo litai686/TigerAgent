@@ -393,6 +393,13 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// used any tool at all this run (actedThisRun stays false), because a stop
 	// after genuine tool use is a legitimate "summarize results" finish.
 	narrativeStopRetries := 0
+	// resumeNudges bounds the "resumed after a compaction, answered with a bare
+	// acknowledgement" recovery. A resume is mid-task by construction (the run
+	// was interrupted with tool calls pending), so a one-line "OK" is a false
+	// finish, not the final answer (field run: a 6-round request did one round,
+	// got compacted, then replied "OK" and ended the turn).
+	resumeNudges := 0
+	const maxResumeNudges = 1
 	// Incomplete-todo nudge budget, progress-aware: instead of a fixed
 	// lifetime allowance we count CONSECUTIVE nudges that produced no
 	// observable progress — no snapshotted todo got completed and no
@@ -589,6 +596,11 @@ stepLoop:
 			recalledTokens = approxTokenCount(recallBlock)
 			committedTokens += recalledTokens
 		}
+		// freshTokens is the heuristic sum before anchoring. Comparing it with
+		// the provider's real count is the only way to learn how far the
+		// estimator is off, which a post-compaction counter (no real usage to
+		// anchor to) then applies through estimatePostSummarizePromptTokens.
+		freshTokens := committedTokens
 		// Anchor the estimate to a ground-truth input token count (the previous
 		// step's real usage, or — at step 1 — the session's last persisted real
 		// context size) plus only the tokens appended since. The lossy char/4
@@ -822,6 +834,9 @@ stepLoop:
 				sessionLock.Unlock()
 
 				*currentSession = updatedSession
+				if !estimated {
+					a.recordEstimateScale(call.SessionID, freshTokens, updatedSession.ContextTokens)
+				}
 				a.sessions.UpdateRuntimeUsage(genCtx, call.SessionID, updatedSession.ContextTokens, updatedSession.Cost, updatedSession.EstimatedUsage)
 				// Anchor the next step's context-size estimate to this step's REAL
 				// input token count so the 70% overflow guard is not fooled by the
@@ -1198,6 +1213,13 @@ stepLoop:
 				slog.Warn("Agent loop: model repeatedly returned empty stop, ending turn with no output",
 					"attempts", emptyStopRetries, "model", modelID, "step", stepIdx+1)
 				endTurn = true
+			} else if call.summarizeResumes > 0 && !actedThisRun && resumeNudges < maxResumeNudges &&
+				isBareAcknowledgement(stepText.String()) {
+				resumeNudges++
+				slog.Warn("Agent loop: resumed after compaction stopped at an acknowledgement, nudging to continue",
+					"attempt", resumeNudges, "model", modelID, "step", stepIdx+1)
+				nudges = resumeContinuationNudge()
+				continue
 			} else if !isLikelyCodingTask(call.Prompt) && !session.HasIncompleteTodos(currentSession.Todos) {
 				// Non-coding prompts (e.g. "what's the weather?", "explain this
 				// concept") are expected to be answered in prose. Don't force a
@@ -1418,7 +1440,13 @@ stepLoop:
 			if !resp.IsError {
 				thr := deriveToolResultCompressThreshold(largeModel.ModelInfo.ContextWindow)
 				if est := approxTokenCount(resp.Content); est > int64(thr) {
-					if comp, cErr := a.compressToolResult(genCtx, resp.Content); cErr == nil && comp != "" {
+					// The gain check belongs here, not only inside
+					// compressToolResult: a single-line dump has no "bulk
+					// middle" to abstract, so that function returns the content
+					// unchanged — and tagging it "compressed" then claimed a
+					// saving that never happened (~3012→3012 tokens in the
+					// field). No reduction → deterministic truncation below.
+					if comp, cErr := a.compressToolResult(genCtx, resp.Content); cErr == nil && compressionReduces(resp.Content, comp) {
 						resp.Content = fmt.Sprintf("[compressed tool output, ~%d→%d tokens]\n%s",
 							est, approxTokenCount(comp), comp)
 						rawTokens = est
@@ -1668,6 +1696,28 @@ func isLikelyCodingTask(prompt string) bool {
 
 // emptyStopNudge builds the nudge sent when the model returns a fully empty
 // "stop" response (no text and no tool calls) and we want it to try again.
+// resumeContinuationNudge pushes a run that was interrupted by a compaction to
+// keep working. The summary lists the unfinished steps, so a bare
+// acknowledgement is a status line about the interruption, not an answer.
+func resumeContinuationNudge() []llm.Message {
+	return []llm.Message{{
+		Role: llm.RoleUser,
+		RawText: "Your previous turn was interrupted by context compaction and resumed from the summary. The task is NOT finished." +
+			" Continue with the next unfinished step now by calling the tool it needs; do not reply with a bare acknowledgement or status line.",
+	}}
+}
+
+// isBareAcknowledgement reports whether text is too short and unstructured to
+// be a real final answer ("OK", "Done", "已完成"). Used to catch a resumed run
+// that stops at an acknowledgement instead of continuing the task.
+func isBareAcknowledgement(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return false
+	}
+	return len([]rune(t)) <= 60 && !strings.Contains(t, "\n")
+}
+
 func emptyStopNudge() []llm.Message {
 	return []llm.Message{{
 		Role:    llm.RoleUser,

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/admAgent/admAgent/internal/tokencount"
 )
 
 // Entry is one archived unit of history available for on-demand recall
@@ -329,13 +331,10 @@ func rrfFuse(lists ...[]RankedEntry) []RankedEntry {
 	return out
 }
 
-// approxTokens is the context package's dependency-free token estimate
-// (≈4 chars/token). It is intentionally crude: recall budgeting only needs to
-// approximate how much of the 70% context target the recalled history will
-// consume, not bill precisely.
+// approxTokens is the context package's budget estimate. It delegates to
+// tokencount so a CJK entry is not counted as a quarter of its real token cost
+// (the old rune/4 rule), which used to make every per-entry cap 4x too generous
+// for Chinese text.
 func approxTokens(s string) int64 {
-	if s == "" {
-		return 0
-	}
-	return int64((len([]rune(s)) + 3) / 4)
+	return tokencount.Count(s)
 }

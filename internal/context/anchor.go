@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/admAgent/admAgent/internal/tokencount"
 )
 
 // Kind classifies a protected anchor by the type of information it carries.
@@ -236,7 +238,7 @@ func (s *AnchorStore) CompactToBudget(maxTokens int) []Anchor {
 	kept := make([]Anchor, 0, len(all))
 	for _, a := range all {
 		trial := append(kept, a)
-		if len(renderAnchors(trial))/4 <= maxTokens {
+		if tokencount.Count(renderAnchors(trial)) <= int64(maxTokens) {
 			kept = trial
 			continue
 		}

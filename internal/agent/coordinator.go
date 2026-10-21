@@ -989,7 +989,14 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID string) error {
 	}
 
 	summarize := func() error {
-		return c.currentAgent.Summarize(ctx, sessionID, getProviderOptions(c.currentAgent.Model(), providerCfg))
+		err := c.currentAgent.Summarize(ctx, sessionID, getProviderOptions(c.currentAgent.Model(), providerCfg))
+		if errors.Is(err, errSummarizeSkipped) {
+			// A manual /summarize inside the cooldown is a no-op, not a failure:
+			// the previous compaction already ran and the caller asked for the
+			// same work twice in a row.
+			return nil
+		}
+		return err
 	}
 
 	return c.runWithUnauthorizedRetry(ctx, providerCfg, summarize)

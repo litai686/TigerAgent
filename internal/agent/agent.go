@@ -36,6 +36,7 @@ import (
 	"github.com/admAgent/admAgent/internal/pubsub"
 	"github.com/admAgent/admAgent/internal/session"
 	"github.com/admAgent/admAgent/internal/stringext"
+	"github.com/admAgent/admAgent/internal/tokencount"
 	"github.com/admAgent/admAgent/internal/version"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -106,6 +107,14 @@ const (
 // A compaction that just ran has already dropped the context far under the
 // guard, so one per cooldown is enough for the guard to see the reduced state.
 const summarizeCooldown = 30 * time.Second
+
+// errSummarizeSkipped reports that Summarize did nothing because a compaction
+// already ran for this session inside summarizeCooldown. It is NOT a failure:
+// the automatic path waits out the remaining cooldown and re-queues without
+// consuming a resume slot, and the manual /summarize path treats it as a no-op.
+// Without the distinction a skipped compaction looked like an ineffective one
+// and the turn ended with "compaction is no longer buying usable work time".
+var errSummarizeSkipped = errors.New("summarize skipped: a compaction just ran for this session")
 
 // compactionProgressSteps is how many steps a run must complete after a
 // compaction for that compaction to count as productive. A guard that trips
@@ -279,6 +288,45 @@ func deriveKeepRecent(cw, fixedOverhead int64) int {
 // than the count heuristic) decided it. The caller logs the difference, since
 // a token-limited tail is the signal that the conversation carries an
 // oversized single message.
+// tailBoundaryScanLimit bounds how far alignTailBoundary looks back for the
+// user message that owns the first kept message. A tool-heavy turn can hold a
+// dozen steps; scanning past a whole turn is pointless because the goal message
+// is already kept verbatim at index firstUserIdx.
+const tailBoundaryScanLimit = 8
+
+// alignTailBoundary moves the start of the verbatim tail back to the user
+// message that owns it, so the tail never begins with an assistant message or
+// a tool result whose user request was compressed away. A tail that starts
+// mid-turn puts summary(assistant) directly before assistant(tool_call) on the
+// wire, which strict providers reject and which reads as an orphaned step.
+//
+// The move only ever keeps MORE history (endCompress shrinks), and it never
+// reaches startCompress, which would leave nothing to compress.
+func alignTailBoundary(msgs []message.Message, startCompress, endCompress int) int {
+	if endCompress <= startCompress || endCompress >= len(msgs) {
+		return endCompress
+	}
+	if startsUserTurn(msgs[endCompress]) {
+		return endCompress
+	}
+	minIdx := startCompress + 1
+	if scan := endCompress - tailBoundaryScanLimit; scan > minIdx {
+		minIdx = scan
+	}
+	for i := endCompress - 1; i >= minIdx; i-- {
+		if startsUserTurn(msgs[i]) {
+			return i
+		}
+	}
+	return endCompress
+}
+
+// startsUserTurn reports whether a message is a valid tail start: a real user
+// turn or a summary message (which stands in for one).
+func startsUserTurn(m message.Message) bool {
+	return m.Role == message.User || m.IsSummaryMessage
+}
+
 func deriveKeepRecentCount(msgs []message.Message, firstUserIdx int, cw, fixedOverhead int64) (int, bool) {
 	// Trailing window must never swallow the task goal.
 	maxKeep := len(msgs) - firstUserIdx - 1
@@ -309,7 +357,7 @@ func deriveKeepRecentCount(msgs []message.Message, firstUserIdx int, cw, fixedOv
 	var used int64
 	for i := 0; i < maxKeep; i++ {
 		msg := msgs[len(msgs)-1-i]
-		used += approxTokenCount(msg.Content().Text) + approxTokenCount(msg.ReasoningContent().String())
+		used += messageTokenCount(msg)
 		if used > budget && i+1 > minKeep {
 			kept := i
 			if kept > k {
@@ -460,16 +508,16 @@ func truncateToolOutputDeterministically(content string, cw int64) string {
 // clipMiddleToTokens keeps the first and last half of the budget and replaces
 // the middle, so both the opening context and the final result survive.
 func clipMiddleToTokens(text string, maxTokens int64) string {
-	if maxTokens <= 0 {
+	if maxTokens <= 0 || tokencount.Count(text) <= maxTokens {
 		return text
 	}
-	r := []rune(text)
-	limit := int(maxTokens * 4) // approxTokenCount semantics: ~4 runes/token
-	if len(r) <= limit {
-		return text
+	half := maxTokens / 2
+	if half < 1 {
+		// A zero budget means "no limit" to Truncate, which would return the
+		// whole text twice instead of clipping it.
+		half = 1
 	}
-	half := limit / 2
-	return string(r[:half]) + "\n… [middle clipped] …\n" + string(r[len(r)-half:])
+	return tokencount.Truncate(text, half) + "\n… [middle clipped] …\n" + tokencount.TruncateKeepTail(text, half)
 }
 
 // deriveSummaryMaxTokens returns the hard cap on summary output tokens, ~5% of
@@ -747,6 +795,15 @@ type sessionAgent struct {
 	forceSummarizeMu sync.Mutex
 	guardSignals     map[string]compactionSignal
 
+	// estimateScale records, per session, how much larger the provider's real
+	// input count is than the fresh heuristic estimate (see
+	// recordEstimateScale). A post-compaction counter has no real usage to
+	// anchor to, so Summarize scales its estimate by this ratio: a field run
+	// landed at 93% of the guard instead of the target because the heuristic
+	// undercounted JSON tool schemas and CJK text by 18%.
+	estimateScaleMu sync.Mutex
+	estimateScale   map[string]float64
+
 	messageQueue   *csync.Map[string, []SessionAgentCall]
 	activeRequests *csync.Map[string, context.CancelFunc]
 
@@ -918,6 +975,7 @@ func NewSessionAgent(
 		cancelMark:                csync.NewMap[string, uint64](),
 		lastSummarizeAt:           make(map[string]time.Time),
 		guardSignals:              make(map[string]compactionSignal),
+		estimateScale:             make(map[string]float64),
 		maxSummarizeTokens:        opts.MaxSummarizeTokens,
 	}
 }
@@ -954,6 +1012,32 @@ func (a *sessionAgent) sizingContext(model Model) int64 {
 		return cw
 	}
 	return scaled
+}
+
+// waitSummarizeCooldown blocks until the session's summarize cooldown expires
+// so the caller can retry a compaction that was legitimately skipped. It is
+// context-cancelable and never waits longer than one cooldown window.
+func (a *sessionAgent) waitSummarizeCooldown(ctx context.Context, sessionID string) error {
+	a.lastSummarizeMu.Lock()
+	last := a.lastSummarizeAt[sessionID]
+	a.lastSummarizeMu.Unlock()
+	if last.IsZero() {
+		return nil
+	}
+	remaining := time.Until(last.Add(summarizeCooldown))
+	if remaining <= 0 {
+		return nil
+	}
+	slog.Info("Agent: waiting out the summarize cooldown before retrying compaction",
+		"session", sessionID, "remaining", remaining.String())
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // noteGuardTrip records that the main loop tripped the pre-send guard for a
@@ -1756,8 +1840,19 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 
 	if shouldSummarize {
 		a.activeRequests.Del(call.SessionID)
-		if summarizeErr := a.Summarize(genCtx, call.SessionID, call.ProviderOptions); summarizeErr != nil {
+		summarizeErr := a.Summarize(genCtx, call.SessionID, call.ProviderOptions)
+		summarizeSkipped := errors.Is(summarizeErr, errSummarizeSkipped)
+		if summarizeErr != nil && !summarizeSkipped {
 			return nil, summarizeErr
+		}
+		if summarizeSkipped {
+			// A compaction already ran inside the cooldown: wait it out instead
+			// of re-queueing into an immediate, certain skip. The re-queue below
+			// then performs a real compaction and does not consume a resume
+			// slot (nothing was attempted, so nothing stalled).
+			if waitErr := a.waitSummarizeCooldown(genCtx, call.SessionID); waitErr != nil {
+				return nil, waitErr
+			}
 		}
 		// Summarize reloaded its own session copy and rewrote the
 		// context/token counters to reflect the COMPRESSED context (e.g.
@@ -1784,7 +1879,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// the request under the guard, and did the run get real work done
 			// before tripping again?
 			sig := a.takeGuardSignal(call.SessionID)
-			call.summarizeResumes = nextSummarizeResume(sig, call.summarizeResumes)
+			if !summarizeSkipped {
+				call.summarizeResumes = nextSummarizeResume(sig, call.summarizeResumes)
+			}
 			switch {
 			case sig.overGuard:
 				// Another round would compress the same oversized tail again
@@ -1979,8 +2076,9 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	if !last.IsZero() {
 		if since := time.Since(last); since < summarizeCooldown {
 			slog.Info("Agent: summarize skipped, a compaction just ran for this session",
-				"session", sessionID, "since", since.String(), "cooldown", summarizeCooldown.String())
-			return nil
+				"session", sessionID, "since", since.String(), "cooldown", summarizeCooldown.String(),
+				"remaining", (summarizeCooldown - since).String())
+			return errSummarizeSkipped
 		}
 	}
 	// Stamp before any work: the cooldown must also cover the failure paths so
@@ -2044,7 +2142,11 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			"budget_tokens", recentTailBudget(a.sizingContext(largeModel), a.fixedRequestOverhead()))
 	}
 	startCompress := firstUserIdx + 1
-	endCompress := len(msgs) - recentCount
+	endCompress := alignTailBoundary(msgs, startCompress, len(msgs)-recentCount)
+	if byCount := len(msgs) - recentCount; endCompress != byCount {
+		slog.Debug("Agent: kept tail moved back to a user-turn boundary",
+			"session", sessionID, "from", byCount, "to", endCompress)
+	}
 	oldMsgs := msgs[startCompress:endCompress]
 	if len(oldMsgs) == 0 {
 		// Only the task goal plus a small recent tail remain; nothing older to
@@ -2093,6 +2195,10 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			a.ctxMgr.MergeReadFiles(sessionID, reads)
 		}
 	}
+	// Facts from the WHOLE working context, not just the range being compressed:
+	// an edit/commit in the kept tail (or in a message the clamp below drops)
+	// must still reach [Session Facts]. Idempotent, so re-scanning is free.
+	a.ctxMgr.MergeFacts(sessionID, msgs)
 	compact := a.ctxMgr.CompactWithBudget(sessionID, oldMsgs,
 		deriveAnchorTokenBudget(int64(largeModel.ModelInfo.ContextWindow)), indexByID)
 
@@ -2123,13 +2229,11 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	// verbatim tail (used for logging and the counter recompute).
 	var oldHistoryTokens int64
 	for _, m := range oldMsgs {
-		oldHistoryTokens += approxTokenCount(m.Content().Text) +
-			approxTokenCount(m.ReasoningContent().String())
+		oldHistoryTokens += messageTokenCount(m)
 	}
 	var recentTokens int64
 	for _, m := range recentMsgs {
-		recentTokens += approxTokenCount(m.Content().Text) +
-			approxTokenCount(m.ReasoningContent().String())
+		recentTokens += messageTokenCount(m)
 	}
 
 	genCtx, cancel := context.WithCancel(ctx)
@@ -2300,9 +2404,15 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	if postErr == nil {
 		var postHistoryTokens int64
 		for _, m := range postMsgs {
-			postHistoryTokens += approxTokenCount(m.Content().Text) +
-				approxTokenCount(m.ReasoningContent().String())
+			postHistoryTokens += messageTokenCount(m)
 		}
+		// Outlier pass: when a single surviving message is large enough to
+		// keep the request over the compaction target, truncate that message
+		// deterministically (its original goes to Rail 3) instead of running
+		// another full summarization that cannot help — the summary replaces
+		// the OLD history, while the oversized message stays in the tail.
+		postMsgs, postHistoryTokens = a.truncateOversizedKeptMessages(ctx, sessionID, postMsgs, postHistoryTokens,
+			a.sizingContext(largeModel), a.fixedRequestOverhead())
 		// Proactive clamp: guarantee the compressed context fits under the
 		// pre-send guard threshold after reserving the fixed per-request
 		// overhead (tool schemas + system prompt). Only the oldest
@@ -2323,11 +2433,11 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		// The tool schemas are now included so the anchor matches the guard's
 		// committedTokens and the next step is measured honestly.
 		schemaTok := toolSchemaTokens(buildLLMTools(a.tools.Copy()))
-		currentSession.PromptTokens = a.estimatePostSummarizePromptTokens(postHistoryTokens, schemaTok)
+		currentSession.PromptTokens = a.estimatePostSummarizePromptTokens(sessionID, postHistoryTokens, schemaTok)
 		currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
 		// The compressed history is now the live context; reflect it in the
 		// current-context signal the TUI displays.
-		currentSession.ContextTokens = a.estimatePostSummarizePromptTokens(postHistoryTokens, schemaTok)
+		currentSession.ContextTokens = a.estimatePostSummarizePromptTokens(sessionID, postHistoryTokens, schemaTok)
 		// Closure check: the whole point of a compaction is that the NEXT
 		// request fits under the guard. When it still does not — the kept tail
 		// alone is oversized, or the newest message is a single huge dump —
@@ -2365,6 +2475,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			"tail_budget", recentTailBudget(a.sizingContext(largeModel), a.fixedRequestOverhead()),
 			"tail_budget_limited", tailBudgetLimited,
 			"guard_limit", committedGuardLimit(a.sizingContext(largeModel)),
+			"estimate_scale", a.estimateScaleFor(sessionID),
 			"context_tokens", currentSession.ContextTokens)
 	} else {
 		// Conservative fallback if we cannot recompute: keep the old behaviour
@@ -2428,6 +2539,93 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	return nil
 }
 
+// outlierMessageTokens is the size above which one surviving message is treated
+// as the reason the context is still over budget. It sits well above the
+// tool-result cap (2x) and never below a quarter of the compaction target, so
+// only genuinely oversized dumps are rewritten in place.
+func outlierMessageTokens(cw, fixedOverhead int64) int64 {
+	threshold := compactionTargetBudget(cw, fixedOverhead) / 4
+	if floor := int64(deriveToolResultMaxTokens(cw)) * 2; threshold < floor {
+		threshold = floor
+	}
+	return threshold
+}
+
+// truncateOversizedKeptMessages rewrites any single surviving message that is
+// too large to leave a work window, instead of letting the clamp drop whole
+// messages (which loses them silently) or the closure check end the turn with
+// "compaction could not bring the context under the guard".
+//
+// The original text is archived into Rail 3 first (queryable, not #N-addressed),
+// so truncation only shortens the LIVE copy: the agent can recall the archived
+// excerpt (capped at maxArchiveEntryTokens; anything longer stays in the session
+// transcript) instead of re-running the tool. It runs only when the
+// post-compaction context is still above the target — a normal compaction needs
+// none of this.
+func (a *sessionAgent) truncateOversizedKeptMessages(ctx context.Context, sessionID string, msgs []message.Message, tokens, cw, fixedOverhead int64) ([]message.Message, int64) {
+	if cw <= 0 || len(msgs) == 0 || tokens <= compactionTargetBudget(cw, fixedOverhead) {
+		return msgs, tokens
+	}
+	threshold := outlierMessageTokens(cw, fixedOverhead)
+	textCap := int64(deriveToolResultMaxTokens(cw))
+	for i := range msgs {
+		m := &msgs[i]
+		// Never rewrite the summary (it is the distilled context), the user's
+		// own request, or the task goal.
+		if i == 0 || m.Role == message.User || m.IsSummaryMessage {
+			continue
+		}
+		before := messageTokenCount(*m)
+		if before <= threshold {
+			continue
+		}
+		original := railctx.ArchiveText(*m)
+		changed := false
+		for pi, part := range m.Parts {
+			switch p := part.(type) {
+			case message.TextContent:
+				if next := clipMiddleToTokens(p.Text, textCap); next != p.Text {
+					m.Parts[pi] = message.TextContent{Text: next}
+					changed = true
+				}
+			case message.ReasoningContent:
+				if approxTokenCount(p.Thinking) > textCap {
+					p.Thinking = truncateToTokens(p.Thinking, textCap) +
+						"\n… [reasoning truncated to fit the context window] …"
+					m.Parts[pi] = p
+					changed = true
+				}
+			case message.ToolResult:
+				if next := truncateToolOutputDeterministically(p.Content, cw); next != p.Content {
+					p.Content = next
+					m.Parts[pi] = p
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			continue
+		}
+		if a.ctxMgr != nil {
+			a.ctxMgr.ArchiveOriginal(sessionID, m.ID, original)
+		}
+		if err := a.messages.Update(ctx, *m); err != nil {
+			slog.Warn("Agent: failed to persist the truncated oversized message",
+				"session", sessionID, "id", m.ID, "error", err)
+		}
+		after := messageTokenCount(*m)
+		tokens -= before - after
+		slog.Warn("Agent: truncated an oversized message kept verbatim instead of re-compacting",
+			"session", sessionID, "message", m.ID, "role", m.Role,
+			"before_tokens", before, "after_tokens", after,
+			"threshold", threshold, "target", compactionTargetBudget(cw, fixedOverhead))
+		if tokens <= compactionTargetBudget(cw, fixedOverhead) {
+			break
+		}
+	}
+	return msgs, tokens
+}
+
 // clampContextUnderLimit guarantees the post-summarize history can never exceed
 // the pre-send guard threshold (contextLimit). The layered summarize keeps a
 // verbatim "recent" tail that, on its own, can still be oversized when the
@@ -2487,12 +2685,18 @@ func (a *sessionAgent) clampContextUnderLimit(ctx context.Context, msgs []messag
 			break
 		}
 		dropped := msgs[dropIdx]
+		// Archive before dropping: the clamp bypasses CompactWithBudget, so
+		// without this the message would disappear from the working context
+		// with no Rail 3 copy and could never be recalled.
+		if a.ctxMgr != nil {
+			a.ctxMgr.ArchiveOriginal(sessionID, dropped.ID, railctx.ArchiveText(dropped))
+		}
 		if mErr := a.messages.MarkCompressed(ctx, dropped.ID); mErr != nil {
 			slog.Error("Agent: failed to mark clamped message", "id", dropped.ID, "error", mErr)
 			break
 		}
 		msgs = append(msgs[:dropIdx], msgs[dropIdx+1:]...)
-		tokens -= approxTokenCount(dropped.Content().Text) + approxTokenCount(dropped.ReasoningContent().String())
+		tokens -= messageTokenCount(dropped)
 	}
 	return msgs, tokens
 }
@@ -2538,8 +2742,7 @@ func (a *sessionAgent) summarizeInto(
 	// Token budget of this tier.
 	var subsetTokens int64
 	for _, m := range subset {
-		subsetTokens += approxTokenCount(m.Content().Text) +
-			approxTokenCount(m.ReasoningContent().String())
+		subsetTokens += messageTokenCount(m)
 	}
 	summaryTarget := int64(float64(subsetTokens) * ratio)
 	if summaryTarget > int64(maxTokens) {
@@ -2697,8 +2900,31 @@ func (a *sessionAgent) compressToolResult(ctx context.Context, content string) (
 		out.WriteString(fmt.Sprintf("… [%d lines of tail output kept verbatim] …\n", len(tail)))
 		out.WriteString(strings.Join(tail, "\n"))
 	}
-	return out.String(), nil
+	assembled := out.String()
+	// An abstraction that does not actually shrink the payload is a wasted
+	// model call: degenerate dumps get echoed back nearly verbatim, and the
+	// caller would then tag the raw output as "compressed" (field run:
+	// "[compressed tool output, ~3012→3012 tokens]"). Report failure instead so
+	// the caller falls back to deterministic truncation.
+	if !compressionReduces(content, assembled) {
+		return "", nil
+	}
+	return assembled, nil
 }
+
+// compressionReduces reports whether an abstraction pass shrank the payload
+// enough to be worth using instead of the raw text.
+func compressionReduces(original, compressed string) bool {
+	if compressed == "" {
+		return false
+	}
+	return tokencount.Count(compressed)*100 < tokencount.Count(original)*toolCompressionMinGainPct
+}
+
+// toolCompressionMinGainPct is the minimum size an abstraction pass must keep
+// as a percentage of the original token count; anything above means the pass
+// saved nothing worth the extra model call.
+const toolCompressionMinGainPct = 90
 
 // toolResultKeepHeadLines / toolResultKeepTailLines bound the verbatim head and
 // tail we preserve from a tool result. toolResultMaxSignalLines caps how many
@@ -2801,41 +3027,16 @@ func carryForwardSummaries(prevSummaries []message.Message, maxTokens int64) str
 }
 
 // truncateToTokens returns a rune-safe prefix of s estimated to fit within
-// maxTokens tokens (~4 bytes/token), so multi-byte characters are never split.
+// maxTokens tokens, so multi-byte characters are never split.
 func truncateToTokens(s string, maxTokens int64) string {
-	limit := maxTokens * 4
-	if int64(len(s)) <= limit {
-		return s
-	}
-	runeList := []rune(s)
-	total := 0
-	for i, r := range runeList {
-		total += len(string(r))
-		if int64(total) > limit {
-			return string(runeList[:i])
-		}
-	}
-	return s
+	return tokencount.Truncate(s, maxTokens)
 }
 
 // truncateToTokensKeepTail is the suffix-keeping counterpart of
-// truncateToTokens: it returns a rune-safe SUFFIX of s estimated to fit within
-// maxTokens tokens (~4 bytes/token). Used when the NEWEST content matters most
-// (e.g. carried-forward summaries, where age already implies heavier loss).
+// truncateToTokens. Used when the NEWEST content matters most (e.g.
+// carried-forward summaries, where age already implies heavier loss).
 func truncateToTokensKeepTail(s string, maxTokens int64) string {
-	limit := maxTokens * 4
-	if int64(len(s)) <= limit {
-		return s
-	}
-	runes := []rune(s)
-	total := 0
-	for i := len(runes) - 1; i >= 0; i-- {
-		total += len(string(runes[i]))
-		if int64(total) > limit {
-			return string(runes[i+1:])
-		}
-	}
-	return s
+	return tokencount.TruncateKeepTail(s, maxTokens)
 }
 
 func (a *sessionAgent) preparePrompt(ctx context.Context, msgs []message.Message) ([]fantasy.Message, []fantasy.FilePart) {
@@ -3097,6 +3298,10 @@ func (a *sessionAgent) sessionMessages(ctx context.Context, session session.Sess
 			// Idempotent (anchors dedupe by key, facts by value).
 			a.ctxMgr.AnchorsFor(session.ID).Merge(railctx.ParseAnchorsFromText(msgs[0].Content().Text))
 			a.ctxMgr.FactsFor(session.ID).MergeFromText(msgs[0].Content().Text)
+			// Remember the live summary so query-based recall skips archived
+			// entries whose text the model is already looking at (the model
+			// already had this content, and re-injecting it only burns budget).
+			a.ctxMgr.SetLiveSummary(session.ID, msgs[0].Content().Text)
 			msgs[0].Role = message.User
 		}
 	}
@@ -3314,12 +3519,71 @@ func summaryCompletionTokens(usage fantasy.Usage, summaryMessage message.Message
 // there was huge headroom, the model refilled the verbatim recent tail, and the
 // 70% guard re-fired — the summarize-resume loop. Including the schema keeps
 // the anchor honest so the next step's committedTokens is measured correctly.
-func (a *sessionAgent) estimatePostSummarizePromptTokens(postHistoryTokens, toolSchemaTok int64) int64 {
-	return postHistoryTokens +
+func (a *sessionAgent) estimatePostSummarizePromptTokens(sessionID string, postHistoryTokens, toolSchemaTok int64) int64 {
+	base := postHistoryTokens +
 		toolSchemaTok +
 		approxTokenCount(a.systemPrompt.Get()) +
 		approxTokenCount(a.systemPromptPrefix.Get()) +
 		a.projectMemoryTokens()
+	// A post-compaction counter is a pure heuristic sum with no real usage to
+	// anchor to, and the lossy estimator systematically undercounts JSON tool
+	// schemas and CJK text (field run: estimate 19567 vs provider 23150). Scale
+	// by the bias measured while real usage was still available, so the first
+	// request after a compaction keeps the headroom the landing target promised.
+	return int64(float64(base) * a.estimateScaleFor(sessionID))
+}
+
+// minEstimateScale / maxEstimateScale bound the learned correction. Below the
+// floor the estimate is already honest (over-estimating is harmless); above the
+// ceiling the session is so far off that compaction needs a different fix (a
+// smaller window or a smaller single tool output), not a larger multiplier.
+const (
+	minEstimateScale = 1.02
+	maxEstimateScale = 1.6
+)
+
+// recordEstimateScale learns the heuristic's bias from a step whose real input
+// count is known. fresh is the pre-anchor heuristic sum, actual is what the
+// provider billed. Ratios under minEstimateScale are ignored: only an
+// undercount (actual > estimate) is dangerous to the guard.
+func (a *sessionAgent) recordEstimateScale(sessionID string, fresh, actual int64) {
+	if fresh <= 0 || actual <= 0 {
+		return
+	}
+	ratio := float64(actual) / float64(fresh)
+	if ratio < minEstimateScale {
+		return
+	}
+	a.estimateScaleMu.Lock()
+	defer a.estimateScaleMu.Unlock()
+	if a.estimateScale == nil {
+		a.estimateScale = make(map[string]float64)
+	}
+	if prev, ok := a.estimateScale[sessionID]; ok {
+		ratio = (prev + ratio) / 2
+	}
+	if ratio > maxEstimateScale {
+		ratio = maxEstimateScale
+	}
+	a.estimateScale[sessionID] = ratio
+}
+
+// estimateScaleFor returns the learned correction for a session, 1 when none
+// has been measured yet. Nil-safe for tests without the map.
+func (a *sessionAgent) estimateScaleFor(sessionID string) float64 {
+	a.estimateScaleMu.Lock()
+	defer a.estimateScaleMu.Unlock()
+	if a.estimateScale == nil {
+		return 1
+	}
+	ratio, ok := a.estimateScale[sessionID]
+	if !ok || ratio < minEstimateScale {
+		return 1
+	}
+	if ratio > maxEstimateScale {
+		return maxEstimateScale
+	}
+	return ratio
 }
 
 // projectMemoryTokens estimates the cross-session project memory block every

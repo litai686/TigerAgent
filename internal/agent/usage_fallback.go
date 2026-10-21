@@ -5,6 +5,7 @@ import (
 
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/tokencount"
 )
 
 func usageIsZero(usage fantasy.Usage) bool {
@@ -169,11 +170,33 @@ func estimateSourceTokens(source fantasy.SourceContent) int64 {
 		approxTokenCount(source.Filename)
 }
 
+// approxTokenCount is the agent loop's budget/guard estimate. It delegates to
+// tokencount so the guard, the tail budget and the context manager's per-entry
+// caps all count CJK text the same way (see that package's doc comment).
 func approxTokenCount(s string) int64 {
-	if s == "" {
-		return 0
+	return tokencount.Count(s)
+}
+
+// messageTokenCount estimates one persisted message's contribution to the next
+// wire request: visible text, replayed reasoning, tool result text, tool-call
+// arguments and inlined text attachments. Any part that ToAIMessage puts on the
+// wire must be counted here — leaving one out (tool results before, tool-call
+// inputs and text attachments until now) makes the tail budget, the clamp and
+// the post-compaction counter believe the next request is smaller than it is.
+func messageTokenCount(m message.Message) int64 {
+	total := approxTokenCount(m.Content().Text) + approxTokenCount(m.ReasoningContent().String())
+	for _, tr := range m.ToolResults() {
+		total += approxTokenCount(tr.Content)
 	}
-	return int64((len(s) + 3) / 4)
+	for _, tc := range m.ToolCalls() {
+		total += approxTokenCount(tc.Input)
+	}
+	for _, bc := range m.BinaryContent() {
+		if message.IsTextMime(bc.MIMEType) {
+			total += approxTokenCount(string(bc.Data))
+		}
+	}
+	return total
 }
 
 // EstimateContextTokens approximates the token size of a conversation

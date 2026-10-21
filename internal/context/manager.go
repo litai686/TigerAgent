@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/admAgent/admAgent/internal/message"
+	"github.com/admAgent/admAgent/internal/tokencount"
 )
 
 // defaultAnchorTokenBudget is the per-session Rail 0 budget used when the
@@ -75,6 +76,12 @@ type Manager struct {
 	// compaction and never shared across sessions.
 	factsMu sync.Mutex
 	facts   map[string]*FactLedger
+	// liveSummary is the session's current summary text (anchor/fact blocks
+	// included), used to keep query-based recall from returning an archived
+	// entry whose text the model already sees at index 0. Empty until the agent
+	// loads or writes a summary. Guarded by summaryMu.
+	summaryMu   sync.RWMutex
+	liveSummary map[string]string
 	// archive numbering (#N) — guarded by archiveMu. turnUsed is the set of
 	// session-global indices already claimed by archived entries, so a reused
 	// index (after an undo deleted messages) can never be handed out twice;
@@ -202,6 +209,11 @@ func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, bu
 			text = StripFactBlock(StripAnchorBlock(text))
 		} else {
 			regular = append(regular, msg)
+			// Archive the searchable projection, not just the text part: tool
+			// results and tool-call arguments are the bulk of a coding
+			// session's detail and used to be dropped here entirely (see
+			// ArchiveText).
+			text = ArchiveText(msg)
 		}
 		texts[i] = text
 	}
@@ -272,6 +284,12 @@ func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, bu
 			// (deleted mid-flight): -1 marks it unaddressable rather than
 			// handing out a number that points at something else.
 			turn = -1
+		} else {
+			// No session view (plain Compact callers, mostly tests): keep the
+			// slice-local index, but claim it so a repeated Compact cannot hand
+			// out a #N that already points at another entry (claimTurn bumps to
+			// max+1 on a collision, preserving the one-to-one invariant).
+			turn = m.claimTurn(sessionID, turn)
 		}
 		if turn >= 0 {
 			if archivedMin < 0 || turn < archivedMin {
@@ -318,6 +336,86 @@ func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, bu
 	return CompactResult{Anchors: anchors.Render(), Facts: factsBlock}
 }
 
+// ArchiveOriginal pins a message's pre-truncation text into Rail 3 without
+// assigning a #N. It exists for the agent's outlier path: when a single kept
+// message is too large to leave a work window, the agent truncates it in place
+// instead of running another full compaction, and the original must stay
+// recallable (by query) because the live text is now only a fragment.
+//
+// The entry uses Turn -1, the same "not addressable by #N" sentinel evicted
+// anchors use, so range/expand never hand out a number that points at no
+// message.
+func (m *Manager) ArchiveOriginal(sessionID, id, text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	e := Entry{
+		ID:        "orig:" + id,
+		SessionID: sessionID,
+		Text:      tokencount.Truncate(text, maxArchiveEntryTokens),
+		Turn:      -1,
+		CreatedAt: time.Now().Unix(),
+	}
+	m.Index.Add(e)
+	if m.EntityIndex != nil {
+		m.EntityIndex.Add(e)
+	}
+	if m.Store != nil {
+		m.Store.Save(e, nil)
+	}
+}
+
+// SetLiveSummary records the session's current summary text so query-based
+// recall can skip entries the model is already looking at. The agent sets it
+// whenever it loads a session with a summary (including after a restart) and
+// after each compaction writes a new one. An empty text clears it.
+func (m *Manager) SetLiveSummary(sessionID, text string) {
+	m.summaryMu.Lock()
+	defer m.summaryMu.Unlock()
+	if text == "" {
+		delete(m.liveSummary, sessionID)
+		return
+	}
+	if m.liveSummary == nil {
+		m.liveSummary = make(map[string]string)
+	}
+	m.liveSummary[sessionID] = text
+}
+
+// liveSummaryFor returns the session's live summary text ("" when none).
+func (m *Manager) liveSummaryFor(sessionID string) string {
+	m.summaryMu.RLock()
+	defer m.summaryMu.RUnlock()
+	return m.liveSummary[sessionID]
+}
+
+// inLiveSummary reports whether an archived text is already visible verbatim
+// inside the session's live summary. Short texts are never treated as a match:
+// a 10-char snippet that happens to appear there is not evidence of duplication.
+func (m *Manager) inLiveSummary(summary, text string) bool {
+	return summary != "" && len(text) >= 40 && strings.Contains(summary, text)
+}
+
+// dropLiveSummary removes ranked entries already present in the live summary,
+// the same rule the passive recall path applies through its Exclude callback.
+// The model-driven recall tool had no equivalent, so a query could re-inject a
+// decision the summary already spelled out.
+func (m *Manager) dropLiveSummary(sessionID string, entries []RankedEntry) []RankedEntry {
+	summary := m.liveSummaryFor(sessionID)
+	if summary == "" {
+		return entries
+	}
+	out := entries[:0]
+	for _, e := range entries {
+		if m.inLiveSummary(summary, e.Text) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 // FactsFor returns the per-session deterministic fact ledger, creating it on
 // first use. Same lifecycle and locking shape as AnchorsFor.
 func (m *Manager) FactsFor(sessionID string) *FactLedger {
@@ -343,6 +441,19 @@ func (m *Manager) MergeReadFiles(sessionID string, paths []string) {
 		return
 	}
 	m.FactsFor(sessionID).MergeReadFiles(paths)
+}
+
+// MergeFacts records the deterministic facts of every message in msgs into the
+// session ledger. The agent calls it with the WHOLE working context before a
+// compaction renders its block: extraction used to run only over the range
+// being compressed, so an edit/commit sitting in the kept tail — or in a
+// message the post-compaction clamp then dropped — never reached
+// [Session Facts]. MergeFromMessages dedupes, so re-scanning is safe.
+func (m *Manager) MergeFacts(sessionID string, msgs []message.Message) {
+	if !m.FactBlock || len(msgs) == 0 {
+		return
+	}
+	m.FactsFor(sessionID).MergeFromMessages(msgs, nil)
 }
 
 // BackfillTurns rewrites the stored #N of a session's archived entries to the
@@ -647,9 +758,22 @@ func clipEntriesToBudget(entries []Entry, tokenBudget, maxEntryTokens int64) (ke
 	return out, clippedText
 }
 
-// Recall retrieves the most relevant archived history for a query.
+// Recall retrieves the most relevant archived history for a query, skipping
+// entries already present verbatim in the session's live summary.
 func (m *Manager) Recall(sessionID, query string, k int) []Entry {
-	return m.Index.Search(sessionID, query, k)
+	entries := m.Index.Search(sessionID, query, k)
+	summary := m.liveSummaryFor(sessionID)
+	if summary == "" {
+		return entries
+	}
+	out := entries[:0]
+	for _, e := range entries {
+		if m.inLiveSummary(summary, e.Text) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // ProjectRender returns the injectable cross-session project memory block
@@ -700,10 +824,10 @@ func (m *Manager) baseRanked(sessionID, query string, n int) [][]RankedEntry {
 		return lists
 	}
 	if m.Index != nil {
-		lists = append(lists, m.Index.RankedSearch(sessionID, query, n))
+		lists = append(lists, m.dropLiveSummary(sessionID, m.Index.RankedSearch(sessionID, query, n)))
 	}
 	if m.EntityIndex != nil {
-		lists = append(lists, m.EntityIndex.RankedSearch(sessionID, query, n))
+		lists = append(lists, m.dropLiveSummary(sessionID, m.EntityIndex.RankedSearch(sessionID, query, n)))
 	}
 	return lists
 }
@@ -954,15 +1078,10 @@ func dedupeNonEmpty(in []string) []string {
 // (approxTokens semantics: ~4 runes/token), with a truncation marker appended
 // when anything was cut.
 func truncateRunesToTokens(s string, maxTokens int64) string {
-	if maxTokens <= 0 {
+	if maxTokens <= 0 || approxTokens(s) <= maxTokens {
 		return s
 	}
-	r := []rune(s)
-	limit := int(maxTokens * 4)
-	if len(r) <= limit {
-		return s
-	}
-	return string(r[:limit]) + "\n… [entry truncated]"
+	return tokencount.Truncate(s, maxTokens) + "\n… [entry truncated]"
 }
 
 // SetEntityIndex swaps the entity-weighted retriever (or disables it with
@@ -996,6 +1115,9 @@ func (m *Manager) DeleteSession(sessionID string) error {
 	m.factsMu.Lock()
 	delete(m.facts, sessionID)
 	m.factsMu.Unlock()
+	m.summaryMu.Lock()
+	delete(m.liveSummary, sessionID)
+	m.summaryMu.Unlock()
 	// Archive numbering: a deleted session's #N space dies with it, so the
 	// locator tables must go too — otherwise a (re-created) session id would
 	// resolve references against the wrong entries.
