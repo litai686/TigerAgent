@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/admAgent/admAgent/internal/config"
 	"github.com/admAgent/admAgent/internal/event"
 	"github.com/charmbracelet/x/term"
 	"gopkg.in/natefinch/lumberjack.v2"
@@ -23,9 +24,25 @@ import (
 // since (e.g. stale-socket diagnostics) must survive the server's init.
 const EnvAppendLog = "ADMAGENT_LOG_APPEND"
 
+// panicLogName is the dedicated panic dump file, kept in the same directory
+// as admAgent.log. It is append-only and never truncated at startup: the
+// runtime's fatal crash output is the only record of an unrecovered panic,
+// and the regular log's startup reset would otherwise erase it within seconds
+// of the automatic server restart.
+const panicLogName = "admAgent-panic.log"
+
+// maxPanicLogBytes bounds the append-only panic file. Crashes are rare, so
+// this only ever fires after pathological repetition; the previous file is
+// kept as <name>.prev instead of being deleted.
+const maxPanicLogBytes = 8 << 20
+
 var (
 	initOnce    sync.Once
 	initialized atomic.Bool
+	// logDir is the directory of the configured main log; PanicLogPath falls
+	// back to the platform cache dir when Setup has not run (tests, early
+	// startup panics).
+	logDir atomic.Value
 )
 
 func Setup(logFile string, debug bool, ws ...io.Writer) {
@@ -34,6 +51,14 @@ func Setup(logFile string, debug bool, ws ...io.Writer) {
 		// by all modes (local, client, server), so older runs would
 		// otherwise accumulate forever.
 		prepareLogFile(logFile)
+		if dir := filepath.Dir(logFile); dir != "" && dir != "." {
+			logDir.Store(dir)
+		}
+		// Route fatal runtime crashes (unrecovered panics, runtime throws)
+		// to the dedicated panic file. recover() cannot catch those, and a
+		// desktop-spawned server has no visible stderr, so otherwise the
+		// stack is lost entirely.
+		installCrashOutput()
 
 		logRotator := &lumberjack.Logger{
 			Filename:   logFile,
@@ -113,27 +138,88 @@ func resetLogFile(logFile string) {
 	_ = f.Close()
 }
 
+// PanicLogPath returns the dedicated panic dump file. It lives next to the
+// configured main log so both are found in one place, and falls back to the
+// platform cache dir when Setup has not run yet (early startup panics, tests).
+func PanicLogPath() string {
+	if dir, ok := logDir.Load().(string); ok && dir != "" {
+		return filepath.Join(dir, panicLogName)
+	}
+	return filepath.Join(config.GlobalCacheDir(), panicLogName)
+}
+
+// WritePanic appends one panic record (recovered or fatal) to the dedicated
+// panic file. Failures are silent by design: it is called from panic handlers
+// where there is nothing useful left to do.
+func WritePanic(component string, rec any, stack []byte) {
+	_ = WritePanicTo(PanicLogPath(), component, rec, stack)
+}
+
+// WritePanicTo is WritePanic with an explicit path, so tests can use a temp
+// file instead of the user's cache directory.
+func WritePanicTo(path, component string, rec any, stack []byte) error {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	rotatePanicLogIfNeeded(path)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f,
+		"===== %s panic in %s =====\nvalue: %v\n\n%s\n",
+		time.Now().Format("2006-01-02 15:04:05.000"), component, rec, stack)
+	return err
+}
+
+// rotatePanicLogIfNeeded renames an oversized panic file to <name>.prev so the
+// append-only file cannot grow without bound after repeated crashes.
+func rotatePanicLogIfNeeded(path string) {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() < maxPanicLogBytes {
+		return
+	}
+	prev := path + ".prev"
+	_ = os.Remove(prev)
+	_ = os.Rename(path, prev)
+}
+
+// installCrashOutput wires the Go runtime's fatal crash output (unrecovered
+// panics, runtime throws such as "concurrent map read and map write", stack
+// exhaustion) to the panic file. The slog handler never sees those: the runtime
+// prints the stack to stderr and exits, and a GUI-spawned server's stderr is
+// discarded. SetCrashOutput duplicates the descriptor, so the file is closed
+// immediately after.
+func installCrashOutput() {
+	path := PanicLogPath()
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	// Marker separating runs: crash dumps carry no timestamp of their own.
+	fmt.Fprintf(f, "===== %s process start pid=%d =====\n",
+		time.Now().Format("2006-01-02 15:04:05.000"), os.Getpid())
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		_ = f.Close()
+		return
+	}
+	_ = f.Close()
+}
+
 func RecoverPanic(name string, cleanup func()) {
 	if r := recover(); r != nil {
 		event.Error(r, "panic", true, "name", name)
-
-		// Create a timestamped panic log file
-		timestamp := time.Now().Format("20060102-150405")
-		filename := fmt.Sprintf("admAgent-panic-%s-%s.log", name, timestamp)
-
-		file, err := os.Create(filename)
-		if err == nil {
-			defer file.Close()
-
-			// Write panic information and stack trace
-			fmt.Fprintf(file, "Panic in %s: %v\n\n", name, r)
-			fmt.Fprintf(file, "Time: %s\n\n", time.Now().Format(time.RFC3339))
-			fmt.Fprintf(file, "Stack Trace:\n%s\n", debug.Stack())
-
-			// Execute cleanup function if provided
-			if cleanup != nil {
-				cleanup()
-			}
+		WritePanic(name, r, debug.Stack())
+		if cleanup != nil {
+			cleanup()
 		}
 	}
 }

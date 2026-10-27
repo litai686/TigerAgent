@@ -3,10 +3,14 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
+	"runtime/debug"
 
 	"github.com/admAgent/admAgent/internal/agent"
 	"github.com/admAgent/admAgent/internal/agent/notify"
+	admlog "github.com/admAgent/admAgent/internal/log"
 	"github.com/admAgent/admAgent/internal/proto"
 	"github.com/admAgent/admAgent/internal/pubsub"
 	"github.com/admAgent/admAgent/internal/shell"
@@ -97,6 +101,27 @@ func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.
 	// SessionAgentCall 时读取；nil 时普通轮行为完全不变。
 	ctx = agent.WithDecisionSpec(ctx, msg.Decision.ToSpec())
 
+	// This goroutine is detached from the HTTP handler that accepted the
+	// prompt, so net/http's recoverHandler cannot see it: an unrecovered
+	// panic would take down the whole server process (the desktop surfaces
+	// that as "service exited unexpectedly, restarting" and the running turn
+	// simply disappears). Mirror the queued-turn guard in agent.go: log the
+	// stack, dump it to the dedicated panic file, and give subscribers a
+	// deterministic failed terminal state. Fatal runtime throws that recover
+	// cannot catch are covered by log.installCrashOutput.
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		stack := debug.Stack()
+		slog.Error("Agent run panicked",
+			"session", msg.SessionID, "run_id", msg.RunID,
+			"panic", rec, "stack", string(stack))
+		admlog.WritePanic("agent.run", rec, stack)
+		b.publishRunFailure(ctx, ws, msg, fmt.Errorf("agent run panicked: %v", rec))
+	}()
+
 	_, err := ws.AgentCoordinator.RunAccepted(ctx, accept, msg.SessionID, msg.Prompt, proto.AttachmentsToMessage(msg.Attachments)...)
 	if err == nil || errors.Is(err, context.Canceled) || agent.IsSessionGoneErr(err) {
 		// IsSessionGoneErr: the session was deleted while the run was still
@@ -105,6 +130,13 @@ func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.
 		return
 	}
 
+	b.publishRunFailure(ctx, ws, msg, err)
+}
+
+// publishRunFailure reports a non-cancel run error to interactive observers and
+// guarantees a terminal RunComplete for RunID waiters when the coordinator did
+// not already publish one.
+func (b *Backend) publishRunFailure(ctx context.Context, ws *Workspace, msg proto.AgentMessage, err error) {
 	ws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{
 		SessionID: msg.SessionID,
 		RunID:     msg.RunID,
