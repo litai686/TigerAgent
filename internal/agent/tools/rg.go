@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -46,17 +47,30 @@ func getRgCmd(ctx context.Context, globPattern string) *exec.Cmd {
 	return exec.CommandContext(ctx, name, args...)
 }
 
-func getRgSearchCmd(ctx context.Context, pattern, path, include string) *exec.Cmd {
+func getRgSearchCmd(ctx context.Context, pattern, path string, opts grepOptions) *exec.Cmd {
 	name := getRg()
 	if name == "" {
 		return nil
 	}
-	// Use -n to show line numbers, -0 for null separation to handle Windows paths
-	args := []string{"--json", "-H", "-n", "-0", pattern}
-	if include != "" {
-		args = append(args, "--glob", include)
+	// --json gives one record per match with byte offsets; -H/-n keep file
+	// names and line numbers. -e keeps patterns that start with "-" from
+	// being parsed as flags, and "--" ends option parsing before the path.
+	args := []string{"--json", "-H", "-n", "--no-messages"}
+	if opts.include != "" {
+		args = append(args, "--glob", opts.include)
 	}
-	args = append(args, path)
+	for _, fileType := range opts.fileTypes {
+		args = append(args, "--type", fileType)
+	}
+	// Only add ignore files if they exist. Passing them explicitly makes the
+	// ignore rules apply outside a git checkout too.
+	for _, ignoreFile := range []string{".gitignore", ".admAgentignore"} {
+		ignorePath := filepath.Join(path, ignoreFile)
+		if _, err := os.Stat(ignorePath); err == nil {
+			args = append(args, "--ignore-file", ignorePath)
+		}
+	}
+	args = append(args, "-e", pattern, "--", path)
 
 	return exec.CommandContext(ctx, name, args...)
 }

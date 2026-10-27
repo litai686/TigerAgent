@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/admAgent/admAgent/internal/config"
 	"github.com/admAgent/admAgent/internal/filepathext"
@@ -31,23 +33,30 @@ var globDescriptionTpl = template.Must(
 )
 
 type globDescriptionData struct {
-	MaxResults int
+	MaxResults  int
+	SkippedDirs string
 }
 
 func globDescription(maxResults int) string {
 	return renderTemplate(globDescriptionTpl, globDescriptionData{
-		MaxResults: maxResults,
+		MaxResults:  maxResults,
+		SkippedDirs: strings.Join(fsext.CommonIgnoredDirNames(), ", "),
 	})
 }
 
 type GlobParams struct {
 	Pattern string `json:"pattern" description:"The glob pattern to match files against"`
 	Path    string `json:"path,omitempty" description:"The directory to search in. Defaults to the current working directory."`
+	Sort    string `json:"sort,omitempty" description:"Result order: path (shortest paths first, default) or mtime (newest first)."`
 }
 
+// GlobResponseMetadata reports which backend answered and how the list was
+// ordered, so a capped list is never mistaken for a complete one.
 type GlobResponseMetadata struct {
-	NumberOfFiles int  `json:"number_of_files"`
-	Truncated     bool `json:"truncated"`
+	NumberOfFiles int    `json:"number_of_files"`
+	Truncated     bool   `json:"truncated"`
+	Engine        string `json:"engine,omitempty"`
+	Sort          string `json:"sort,omitempty"`
 }
 
 func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
@@ -60,6 +69,11 @@ func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
 				return fantasy.NewTextErrorResponse("pattern is required"), nil
 			}
 
+			sortBy, err := normalizeGlobSort(params.Sort)
+			if err != nil {
+				return fantasy.NewTextErrorResponse(err.Error()), nil
+			}
+
 			searchPath := cmp.Or(params.Path, workingDir)
 
 			// Bound the search so a huge or symlink-heavy root (e.g. $HOME
@@ -68,20 +82,30 @@ func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
 			searchCtx, cancel := context.WithTimeout(ctx, cfg.GetTimeout())
 			defer cancel()
 
-			files, truncated, err := globFiles(searchCtx, params.Pattern, searchPath, limit)
+			// Both orders need a wider candidate pool than the display cap: the
+			// walkers only emit the first N paths they see, so ordering inside
+			// that window is the best either backend can do.
+			pool := max(limit*5, limit)
+
+			files, capped, engine, err := globFilesWithEngine(searchCtx, params.Pattern, searchPath, pool)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error finding files: %v", err)), nil
 			}
+			files = sortGlobFiles(files, sortBy, limit)
+			truncated := capped || (limit > 0 && len(files) >= limit)
 
 			var output string
 			if len(files) == 0 {
-				output = "No files found"
+				output = fmt.Sprintf("No files found (engine: %s)", engine)
 			} else {
 				normalizeFilePaths(files)
-				output = strings.Join(files, "\n")
+				var b strings.Builder
+				fmt.Fprintf(&b, "Found %d files (engine: %s; sort: %s; max %d)\n", len(files), engine, sortBy, limit)
+				b.WriteString(strings.Join(files, "\n"))
 				if truncated {
-					output += "\n\n(Results are truncated. Consider using a more specific path or pattern.)"
+					b.WriteString("\n\n(Results are capped — this is NOT an exhaustive list. Narrow the path or pattern, or raise tools.glob.max_results.)")
 				}
+				output = b.String()
 			}
 
 			return fantasy.WithResponseMetadata(
@@ -89,6 +113,8 @@ func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
 				GlobResponseMetadata{
 					NumberOfFiles: len(files),
 					Truncated:     truncated,
+					Engine:        engine,
+					Sort:          sortBy,
 				},
 			), nil
 		},
@@ -96,6 +122,11 @@ func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
 }
 
 func globFiles(ctx context.Context, pattern, searchPath string, limit int) ([]string, bool, error) {
+	files, truncated, _, err := globFilesWithEngine(ctx, pattern, searchPath, limit)
+	return files, truncated, err
+}
+
+func globFilesWithEngine(ctx context.Context, pattern, searchPath string, limit int) ([]string, bool, string, error) {
 	// Scope the walk to the pattern's literal directory prefix. A pattern
 	// like "internal/agent/*.go" only needs to walk "internal/agent", so we
 	// start there instead of enumerating the entire tree and filtering.
@@ -114,12 +145,79 @@ func globFiles(ctx context.Context, pattern, searchPath string, limit int) ([]st
 		cmdRg.Dir = walkRoot
 		matches, err := runRipgrep(cmdRg, walkRoot, limit)
 		if err == nil {
-			return matches, len(matches) >= limit && limit > 0, nil
+			return matches, len(matches) >= limit && limit > 0, globEngineRipgrep, nil
 		}
 		slog.Warn("Ripgrep execution failed, falling back to doublestar", "error", err)
 	}
 
-	return fsext.GlobGitignoreAwareCtx(ctx, walkPattern, walkRoot, limit)
+	files, truncated, err := fsext.GlobGitignoreAwareCtx(ctx, walkPattern, walkRoot, limit)
+	return files, truncated, globEngineDoublestar, err
+}
+
+const (
+	globSortPath  = "path"
+	globSortMTime = "mtime"
+
+	globEngineRipgrep    = "rg"
+	globEngineDoublestar = "doublestar"
+)
+
+func normalizeGlobSort(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", globSortPath:
+		return globSortPath, nil
+	case globSortMTime:
+		return globSortMTime, nil
+	default:
+		return "", fmt.Errorf("invalid sort %q: use %q or %q", raw, globSortPath, globSortMTime)
+	}
+}
+
+// sortGlobFiles orders the candidate pool and applies the display cap. Only
+// the rg backend emits paths shortest-first, so the path order is re-applied
+// here instead of being trusted from the walker.
+func sortGlobFiles(files []string, sortBy string, limit int) []string {
+	if sortBy != globSortMTime {
+		sort.SliceStable(files, func(i, j int) bool {
+			if len(files[i]) != len(files[j]) {
+				return len(files[i]) < len(files[j])
+			}
+			return files[i] < files[j]
+		})
+		if limit > 0 && len(files) > limit {
+			files = files[:limit]
+		}
+		return files
+	}
+
+	type entry struct {
+		path    string
+		modTime time.Time
+	}
+	entries := make([]entry, 0, len(files))
+	for _, file := range files {
+		fi, err := os.Stat(file)
+		if err != nil {
+			continue
+		}
+		entries = append(entries, entry{path: file, modTime: fi.ModTime()})
+	}
+
+	sort.SliceStable(entries, func(i, j int) bool {
+		if !entries[i].modTime.Equal(entries[j].modTime) {
+			return entries[i].modTime.After(entries[j].modTime)
+		}
+		return entries[i].path < entries[j].path
+	})
+
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.path)
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {

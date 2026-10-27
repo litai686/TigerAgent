@@ -426,8 +426,10 @@ func TestNewGrepToolHonorsConfigMaxResults(t *testing.T) {
 
 	limit := 25
 	tool := NewGrepTool(t.TempDir(), config.ToolGrep{MaxResults: &limit})
-	require.Contains(t, tool.Info().Description, "(max 25)")
+	require.Contains(t, tool.Info().Description, "max 25")
+	require.Contains(t, tool.Info().Description, "5s timeout")
+	require.Contains(t, tool.Info().Description, "NOT exhaustive")
 
 	defaultTool := NewGrepTool(t.TempDir(), config.ToolGrep{})
-	require.Contains(t, defaultTool.Info().Description, "(max 100)")
+	require.Contains(t, defaultTool.Info().Description, "max 100")
 }

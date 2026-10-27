@@ -7,13 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
-	"github.com/bmatcuk/doublestar/v4"
-	"github.com/charlievieth/fastwalk"
 	"github.com/admAgent/admAgent/internal/csync"
 	"github.com/admAgent/admAgent/internal/home"
+	"github.com/bmatcuk/doublestar/v4"
+	"github.com/charlievieth/fastwalk"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -29,27 +30,6 @@ func SkipHidden(path string) bool {
 		return true
 	}
 
-	commonIgnoredDirs := map[string]bool{
-		".admAgent":           true,
-		"node_modules":     true,
-		"vendor":           true,
-		"dist":             true,
-		"build":            true,
-		"target":           true,
-		".git":             true,
-		".idea":            true,
-		".vscode":          true,
-		"__pycache__":      true,
-		"bin":              true,
-		"obj":              true,
-		"out":              true,
-		"coverage":         true,
-		"logs":             true,
-		"generated":        true,
-		"bower_components": true,
-		"jspm_packages":    true,
-	}
-
 	parts := strings.SplitSeq(path, string(os.PathSeparator))
 	for part := range parts {
 		if commonIgnoredDirs[part] {
@@ -57,6 +37,42 @@ func SkipHidden(path string) bool {
 		}
 	}
 	return false
+}
+
+// commonIgnoredDirs are directory names every filesystem-facing tool skips
+// unconditionally, independent of .gitignore. They are exposed through
+// CommonIgnoredDirNames so tool descriptions can tell the model what is
+// invisible to a search instead of leaving it to guess.
+var commonIgnoredDirs = map[string]bool{
+	".admAgent":        true,
+	"node_modules":     true,
+	"vendor":           true,
+	"dist":             true,
+	"build":            true,
+	"target":           true,
+	".git":             true,
+	".idea":            true,
+	".vscode":          true,
+	"__pycache__":      true,
+	"bin":              true,
+	"obj":              true,
+	"out":              true,
+	"coverage":         true,
+	"logs":             true,
+	"generated":        true,
+	"bower_components": true,
+	"jspm_packages":    true,
+}
+
+// CommonIgnoredDirNames returns the unconditionally skipped directory names in
+// sorted order. Tool descriptions use it to make the scan policy explicit.
+func CommonIgnoredDirNames() []string {
+	names := make([]string, 0, len(commonIgnoredDirs))
+	for name := range commonIgnoredDirs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // FastGlobWalker provides gitignore-aware file walking with fastwalk

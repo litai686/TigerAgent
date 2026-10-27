@@ -105,28 +105,42 @@ const GlobToolName = "glob"
 type GlobParams struct {
 	Pattern string `json:"pattern"`
 	Path    string `json:"path"`
+	Sort    string `json:"sort,omitempty"`
 }
 
 // GlobResponseMetadata represents the metadata for a glob tool response.
 type GlobResponseMetadata struct {
-	NumberOfFiles int  `json:"number_of_files"`
-	Truncated     bool `json:"truncated"`
+	NumberOfFiles int    `json:"number_of_files"`
+	Truncated     bool   `json:"truncated"`
+	Engine        string `json:"engine,omitempty"`
+	Sort          string `json:"sort,omitempty"`
 }
 
 const GrepToolName = "grep"
 
 // GrepParams represents the parameters for the grep tool.
 type GrepParams struct {
-	Pattern     string `json:"pattern"`
-	Path        string `json:"path"`
-	Include     string `json:"include"`
-	LiteralText bool   `json:"literal_text"`
+	Pattern       string   `json:"pattern"`
+	Path          string   `json:"path"`
+	Include       string   `json:"include"`
+	LiteralText   bool     `json:"literal_text"`
+	FileTypes     []string `json:"file_types,omitempty"`
+	ModifiedAfter string   `json:"modified_after,omitempty"`
+	Context       int      `json:"context,omitempty"`
+	MaxPerFile    int      `json:"max_per_file,omitempty"`
+	Sort          string   `json:"sort,omitempty"`
+	Preview       string   `json:"preview,omitempty"`
 }
 
 // GrepResponseMetadata represents the metadata for a grep tool response.
 type GrepResponseMetadata struct {
-	NumberOfMatches int  `json:"number_of_matches"`
-	Truncated       bool `json:"truncated"`
+	NumberOfMatches int    `json:"number_of_matches"`
+	NumberOfFiles   int    `json:"number_of_files"`
+	Truncated       bool   `json:"truncated"`
+	Exhaustive      bool   `json:"exhaustive"`
+	Engine          string `json:"engine,omitempty"`
+	TimedOut        bool   `json:"timed_out,omitempty"`
+	Sort            string `json:"sort,omitempty"`
 }
 
 const LSToolName = "ls"
