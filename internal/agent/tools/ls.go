@@ -62,14 +62,12 @@ var lsDescriptionTpl = template.Must(
 )
 
 type lsDescriptionData struct {
-	MaxFiles    int
-	SkippedDirs string
+	MaxFiles int
 }
 
 func lsDescription() string {
 	return renderTemplate(lsDescriptionTpl, lsDescriptionData{
-		MaxFiles:    maxLSFiles,
-		SkippedDirs: strings.Join(fsext.CommonIgnoredDirNames(), ", "),
+		MaxFiles: maxLSFiles,
 	})
 }
 
@@ -163,7 +161,6 @@ func ListDirectoryTree(searchPath string, params LSParams, lsConfig config.ToolL
 	var output string
 	if truncated {
 		output = fmt.Sprintf("There are more than %d files in the directory. Use a more specific path or use the Glob tool to find specific files. The first %[1]d files and directories are included below.\n", maxFiles)
-		output += fmt.Sprintf("(Hidden files and these directories are always skipped: %s.)\n", strings.Join(fsext.CommonIgnoredDirNames(), ", "))
 	}
 	if depth > 0 {
 		output = fmt.Sprintf("The directory tree is shown up to a depth of %d. Use a higher depth and a specific path to see more levels.\n", cmp.Or(params.Depth, depth))

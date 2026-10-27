@@ -111,6 +111,21 @@ func TestGrepToolMaxPerFileCapsAndFlags(t *testing.T) {
 	require.Contains(t, resp.Content, "Some files show only the first 2 matches")
 }
 
+func TestGrepToolMaxPerFileCountsOccurrences(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeTestFile(t, dir, "multi.txt", "alpha alpha\nalpha\nalpha\n")
+
+	tool := NewGrepTool(dir, config.ToolGrep{})
+	resp := runGrepTool(t, tool, GrepParams{Pattern: "alpha", MaxPerFile: 2})
+
+	meta := grepMetadata(t, resp)
+	require.Equal(t, 2, meta.NumberOfMatches, "the cap counts occurrences, so a two-hit line fills it")
+	require.False(t, meta.Exhaustive)
+	require.Contains(t, resp.Content, "Some files show only the first 2 matches")
+}
+
 func TestGrepToolContextLines(t *testing.T) {
 	t.Parallel()
 

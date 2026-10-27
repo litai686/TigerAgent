@@ -1,4 +1,4 @@
-List files and directories as a tree; max {{ .MaxFiles }} files. Hidden files and these directories are always skipped: {{ .SkippedDirs }}.
+List files and directories as a tree; max {{ .MaxFiles }} files.
 
 Use it when:
 - you are new to a workspace and need the layout, or

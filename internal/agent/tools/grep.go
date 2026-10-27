@@ -437,11 +437,14 @@ func finalizeGrepMatches(matches []grepMatch, opts grepOptions, limit int, engin
 	perFileCapped := false
 	kept := matches[:0]
 	for _, m := range matches {
-		if perFile[m.path] >= opts.maxPerFile {
+		// The cap counts occurrences, not printed lines: a line with several
+		// hits must not look like a single match when the budget is checked.
+		hits := matchHits(m)
+		if perFile[m.path] > 0 && perFile[m.path]+hits > opts.maxPerFile {
 			perFileCapped = true
 			continue
 		}
-		perFile[m.path]++
+		perFile[m.path] += hits
 		kept = append(kept, m)
 	}
 	matches = kept
