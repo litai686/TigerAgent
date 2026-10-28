@@ -269,6 +269,37 @@ func TestRunCompleteToProto_EmptyOutput(t *testing.T) {
 	require.Contains(t, string(raw), `"empty_output":true`)
 }
 
+// TestRunCompleteToProto_IncompleteTodos verifies that the leftover todo count
+// set when a turn ends with unfinished task-list items survives the SSE
+// envelope, so the desktop can warn instead of letting the final message
+// ("all done") contradict the todo panel (0/N).
+func TestRunCompleteToProto_IncompleteTodos(t *testing.T) {
+	t.Parallel()
+
+	src := pubsub.Event[notify.RunComplete]{
+		Type: pubsub.UpdatedEvent,
+		Payload: notify.RunComplete{
+			SessionID:       "S",
+			RunID:           "run-todos",
+			IncompleteTodos: 4,
+		},
+	}
+
+	env := wrapEvent(src)
+	require.NotNil(t, env)
+	require.Equal(t, pubsub.PayloadTypeRunComplete, env.Type)
+
+	var decoded pubsub.Event[proto.RunComplete]
+	require.NoError(t, json.Unmarshal(env.Payload, &decoded))
+	require.Equal(t, "run-todos", decoded.Payload.RunID)
+	require.Equal(t, 4, decoded.Payload.IncompleteTodos,
+		"IncompleteTodos must survive the SSE envelope so clients can warn about it")
+
+	raw, err := json.Marshal(decoded.Payload)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"incomplete_todos":4`)
+}
+
 // TestAgentThinkingToProto verifies that a "still thinking" notification
 // maps to the SSE agent_event with its progress hint preserved, so the
 // UI can reassure the user during long silent reasoning phases.

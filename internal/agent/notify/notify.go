@@ -70,4 +70,11 @@ type RunComplete struct {
 	// the user "the model produced nothing" instead of treating the turn
 	// as a silent success.
 	EmptyOutput bool
+	// IncompleteTodos is the number of todo items still pending/in_progress
+	// when the run ended normally (no error, not cancelled). A non-zero
+	// value means the model answered as if finished while its task list
+	// still had open items — clients surface it so the turn is not mistaken
+	// for "all work done" (the todo panel would otherwise contradict the
+	// final message).
+	IncompleteTodos int
 }

@@ -73,6 +73,10 @@ type RunComplete struct {
 	// usable output (no text, no tool call). Clients surface it instead
 	// of treating the turn as a silent success.
 	EmptyOutput bool `json:"empty_output,omitempty"`
+	// IncompleteTodos is the number of todo items still pending/in_progress
+	// when the run ended normally. Clients warn the user that the task list
+	// was not finished even though the turn produced a final answer.
+	IncompleteTodos int `json:"incomplete_todos,omitempty"`
 }
 
 // SkillInfo describes a visible skill exposed to a frontend.

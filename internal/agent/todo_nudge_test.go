@@ -1,11 +1,42 @@
 package agent
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/admAgent/admAgent/internal/agent/tools"
 	"github.com/admAgent/admAgent/internal/session"
 )
+
+// The nudge text must name the todos tool explicitly: a field run showed a
+// weak model reading the generic tool list ("read, edit, write, bash, grep")
+// as "keep re-verifying with bash", never writing the list back, so the turn
+// ended with the UI still showing 0/N.
+func TestIncompleteTodosNudge_NamesTodosTool(t *testing.T) {
+	t.Parallel()
+	text := incompleteTodosNudge([]string{"- [pending] A"}, 1)[0].RawText
+	for _, want := range []string{"`todos`", "- [pending] A"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("nudge text must contain %q, got:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Reminder #") {
+		t.Fatalf("the first nudge must stay a gentle reminder, got:\n%s", text)
+	}
+}
+
+// From todoNudgeEscalateAfter on the wording must escalate to an explicit
+// either/or, otherwise the model keeps answering in prose and burns the
+// remaining nudge budget (field run: 10 identical nudges, zero todos calls).
+func TestIncompleteTodosNudge_Escalates(t *testing.T) {
+	t.Parallel()
+	text := incompleteTodosNudge([]string{"- [in_progress] A"}, todoNudgeEscalateAfter)[0].RawText
+	for _, want := range []string{"Reminder #3", "STILL not finished", "`todos`", "Do NOT answer in prose"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("escalated nudge must contain %q, got:\n%s", want, text)
+		}
+	}
+}
 
 // Snapshot items completed since the nudge count as progress.
 func TestTodosProgressedSince_SnapshotItemCompleted(t *testing.T) {

@@ -79,3 +79,17 @@ func TestEstimatedUsageStateCanBeClearedByExplicitSave(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, refetched.EstimatedUsage)
 }
+
+func TestCountIncompleteTodos(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, 0, CountIncompleteTodos(nil))
+	require.Equal(t, 3, CountIncompleteTodos([]Todo{
+		{Content: "A", Status: TodoStatusPending},
+		{Content: "B", Status: TodoStatusInProgress},
+		{Content: "C", Status: TodoStatusCompleted},
+		{Content: "D", Status: TodoStatusPending},
+	}))
+	require.Equal(t, 0, CountIncompleteTodos([]Todo{
+		{Content: "A", Status: TodoStatusCompleted},
+	}))
+}

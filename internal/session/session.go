@@ -47,6 +47,17 @@ func HasIncompleteTodos(todos []Todo) bool {
 	return false
 }
 
+// CountIncompleteTodos returns how many todos are still pending or in progress.
+func CountIncompleteTodos(todos []Todo) int {
+	count := 0
+	for _, todo := range todos {
+		if todo.Status != TodoStatusCompleted {
+			count++
+		}
+	}
+	return count
+}
+
 type Session struct {
 	ID               string
 	ParentSessionID  string

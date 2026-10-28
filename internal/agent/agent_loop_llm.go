@@ -1287,7 +1287,7 @@ stepLoop:
 						"no_progress_streak", todoNoProgressNudges, "total_nudges", todoNudgesTotal,
 						"model", modelID, "step", stepIdx+1,
 						"incomplete_count", len(incompleteList))
-					nudges = incompleteTodosNudge(incompleteList)
+					nudges = incompleteTodosNudge(incompleteList, todoNudgesTotal)
 					continue
 				}
 			}
@@ -1762,17 +1762,46 @@ func narrativeStopNudge() []llm.Message {
 	}}
 }
 
+// todoNudgeEscalateAfter is the 1-based nudge count from which the wording
+// stops being a gentle reminder. Field runs showed the soft text read as
+// "keep re-verifying with bash": the model ran bash for ten-plus steps,
+// answered "done" in prose, and never touched the list, so the turn ended with
+// the UI still showing 0/N (admAgent.log 2026-10-28 10:38-10:44).
+const todoNudgeEscalateAfter = 3
+
 // incompleteTodosNudge builds the nudge sent when the model tries to stop while
 // todo items are still unfinished. incompleteList is the pre-formatted list of
 // outstanding items.
-func incompleteTodosNudge(incompleteList []string) []llm.Message {
+//
+// The text must name the todos tool explicitly: the generic "call the
+// appropriate tools (read, edit, write, bash, grep, …)" list never mentions it
+// and weak models then re-verify finished work instead of writing the list
+// back. attempt is the 1-based lifetime nudge counter for this turn; from
+// todoNudgeEscalateAfter on, the text turns into an explicit either/or so the
+// model cannot answer in prose again.
+func incompleteTodosNudge(incompleteList []string, attempt int) []llm.Message {
+	list := strings.Join(incompleteList, "\n")
+	if attempt >= todoNudgeEscalateAfter {
+		return []llm.Message{{
+			Role: llm.RoleUser,
+			RawText: fmt.Sprintf("Reminder #%d: these todo items are STILL not finished:\n%s\n\n"+
+				"Do NOT answer in prose and do NOT re-run bash to re-verify work you already did. "+
+				"Pick exactly one action now:\n"+
+				"- finish the remaining items with edit/write/bash, then call the `todos` tool with the FULL list and the finished items set to 'completed'; or\n"+
+				"- if an item's work is already done, call the `todos` tool right now and set it to 'completed'.\n"+
+				"The turn is not finished while the todo list still shows pending or in_progress items.",
+				attempt, list),
+		}}
+	}
 	return []llm.Message{{
 		Role: llm.RoleUser,
 		RawText: fmt.Sprintf("You are stopping but the following todo items are NOT finished yet:\n%s\n\n"+
 			"IMPORTANT: Do NOT mark these items as 'completed' unless you have actually completed the work for each one. "+
 			"Continue working on these items now by calling the appropriate tools (read, edit, write, bash, grep, etc.). "+
-			"Only update the todo status AFTER the actual work is done.",
-			strings.Join(incompleteList, "\n")),
+			"Only update the todo status AFTER the actual work is done. "+
+			"When an item is finished — including work you already did earlier in this turn — call the `todos` tool with the FULL updated list and set that item to 'completed'; do not re-verify finished work with bash. "+
+			"If every item is genuinely finished, your next action must be a `todos` call that marks them all 'completed', followed by the final answer.",
+			list),
 	}}
 }
 

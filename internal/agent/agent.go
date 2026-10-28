@@ -1677,6 +1677,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// silent failure. Flag it so clients can tell the user instead of
 		// treating the run as a normal completion.
 		if complete.Error == "" && !complete.Cancelled {
+			// Leftover todos: the model answered as if finished while its
+			// task list still had open items (field run 2026-10-28: 10
+			// nudges ignored, turn ended at "0/4" after claiming completion).
+			// Report the count so clients warn instead of trusting the
+			// closing prose.
+			complete.IncompleteTodos = session.CountIncompleteTodos(currentSession.Todos)
 			if currentAssistant == nil {
 				complete.EmptyOutput = true
 			} else if complete.Text == "" && len(currentAssistant.ToolCalls()) == 0 && !currentAssistant.HasDecisionResult() {
@@ -2044,6 +2050,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 		if ctx.Err() != nil {
 			complete.Cancelled = true
+		} else {
+			// Mirror the main-path terminal event: a normally-finished outer
+			// turn that hands off to a queued prompt must report its leftover
+			// todos too, otherwise the desktop silently skips the warning for
+			// every queued turn.
+			complete.IncompleteTodos = session.CountIncompleteTodos(currentSession.Todos)
 		}
 		a.publishRunComplete(ctx, call, complete)
 	}

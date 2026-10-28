@@ -108,13 +108,14 @@ func wrapEvent(ev any) *pubsub.Payload {
 		return envelope(pubsub.PayloadTypeRunComplete, pubsub.Event[proto.RunComplete]{
 			Type: e.Type,
 			Payload: proto.RunComplete{
-				SessionID:   e.Payload.SessionID,
-				RunID:       e.Payload.RunID,
-				MessageID:   e.Payload.MessageID,
-				Text:        e.Payload.Text,
-				Error:       e.Payload.Error,
-				Cancelled:   e.Payload.Cancelled,
-				EmptyOutput: e.Payload.EmptyOutput,
+				SessionID:       e.Payload.SessionID,
+				RunID:           e.Payload.RunID,
+				MessageID:       e.Payload.MessageID,
+				Text:            e.Payload.Text,
+				Error:           e.Payload.Error,
+				Cancelled:       e.Payload.Cancelled,
+				EmptyOutput:     e.Payload.EmptyOutput,
+				IncompleteTodos: e.Payload.IncompleteTodos,
 			},
 		})
 	case pubsub.Event[proto.ConfigChanged]:
