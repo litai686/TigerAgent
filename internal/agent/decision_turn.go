@@ -67,7 +67,7 @@ func (a *sessionAgent) runDecisionTurn(
 
 	// Seed the wire conversation exactly like the main loop does: prior history
 	// plus the current user prompt (with this turn's inline image parts).
-	messages := fantasyMessagesToLLM(history)
+	messages := fantasyMessagesToLLM(history, largeModel.ModelInfo.SupportsImages)
 	messages = append(messages, a.buildCurrentUserMessage(call, files))
 
 	projectBlock := ""

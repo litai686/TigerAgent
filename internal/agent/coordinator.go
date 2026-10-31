@@ -668,6 +668,25 @@ func newExpanderCompletion(client llm.ModelRunner, modelID string, thinkingModes
 	}
 }
 
+// supportsImageViewing reports whether the active model can look at images on
+// its own. When it cannot, the view tool describes images through the vision
+// bridge instead of returning raw image bytes.
+func supportsImageViewing(cfg *config.ConfigStore) bool {
+	if cfg == nil {
+		return false
+	}
+	info := cfg.Config().ActiveModelInfo()
+	return info != nil && info.SupportsImages
+}
+
+// visionDescriber adapts the vision bridge to the view tool's ImageDescriber,
+// so images read by view honour the configured agent_vision_model.
+func visionDescriber(cfg *config.ConfigStore) tools.ImageDescriber {
+	return func(ctx context.Context, imagePath, hint string) (string, error) {
+		return vision.Describe(ctx, cfg, imagePath, hint)
+	}
+}
+
 func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool) ([]fantasy.AgentTool, error) {
 	var allTools []fantasy.AgentTool
 	if slices.Contains(agent.AllowedTools, AgentToolName) {
@@ -721,7 +740,11 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewLsTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(nil),
 		tools.NewTodosTool(c.sessions),
-		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, c.skillTracker, c.cfg.WorkingDir(), c.cfg.Config().Options.SkillsPaths...),
+		tools.NewViewTool(
+			c.lspManager, c.permissions, c.filetracker, c.skillTracker, c.cfg.WorkingDir(),
+			supportsImageViewing(c.cfg), visionDescriber(c.cfg),
+			c.cfg.Config().Options.SkillsPaths...,
+		),
 		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 	)
 

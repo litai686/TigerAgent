@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -40,6 +41,17 @@ func writeBigPNG(t *testing.T, path string, w, h int) {
 	fi, err := f.Stat()
 	require.NoError(t, err)
 	require.Greater(t, fi.Size(), int64(MaxViewSize), "test PNG must exceed MaxViewSize to exercise downscale")
+}
+
+// writeSmallPNG 生成一张小尺寸 PNG（不超过 MaxViewSize，用于图片响应测试）。
+func writeSmallPNG(t *testing.T, path string, w, h int) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	defer f.Close()
+	require.NoError(t, png.Encode(f, img))
 }
 
 func TestReadTextFileBoundaryCases(t *testing.T) {
@@ -179,24 +191,67 @@ func TestViewToolBlocksOversizedReturnedSections(t *testing.T) {
 	require.Contains(t, resp.Content, "Content section is too large")
 }
 
-func TestViewToolRejectsImages(t *testing.T) {
+func TestViewToolReturnsImageForVisionModel(t *testing.T) {
 	t.Parallel()
 
 	workingDir := t.TempDir()
-	// 真实大 PNG（1200x1200 随机噪声，远超 MaxViewSize=200KB 但远小于 20MB 上限）
 	filePath := filepath.Join(workingDir, "large.png")
 	writeBigPNG(t, filePath, 1200, 1200)
 
-	tool := newViewToolForTest(workingDir)
+	tool := newViewToolForTestWithVision(workingDir, true, nil)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 	resp := runViewTool(t, tool, ctx, ViewParams{
 		FilePath: filePath,
 	})
 
-	// 图片不通过 view 读取（识别由服务端在附件 ingest 时直调处理），
-	// 直接返回错误文本，不再引导任何识别命令。
-	require.True(t, resp.IsError, "image view should be rejected")
-	require.Contains(t, resp.Content, "send the image as an attachment")
+	// 支持图片的主模型：直接拿到图片本体（media），不再是错误文本。
+	require.False(t, resp.IsError)
+	require.Equal(t, "image", resp.Type)
+	require.Equal(t, "image/png", resp.MediaType)
+	require.NotEmpty(t, resp.Data)
+}
+
+func TestViewToolDescribesImageForTextOnlyModel(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	filePath := filepath.Join(workingDir, "small.png")
+	writeSmallPNG(t, filePath, 8, 8)
+
+	var gotPath string
+	tool := newViewToolForTestWithVision(workingDir, false, func(_ context.Context, imagePath, _ string) (string, error) {
+		gotPath = imagePath
+		return "一张 8x8 的随机噪声图", nil
+	})
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	resp := runViewTool(t, tool, ctx, ViewParams{
+		FilePath: filePath,
+	})
+
+	// 纯文本主模型：走 vision bridge，拿回文字描述。
+	require.False(t, resp.IsError)
+	require.Equal(t, filePath, gotPath)
+	require.Contains(t, resp.Content, "一张 8x8 的随机噪声图")
+}
+
+func TestViewToolReportsVisionBridgeFailure(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	filePath := filepath.Join(workingDir, "small.png")
+	writeSmallPNG(t, filePath, 8, 8)
+
+	tool := newViewToolForTestWithVision(workingDir, false, func(_ context.Context, _, _ string) (string, error) {
+		return "", errors.New("no vision model configured")
+	})
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	resp := runViewTool(t, tool, ctx, ViewParams{
+		FilePath: filePath,
+	})
+
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "vision bridge failed")
+	require.Contains(t, resp.Content, "no vision model configured")
 }
 
 func TestViewToolRejectsImagesOver20MB(t *testing.T) {
@@ -300,8 +355,12 @@ func (m mockFileTracker) LastWriteBy(path string) (string, time.Time, bool) {
 }
 
 func newViewToolForTest(workingDir string) fantasy.AgentTool {
+	return newViewToolForTestWithVision(workingDir, false, nil)
+}
+
+func newViewToolForTestWithVision(workingDir string, supportsImages bool, describeImage ImageDescriber) fantasy.AgentTool {
 	permissions := &mockViewPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir)
+	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, supportsImages, describeImage)
 }
 
 func runViewTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params ViewParams) fantasy.ToolResponse {
@@ -457,12 +516,13 @@ func TestSniffImageMimeType(t *testing.T) {
 	}
 }
 
-// TestViewDescriptionMatchesTextOnlyBehavior guards the description against
-// regressing back to advertising image rendering, which the tool rejects.
-func TestViewDescriptionMatchesTextOnlyBehavior(t *testing.T) {
+// TestViewDescriptionAdvertisesImageSupport guards the description: view now
+// hands images to vision models, so the description must say so (and must not
+// claim images are unreadable).
+func TestViewDescriptionAdvertisesImageSupport(t *testing.T) {
 	t.Parallel()
 
 	desc := viewDescription()
-	require.NotContains(t, desc, "renders images")
-	require.Contains(t, desc, "attachments")
+	require.Contains(t, desc, "PNG/JPEG/GIF/WebP/BMP")
+	require.NotContains(t, desc, "images and other binary files cannot be read")
 }

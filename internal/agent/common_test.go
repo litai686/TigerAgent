@@ -109,7 +109,7 @@ func testSessionAgent(env fakeEnv, large, small llm.ModelRunner, systemPrompt st
 	// cancel/queue/run-complete semantics tests with extra assistant turns, so
 	// disable it for every agent built on testSessionAgent.
 	agent := NewSessionAgent(SessionAgentOptions{
-		Model: model,
+		Model:                     model,
 		SystemPrompt:              systemPrompt,
 		IsYolo:                    true,
 		Sessions:                  env.sessions,
@@ -178,7 +178,7 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small llm.ModelRunner) (Ses
 		tools.NewGrepTool(env.workingDir, cfg.Config().Tools.Grep),
 		tools.NewLsTool(env.permissions, env.workingDir, cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(r.GetDefaultClient()),
-		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir),
+		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, supportsImageViewing(cfg), visionDescriber(cfg)),
 		tools.NewWriteTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
 	}
 

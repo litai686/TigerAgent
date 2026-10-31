@@ -11,7 +11,6 @@ import (
 	"cmp"
 	"context"
 	_ "embed"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2737,7 +2736,9 @@ func (a *sessionAgent) summarizeInto(
 	systemPromptPrefix := a.systemPromptPrefix.Get()
 
 	aiMsgs, _ := a.preparePrompt(ctx, subset)
-	llmMsgs := fantasyMessagesToLLM(aiMsgs)
+	// Tool-result images are skipped when summarizing: the summary only needs
+	// the textual record, and hoisting base64 images would burn the budget.
+	llmMsgs := fantasyMessagesToLLM(aiMsgs, false)
 	stepMessages := make([]llm.Message, 0, len(llmMsgs)+2)
 	// Fold the prompt prefix into the summary prompt so the request carries
 	// exactly one system message. llama.cpp-served models (e.g. CoPaw-Flash)
@@ -3855,114 +3856,6 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 	return baseResult
 }
 
-// workaroundProviderMediaLimitations converts media content in tool results to
-// user messages for providers that don't natively support images in tool results.
-//
-// Problem: OpenAI, Google, OpenRouter, and other OpenAI-compatible providers
-// don't support sending images/media in tool result messages - they only accept
-// text in tool results. However, they DO support images in user messages.
-//
-// If we send media in tool results to these providers, the API returns an error.
-//
-// Solution: For these providers, we:
-//  1. Replace the media in the tool result with a text placeholder
-//  2. Inject a user message immediately after with the image as a file attachment
-//  3. This maintains the tool execution flow while working around API limitations
-//
-// Anthropic and Bedrock support images natively in tool results, so we skip
-// this workaround for them.
-//
-// Example transformation:
-//
-//	BEFORE: [tool result: image data]
-//	AFTER:  [tool result: "Image loaded - see attached"], [user: image attachment]
-func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Message, largeModel Model) []fantasy.Message {
-	providerSupportsMedia := largeModel.ModelCfg.Provider == "anthropic" ||
-		largeModel.ModelCfg.Provider == "bedrock" ||
-		largeModel.ModelCfg.Provider == "bedrock-europe"
-
-	if providerSupportsMedia {
-		return messages
-	}
-
-	supportsImages := largeModel.ModelInfo.SupportsImages
-
-	convertedMessages := make([]fantasy.Message, 0, len(messages))
-
-	for _, msg := range messages {
-		if msg.Role != fantasy.MessageRoleTool {
-			convertedMessages = append(convertedMessages, msg)
-			continue
-		}
-
-		textParts := make([]fantasy.MessagePart, 0, len(msg.Content))
-		var mediaFiles []fantasy.FilePart
-
-		for _, part := range msg.Content {
-			toolResult, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part)
-			if !ok {
-				textParts = append(textParts, part)
-				continue
-			}
-
-			if media, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](toolResult.Output); ok {
-				if !supportsImages {
-					// Model cannot process images. Replace with a text
-					// placeholder and skip creating a synthetic user
-					// message with FilePart, which would brick the
-					// session on text-only models.
-					textParts = append(textParts, fantasy.ToolResultPart{
-						ToolCallID: toolResult.ToolCallID,
-						Output: fantasy.ToolResultOutputContentText{
-							Text: "[Image/media content not supported by this model]",
-						},
-						ProviderOptions: toolResult.ProviderOptions,
-					})
-					continue
-				}
-
-				decoded, err := base64.StdEncoding.DecodeString(media.Data)
-				if err != nil {
-					slog.Warn("Failed to decode media data", "error", err)
-					textParts = append(textParts, part)
-					continue
-				}
-
-				mediaFiles = append(mediaFiles, fantasy.FilePart{
-					Data:      decoded,
-					MediaType: media.MediaType,
-					Filename:  fmt.Sprintf("tool-result-%s", toolResult.ToolCallID),
-				})
-
-				textParts = append(textParts, fantasy.ToolResultPart{
-					ToolCallID: toolResult.ToolCallID,
-					Output: fantasy.ToolResultOutputContentText{
-						Text: "[Image/media content loaded - see attached file]",
-					},
-					ProviderOptions: toolResult.ProviderOptions,
-				})
-			} else {
-				textParts = append(textParts, part)
-			}
-		}
-
-		convertedMessages = append(convertedMessages, fantasy.Message{
-			Role:    fantasy.MessageRoleTool,
-			Content: textParts,
-		})
-
-		if len(mediaFiles) > 0 {
-			convertedMessages = append(convertedMessages, fantasy.NewUserMessage(
-				"Here is the media content from the tool result:",
-				mediaFiles...,
-			))
-		}
-	}
-
-	return convertedMessages
-}
-
-// buildSummaryPrompt constructs the prompt text for session summarization.
 func buildSummaryPrompt(todos []session.Todo) string {
 	var sb strings.Builder
 	sb.WriteString("Provide a concise summary of our conversation above. " +

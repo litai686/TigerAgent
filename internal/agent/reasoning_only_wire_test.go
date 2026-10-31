@@ -157,7 +157,7 @@ func TestFantasyMessagesToLLMDropsReasoningOnlyAssistant(t *testing.T) {
 		}},
 	}
 
-	got := fantasyMessagesToLLM(history)
+	got := fantasyMessagesToLLM(history, false)
 
 	require.Len(t, got, 5, "the reasoning-only turn must be dropped")
 

@@ -89,12 +89,77 @@ func (e contentTooLargeError) Error() string {
 	return fmt.Sprintf("content section is too large (%d bytes). Maximum size is %d bytes", e.Size, e.Max)
 }
 
+// imageViewResponse hands an image file to the model, splitting on the main
+// model's capabilities the same way attachment ingest does:
+//
+//   - vision-capable main model: return the raw bytes as a media tool result;
+//     the agent loop converts it into a user message file part for providers
+//     that reject media inside tool results.
+//   - text-only main model: describe the image through the vision bridge and
+//     return that text, so the turn does not burn itself on an image part the
+//     model cannot decode.
+func imageViewResponse(
+	ctx context.Context,
+	supportsImages bool,
+	describeImage ImageDescriber,
+	targetPath, mime string,
+	size int64,
+) (fantasy.ToolResponse, error) {
+	if size > vision.MaxImageBytes {
+		return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
+			size, vision.MaxImageBytes)), nil
+	}
+
+	if supportsImages {
+		data, readErr := os.ReadFile(targetPath)
+		if readErr != nil {
+			return fantasy.ToolResponse{}, fmt.Errorf("error reading image: %w", readErr)
+		}
+		// Trust the bytes over the extension: providers that validate the media
+		// type against the base64 magic (e.g. Anthropic) reject a .png holding
+		// JPEG data with a 400.
+		sniffed := sniffImageMimeType(data, mime)
+		// The text part is not decoration: the tool-role message on the wire
+		// must carry some content, and several providers reject an empty one.
+		return fantasy.ToolResponse{
+			Type:      "image",
+			Content:   fmt.Sprintf("Image %s (%s) attached below.", filepath.ToSlash(targetPath), sniffed),
+			Data:      data,
+			MediaType: sniffed,
+		}, nil
+	}
+
+	if describeImage == nil {
+		describeImage = func(ctx context.Context, path, hint string) (string, error) {
+			return vision.Describe(ctx, nil, path, hint)
+		}
+	}
+
+	description, describeErr := describeImage(ctx, targetPath, "")
+	if describeErr != nil {
+		return fantasy.NewTextErrorResponse(fmt.Sprintf(
+			"Image cannot be read as text: the active model does not support images and the vision bridge failed: %s",
+			describeErr.Error())), nil
+	}
+
+	return fantasy.WithResponseMetadata(
+		fantasy.NewTextResponse("<file>\n"+description+"\n</file>\n"),
+		ViewResponseMetadata{FilePath: targetPath, Content: description},
+	), nil
+}
+
+// ImageDescriber turns an image file into text for models that cannot consume
+// image bytes themselves (the vision bridge).
+type ImageDescriber func(ctx context.Context, imagePath, hint string) (string, error)
+
 func NewViewTool(
 	lspManager *lsp.Manager,
 	permissions permission.Service,
 	filetracker filetracker.Service,
 	skillTracker *skills.Tracker,
 	workingDir string,
+	supportsImages bool,
+	describeImage ImageDescriber,
 	skillsPaths ...string,
 ) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
@@ -178,16 +243,9 @@ func NewViewTool(
 					}
 				}
 
-				isSupportedImage, _ := getImageMimeType(targetPath)
+				isSupportedImage, imageMime := getImageMimeType(targetPath)
 				if isSupportedImage {
-					if fi.Size() > vision.MaxImageBytes {
-						return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
-							fi.Size(), vision.MaxImageBytes)), nil
-					}
-					// 图片不通过 view 读取：识别由服务端在附件 ingest 时直调处理，
-					// 无 vision 子命令可引导，直接返回错误文本。
-					return fantasy.NewTextErrorResponse(
-						"Image files cannot be read with the view tool (text-only). Ask the user to send the image as an attachment if recognition is needed."), nil
+					return imageViewResponse(ctx, supportsImages, describeImage, targetPath, imageMime, fi.Size())
 				}
 
 				maxContentSize := MaxViewSize
@@ -368,16 +426,9 @@ func NewViewTool(
 				}
 			}
 
-			isSupportedImage, _ := getImageMimeType(filePath)
+			isSupportedImage, imageMime := getImageMimeType(filePath)
 			if isSupportedImage {
-				if fileInfo.Size() > vision.MaxImageBytes {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
-						fileInfo.Size(), vision.MaxImageBytes)), nil
-				}
-				// 图片不通过 view 读取：识别由服务端在附件 ingest 时直调处理，
-				// 无 vision 子命令可引导，直接返回错误文本。
-				return fantasy.NewTextErrorResponse(
-					"Image files cannot be read with the view tool (text-only). Ask the user to send the image as an attachment if recognition is needed."), nil
+				return imageViewResponse(ctx, supportsImages, describeImage, filePath, imageMime, fileInfo.Size())
 			}
 
 			// Read the file content
@@ -395,8 +446,8 @@ func NewViewTool(
 				return fantasy.ToolResponse{}, fmt.Errorf("error reading file: %w", err)
 			}
 			if !utf8.ValidString(content) {
-				// 错误矩阵 #4：非 UTF-8 文本 → 分类提示
-				return fantasy.NewTextErrorResponse("File content is not valid UTF-8 text and cannot be read with view. If it is an image, tell the user to send it as an attachment; if it is another binary format, tell the user it is not supported."), nil
+				// 错误矩阵 #4：非 UTF-8 文本 → 分类提示（图片已在上方单独处理）
+				return fantasy.NewTextErrorResponse("File content is not valid UTF-8 text and cannot be read with view: this binary format is not supported. Tell the user it cannot be read as text."), nil
 			}
 
 			openInLSPs(ctx, lspManager, filePath)
@@ -569,6 +620,8 @@ func getImageMimeType(filePath string) (bool, string) {
 		return true, "image/gif"
 	case ".webp":
 		return true, "image/webp"
+	case ".bmp":
+		return true, "image/bmp"
 	default:
 		return false, ""
 	}

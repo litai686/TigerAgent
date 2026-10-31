@@ -352,7 +352,7 @@ func (a *sessionAgent) runMainLoopWithLLM(
 
 	// Seed the running conversation with the prior history and the current
 	// user prompt. The loop appends assistant + tool messages as it iterates.
-	messages := fantasyMessagesToLLM(history)
+	messages := fantasyMessagesToLLM(history, largeModel.ModelInfo.SupportsImages)
 	messages = append(messages, a.buildCurrentUserMessage(call, files))
 
 	// Build the tool catalogue once. (MCP tool changes mid-run are rare; the
@@ -1530,7 +1530,7 @@ stepLoop:
 			}); createErr != nil {
 				return nil, shouldSummarize, createErr
 			}
-			messages = append(messages, llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, RawText: resp.Content})
+			messages = append(messages, toolResultWireMessages(resp, tc.ID, largeModel.ModelInfo.SupportsImages)...)
 			// Tool results become the NEXT request's input; the pre-send guard
 			// accounts for them via messagesDeltaTokens over the appended
 			// messages, so no session counter needs adjusting here.
@@ -2033,8 +2033,23 @@ func latestUserQuery(messages []llm.Message) string {
 // upstreams reject outright. Every caller of this function builds a request
 // body, so filtering here keeps both the agentic loop and the summarizer from
 // ever sending that shape.
-func fantasyMessagesToLLM(msgs []fantasy.Message) []llm.Message {
+func fantasyMessagesToLLM(msgs []fantasy.Message, supportsImages bool) []llm.Message {
 	out := make([]llm.Message, 0, len(msgs))
+	// pendingMedia collects tool-result images seen so far; they are flushed as
+	// one synthetic user message once the run of tool messages ends, so the
+	// tool messages stay adjacent to their assistant tool calls.
+	var pendingMedia []llm.ContentPart
+	flushMedia := func() {
+		if len(pendingMedia) == 0 {
+			return
+		}
+		parts := make([]llm.ContentPart, 0, len(pendingMedia)+1)
+		parts = append(parts, llm.ContentPart{Type: llm.PartText, Text: toolMediaPlaceholderText})
+		parts = append(parts, pendingMedia...)
+		out = append(out, llm.Message{Role: llm.RoleUser, Content: parts})
+		pendingMedia = nil
+	}
+
 	for _, m := range msgs {
 		if m.Role == fantasy.MessageRoleTool {
 			lm := llm.Message{Role: llm.RoleTool, RawText: fantasyToolResultText(m)}
@@ -2050,9 +2065,14 @@ func fantasyMessagesToLLM(msgs []fantasy.Message) []llm.Message {
 					break
 				}
 			}
+			if supportsImages {
+				pendingMedia = append(pendingMedia, toolResultMediaParts(m)...)
+			}
 			out = append(out, lm)
 			continue
 		}
+
+		flushMedia()
 
 		lm := llm.Message{Role: llm.Role(m.Role)}
 		var tcParts []llm.ToolCall
@@ -2103,6 +2123,7 @@ func fantasyMessagesToLLM(msgs []fantasy.Message) []llm.Message {
 		}
 		out = append(out, lm)
 	}
+	flushMedia()
 	return dropReasoningOnlyAssistant(out)
 }
 
@@ -2365,6 +2386,60 @@ func filePartsToLLMContent(files []fantasy.FilePart) []llm.ContentPart {
 				ImageURL: dataURI(f.MediaType, f.Data),
 			})
 		}
+	}
+	return parts
+}
+
+// toolMediaPlaceholderText introduces the synthetic user message that carries
+// images a tool returned, since the OpenAI-compatible protocol has no place
+// for media inside a tool-role message.
+const toolMediaPlaceholderText = "The image returned by the tool call above is attached here:"
+
+// toolResultWireMessages converts an executed tool response into the wire
+// messages that follow the assistant tool call: the tool-role message itself,
+// plus — for vision-capable models — a synthetic user message carrying the
+// image. Without that second message the image would silently disappear: the
+// tool result only travels as text on the wire.
+func toolResultWireMessages(resp fantasy.ToolResponse, toolCallID string, supportsImages bool) []llm.Message {
+	text := resp.Content
+	if text == "" && len(resp.Data) > 0 {
+		// Empty tool content is rejected by strict OpenAI-compatible upstreams.
+		text = fmt.Sprintf("[%s content attached below]", resp.MediaType)
+	}
+	out := []llm.Message{{Role: llm.RoleTool, ToolCallID: toolCallID, RawText: text}}
+	if !supportsImages || len(resp.Data) == 0 || !isImageMedia(resp.MediaType) {
+		return out
+	}
+	return append(out, llm.Message{
+		Role: llm.RoleUser,
+		Content: []llm.ContentPart{
+			{Type: llm.PartText, Text: toolMediaPlaceholderText},
+			{Type: llm.PartImage, ImageURL: dataURI(resp.MediaType, resp.Data)},
+		},
+	})
+}
+
+// toolResultMediaParts extracts the images embedded in a tool-role fantasy
+// message as llm image content parts. Media payloads are stored base64-encoded
+// (see message.ToolResult.Data), so they decode back to raw bytes here.
+func toolResultMediaParts(m fantasy.Message) []llm.ContentPart {
+	var parts []llm.ContentPart
+	for _, p := range m.Content {
+		tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](p)
+		if !ok {
+			continue
+		}
+		media, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](tr.Output)
+		if !ok || media.Data == "" || !isImageMedia(media.MediaType) {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(media.Data)
+		if err != nil {
+			slog.Warn("Dropping tool-result image with invalid base64 data",
+				"tool_call_id", tr.ToolCallID, "media_type", media.MediaType)
+			continue
+		}
+		parts = append(parts, llm.ContentPart{Type: llm.PartImage, ImageURL: dataURI(media.MediaType, raw)})
 	}
 	return parts
 }

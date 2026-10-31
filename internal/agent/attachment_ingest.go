@@ -234,7 +234,7 @@ func ingestAttachments(
 		default:
 			// 错误矩阵 #1：非文本非图片
 			hints = append(hints, fmt.Sprintf(
-				"⚠ 附件 '%s'（%s）暂不支持：view 仅支持文本、vision 仅支持图片。请直接告知用户此附件无法分析，不要尝试用工具读取。",
+				"⚠ 附件 '%s'（%s）暂不支持：view 只能读文本与图片（PNG/JPEG/GIF/WebP/BMP），该格式无法读取。请直接告知用户此附件无法分析，不要尝试用工具读取。",
 				name, att.MimeType))
 		}
 	}
