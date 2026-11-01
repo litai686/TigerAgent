@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"strings"
 
+	"github.com/admAgent/admAgent/internal/agent/tools"
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
@@ -37,6 +39,14 @@ const (
 	// cannot exist, and the turn is ended instead of burning its remaining steps
 	// on it.
 	maxUnavailableToolStepsHard = 4
+	// jobPollRunningPrefix is how job_output leads its result while the
+	// background shell is still alive (see agent/tools/job_output.go).
+	jobPollRunningPrefix = "Status: running"
+	// jobPollWaitMaxSteps caps how many waiting polls one turn may exempt from
+	// the repeat counter. Without the cap a job that never finishes (dev
+	// server, watcher) would keep the turn alive until the step cap; 40 polls
+	// ≈ 20 minutes of 30s waits, far beyond any build this is meant to cover.
+	jobPollWaitMaxSteps = 40
 )
 
 // hasRepeatedToolCalls checks whether the agent is stuck in a loop by
@@ -51,8 +61,20 @@ func hasRepeatedToolCalls(contents []fantasy.ResponseContent, windowSize, maxRep
 
 	window := contents[len(contents)-windowSize:]
 	counts := make(map[string]int)
+	// Waiting is exempt only up to a bound: a job that never finishes must not
+	// hold the turn open forever.
+	exemptWaiting := countPendingJobPolls(contents) <= jobPollWaitMaxSteps
 
 	for _, c := range window {
+		// Polling a background shell that is still running is waiting, not
+		// spinning: job_output returns byte-identical text ("Status: running")
+		// on every poll until the job finishes, so 6 such steps in a window
+		// would otherwise end a perfectly healthy turn after ~3 minutes of
+		// waiting. Repeats of a *finished* job ("Status: completed") stay
+		// detectable.
+		if exemptWaiting && isPendingJobPoll(c) {
+			continue
+		}
 		sig := getToolInteractionSignature(c)
 		if sig == "" {
 			continue
@@ -63,6 +85,41 @@ func hasRepeatedToolCalls(contents []fantasy.ResponseContent, windowSize, maxRep
 		}
 	}
 
+	return false
+}
+
+// countPendingJobPolls returns how many of the given steps are waiting polls of
+// a still-running background shell.
+func countPendingJobPolls(contents []fantasy.ResponseContent) int {
+	polls := 0
+	for _, c := range contents {
+		if isPendingJobPoll(c) {
+			polls++
+		}
+	}
+	return polls
+}
+
+// isPendingJobPoll reports whether a step consists only of job_output calls
+// that report a still-running background shell. Such a step is progress of a
+// kind — the model is waiting for real work — so it must not feed the repeat
+// counter. A mixed step (job_output plus anything else) is NOT exempt: the
+// other call may be the stuck one.
+func isPendingJobPoll(content fantasy.ResponseContent) bool {
+	toolCalls := content.ToolCalls()
+	if len(toolCalls) == 0 {
+		return false
+	}
+	for _, tc := range toolCalls {
+		if tc.ToolName != tools.JobOutputToolName {
+			return false
+		}
+	}
+	for _, tr := range content.ToolResults() {
+		if strings.HasPrefix(toolResultOutputString(tr.Result), jobPollRunningPrefix) {
+			return true
+		}
+	}
 	return false
 }
 

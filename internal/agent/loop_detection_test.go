@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/admAgent/admAgent/internal/agent/tools"
 	fantasy "github.com/admAgent/admAgent/internal/llm/agent"
 )
 
@@ -178,6 +179,75 @@ func TestHasRepeatedToolCalls(t *testing.T) {
 		result := hasRepeatedToolCalls(contents, 10, 5)
 		if result {
 			t.Error("expected false: different inputs are different signatures (left to the failure breaker)")
+		}
+	})
+
+	t.Run("pending background job polling is waiting, not a loop", func(t *testing.T) {
+		// A job_output poll of a still-running shell returns identical text
+		// every time; that is normal waiting and must not end the turn.
+		contents := make([]fantasy.ResponseContent, 10)
+		for i := range 8 {
+			contents[i] = makeToolStep(tools.JobOutputToolName,
+				`{"shell_id":"sh_1","wait":true}`,
+				jobPollRunningPrefix+"\n\n(job still running after 30s; call job_output again later to check progress)")
+		}
+		for i := 8; i < 10; i++ {
+			contents[i] = makeEmptyStep()
+		}
+		if hasRepeatedToolCalls(contents, 10, 5) {
+			t.Error("expected false: polling a still-running background job is waiting, not a stuck loop")
+		}
+	})
+
+	t.Run("waiting exemption is bounded", func(t *testing.T) {
+		// A job that never finishes (dev server) must not hold the turn open
+		// forever: past jobPollWaitMaxSteps waiting polls the repeats count again.
+		contents := make([]fantasy.ResponseContent, jobPollWaitMaxSteps+6)
+		for i := range contents {
+			contents[i] = makeToolStep(tools.JobOutputToolName,
+				`{"shell_id":"sh_1","wait":true}`,
+				jobPollRunningPrefix+"\n\n(job still running after 30s)")
+		}
+		if !hasRepeatedToolCalls(contents, 10, 5) {
+			t.Error("expected true: waiting polls beyond the cap must be counted again")
+		}
+	})
+
+	t.Run("repeated reads of a finished job are still a loop", func(t *testing.T) {
+		// Once the job completed, re-reading it over and over IS spinning.
+		contents := make([]fantasy.ResponseContent, 10)
+		for i := range 6 {
+			contents[i] = makeToolStep(tools.JobOutputToolName, `{"shell_id":"sh_1"}`, "Status: completed\n\nok")
+		}
+		for i := 6; i < 10; i++ {
+			contents[i] = makeToolStep("tool", fmt.Sprintf(`{"i":%d}`, i), fmt.Sprintf("result-%d", i))
+		}
+		if !hasRepeatedToolCalls(contents, 10, 5) {
+			t.Error("expected true: re-reading an already finished job is a stuck loop")
+		}
+	})
+
+	t.Run("job poll mixed with a stuck call is still a loop", func(t *testing.T) {
+		// The exemption only covers steps that are purely job_output: the other
+		// call in a mixed step may be the stuck one, so it must stay countable.
+		contents := make([]fantasy.ResponseContent, 10)
+		for i := range 6 {
+			contents[i] = makeStep(
+				[]fantasy.ToolCallContent{
+					{ToolCallID: "poll", ToolName: tools.JobOutputToolName, Input: `{"shell_id":"sh_1"}`},
+					{ToolCallID: "todos", ToolName: "todos", Input: `{"list":""}`},
+				},
+				[]fantasy.ToolResultContent{
+					{ToolCallID: "poll", ToolName: tools.JobOutputToolName, Result: fantasy.ToolResultOutputContentText{Text: jobPollRunningPrefix + "\n\n"}},
+					{ToolCallID: "todos", ToolName: "todos", Result: fantasy.ToolResultOutputContentError{Error: fmt.Errorf("bad list")}},
+				},
+			)
+		}
+		for i := 6; i < 10; i++ {
+			contents[i] = makeEmptyStep()
+		}
+		if !hasRepeatedToolCalls(contents, 10, 5) {
+			t.Error("expected true: a mixed step must still be counted")
 		}
 	})
 }
