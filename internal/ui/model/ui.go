@@ -1874,7 +1874,9 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		// view is reloaded when ActionUndoReload arrives.
 		m.dialog.CloseDialog(dialog.UndoID)
 		cmds = append(cmds, func() tea.Msg {
-			undoErr := m.com.Workspace.AgentUndo(context.Background(), msg.SessionID)
+			// Empty anchor: the TUI keeps rolling back only the most recent
+			// turn (the desktop client passes a turn anchor for cross-turn undo).
+			undoErr := m.com.Workspace.AgentUndo(context.Background(), msg.SessionID, "")
 			// Always reload the conversation from the database so the view
 			// reflects the post-undo state. If the undo reported an error we
 			// still refresh — otherwise a failed/partial undo would leave a

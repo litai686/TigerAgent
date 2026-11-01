@@ -14,6 +14,16 @@ type ConfigSetRequest struct {
 	Value any          `json:"value"`
 }
 
+// UndoRequest is the body of POST /workspaces/{id}/agent/sessions/{sid}/undo.
+//
+// Anchor is the ID of the user message that opened the turn to roll back; that
+// turn and every turn after it are undone. An empty (or absent) anchor keeps
+// the legacy behaviour of rolling back only the most recent turn, so clients
+// that never send a body (the TUI) are unaffected.
+type UndoRequest struct {
+	Anchor string `json:"anchor,omitempty"`
+}
+
 // ConfigRemoveRequest represents a request to remove a config field.
 type ConfigRemoveRequest struct {
 	Scope config.Scope `json:"scope"`

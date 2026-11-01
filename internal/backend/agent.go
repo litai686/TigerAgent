@@ -227,10 +227,11 @@ func (b *Backend) SummarizeSession(ctx context.Context, workspaceID, sessionID s
 	return ws.AgentCoordinator.Summarize(ctx, sessionID)
 }
 
-// UndoSession rolls back the previous agent turn for the session: it restores
-// the working tree to its pre-turn state and deletes the turn's messages and
-// file-history versions.
-func (b *Backend) UndoSession(ctx context.Context, workspaceID, sessionID string) error {
+// UndoSession rolls back an agent turn for the session: it restores the working
+// tree to that turn's pre-turn state and deletes the turn's messages and
+// file-history versions. An empty anchor rolls back the most recent turn; a
+// non-empty anchor rolls back that turn and every turn after it.
+func (b *Backend) UndoSession(ctx context.Context, workspaceID, sessionID, anchor string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
@@ -240,7 +241,7 @@ func (b *Backend) UndoSession(ctx context.Context, workspaceID, sessionID string
 		return ErrAgentNotInitialized
 	}
 
-	return ws.AgentCoordinator.Undo(ctx, sessionID)
+	return ws.AgentCoordinator.Undo(ctx, sessionID, anchor)
 }
 
 // QueuedPrompts returns the number of queued prompts for the session.

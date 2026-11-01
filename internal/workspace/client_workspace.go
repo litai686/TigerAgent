@@ -312,8 +312,8 @@ func (w *ClientWorkspace) AgentSummarize(ctx context.Context, sessionID string) 
 	return w.client.AgentSummarizeSession(ctx, w.workspaceID(), sessionID)
 }
 
-func (w *ClientWorkspace) AgentUndo(ctx context.Context, sessionID string) error {
-	return w.client.AgentUndoSession(ctx, w.workspaceID(), sessionID)
+func (w *ClientWorkspace) AgentUndo(ctx context.Context, sessionID, anchor string) error {
+	return w.client.AgentUndoSession(ctx, w.workspaceID(), sessionID, anchor)
 }
 
 func (w *ClientWorkspace) UpdateAgentModel(ctx context.Context) error {

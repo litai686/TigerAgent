@@ -46,11 +46,19 @@ var (
 	ErrNotGit = fmt.Errorf("undo is unavailable: the working directory is not a git repository")
 )
 
-// maxCheckpointsPerSession bounds how many undo checkpoints (and keep-alive
-// refs) a session retains. Undo only ever restores the latest checkpoint, so
-// older full-tree snapshot commits would otherwise stay pinned forever and
-// make .git grow without bound in long sessions.
-const maxCheckpointsPerSession = 3
+// DefaultMaxCheckpoints is the retention window used when the config leaves
+// undo_checkpoints unset (0).
+//
+// The window is what makes cross-turn undo ("roll back to an earlier turn")
+// work: undoing turn N needs N's checkpoint, so anything older than the window
+// can only be rolled back at the conversation level (messages deleted, file
+// changes left in place). Each checkpoint is one full-working-tree commit, so
+// the window trades .git growth for undo reach.
+const DefaultMaxCheckpoints = 10
+
+// maxCheckpointsCap bounds a configured window so a single session cannot pin
+// an unbounded number of full-tree commits in .git.
+const maxCheckpointsCap = 100
 
 // Record is a single undo checkpoint for one agent turn.
 type Record struct {
@@ -81,19 +89,31 @@ type Snapshotter struct {
 	messages    message.Service
 	indexLoaded map[string]bool
 	indexCache  map[string][]Record
+	// maxCheckpoints is the per-session retention window (see
+	// DefaultMaxCheckpoints).
+	maxCheckpoints int
 }
 
 // NewSnapshotter builds a Snapshotter. workingDir is the git working tree
 // (the agent's working directory). indexDir is where per-session snapshot
 // indexes are persisted; undoData should live outside the repo (e.g. under
 // the config DataDirectory) so it is not disturbed by tree restores.
-func NewSnapshotter(workingDir, indexDir string, messages message.Service) *Snapshotter {
+// maxCheckpoints is the per-session retention window; <= 0 uses
+// DefaultMaxCheckpoints, values above the cap are clamped.
+func NewSnapshotter(workingDir, indexDir string, messages message.Service, maxCheckpoints int) *Snapshotter {
+	if maxCheckpoints <= 0 {
+		maxCheckpoints = DefaultMaxCheckpoints
+	}
+	if maxCheckpoints > maxCheckpointsCap {
+		maxCheckpoints = maxCheckpointsCap
+	}
 	s := &Snapshotter{
-		workingDir:  workingDir,
-		indexDir:    indexDir,
-		messages:    messages,
-		indexLoaded: make(map[string]bool),
-		indexCache:  make(map[string][]Record),
+		workingDir:     workingDir,
+		indexDir:       indexDir,
+		messages:       messages,
+		indexLoaded:    make(map[string]bool),
+		indexCache:     make(map[string][]Record),
+		maxCheckpoints: maxCheckpoints,
 	}
 	s.CleanupStale()
 	s.CleanupBrokenRefs()
@@ -410,12 +430,18 @@ func (s *Snapshotter) MaybeSnapshot(ctx context.Context) {
 	}
 	recs = append(recs, rec)
 	// Prune checkpoints beyond the retention window and drop their keep-alive
-	// refs so git gc can reclaim the old snapshot commits.
-	if len(recs) > maxCheckpointsPerSession {
-		for _, old := range recs[:len(recs)-maxCheckpointsPerSession] {
+	// refs so git gc can reclaim the old snapshot commits. Eviction is logged:
+	// once a turn falls out of the window, undoing that far back can only roll
+	// the conversation back, so this is the diagnostic for "why did my file
+	// changes survive the undo".
+	if len(recs) > s.maxCheckpoints {
+		evicted := append([]Record(nil), recs[:len(recs)-s.maxCheckpoints]...)
+		for _, old := range evicted {
 			_, _ = s.runGit(ctx, "", "update-ref", "-d", path.Join(RefNamespace, sessionID, old.Anchor))
+			slog.Warn("Undo checkpoint evicted: retention window full",
+				"session", sessionID, "anchor", old.Anchor, "window", s.maxCheckpoints)
 		}
-		recs = append([]Record(nil), recs[len(recs)-maxCheckpointsPerSession:]...)
+		recs = append([]Record(nil), recs[len(recs)-s.maxCheckpoints:]...)
 	}
 	s.saveLocked(sessionID, recs)
 	slog.Info("Undo checkpoint created",
@@ -520,6 +546,46 @@ func (s *Snapshotter) Remove(sessionID, anchor string) {
 	if len(out) != len(recs) {
 		s.saveLocked(sessionID, out)
 	}
+}
+
+// Lookup returns the checkpoint captured for the turn opened by anchor, or nil
+// when that turn has none: it changed no files, or it has been evicted from the
+// retention window. Callers use nil to fall back to a conversation-only
+// rollback.
+func (s *Snapshotter) Lookup(sessionID, anchor string) (*Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.lookupLocked(sessionID, anchor)
+	if !ok {
+		return nil, nil
+	}
+	return &rec, nil
+}
+
+// RemoveFrom deletes the checkpoint identified by anchor together with every
+// checkpoint captured after it, dropping their keep-alive refs. Rolling the
+// working tree back to an older turn invalidates the newer snapshots: they
+// describe states the tree no longer has, so keeping them would let a later
+// undo restore a tree that erases the rollback that just happened.
+func (s *Snapshotter) RemoveFrom(sessionID, anchor string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	recs := s.loadLocked(sessionID)
+	cut := -1
+	for i := range recs {
+		if recs[i].Anchor == anchor {
+			cut = i
+			break
+		}
+	}
+	if cut < 0 {
+		return
+	}
+	ctx := context.Background()
+	for _, r := range recs[cut:] {
+		_, _ = s.runGit(ctx, "", "update-ref", "-d", path.Join(RefNamespace, sessionID, r.Anchor))
+	}
+	s.saveLocked(sessionID, append([]Record(nil), recs[:cut]...))
 }
 
 // PurgeSession removes every checkpoint and git ref for a session. Called

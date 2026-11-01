@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/admAgent/admAgent/internal/backend"
@@ -947,20 +948,37 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionSummarize(w http.ResponseW
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceAgentSessionUndo rolls back the previous agent turn.
+// handlePostWorkspaceAgentSessionUndo rolls back an agent turn.
+//
+// The body is optional: `{"anchor": "<userMessageId>"}` rolls back that turn
+// and every turn after it, while an absent/empty anchor rolls back only the
+// most recent turn (what the TUI does).
 //
 //	@Summary		Undo previous turn
 //	@Tags			agent
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Param			sid	path	string	true	"Session ID"
+//	@Accept			json
+//	@Param			id		path	string				true	"Workspace ID"
+//	@Param			sid		path	string				true	"Session ID"
+//	@Param			request	body	proto.UndoRequest	false	"Turn anchor"
 //	@Success		200
+//	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
 //	@Router			/workspaces/{id}/agent/sessions/{sid}/undo [post]
 func (c *controllerV1) handlePostWorkspaceAgentSessionUndo(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	if err := c.backend.UndoSession(r.Context(), id, sid); err != nil {
+	// Body is optional so a body-less client (the TUI) keeps the old
+	// single-turn behaviour. A real decode error is rejected instead of being
+	// ignored: silently falling back to the latest turn would roll back the
+	// wrong turn when a client meant to undo an earlier one.
+	var req proto.UndoRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	if err := c.backend.UndoSession(r.Context(), id, sid, req.Anchor); err != nil {
 		c.handleError(w, r, err)
 		return
 	}

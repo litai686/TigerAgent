@@ -523,7 +523,7 @@ func TestUndoConversationOnly(t *testing.T) {
 	// Undo must fall back to deleting the conversation only.
 	coord := newTestCoordinator(t, env, providerID, providerCfg)
 	coord.history = env.history
-	coord.snapshotter = undo.NewSnapshotter(t.TempDir(), t.TempDir(), env.messages)
+	coord.snapshotter = undo.NewSnapshotter(t.TempDir(), t.TempDir(), env.messages, 0)
 
 	ctx := t.Context()
 	sess, err := env.sessions.Create(ctx, "chat")
@@ -554,7 +554,7 @@ func TestUndoConversationOnly(t *testing.T) {
 	require.NoError(t, err)
 
 	// Undo the last (conversation-only) turn.
-	require.NoError(t, coord.Undo(ctx, sess.ID))
+	require.NoError(t, coord.Undo(ctx, sess.ID, ""))
 
 	// Only turn 1 should remain.
 	msgs, err := env.messages.List(ctx, sess.ID)
@@ -570,7 +570,7 @@ func TestUndoConversationOnly(t *testing.T) {
 	// A session with no messages at all has nothing to undo.
 	emptySess, err := env.sessions.Create(ctx, "empty")
 	require.NoError(t, err)
-	require.ErrorIs(t, coord.Undo(ctx, emptySess.ID), ErrNothingToUndo)
+	require.ErrorIs(t, coord.Undo(ctx, emptySess.ID, ""), ErrNothingToUndo)
 }
 
 // TestUndoRefusedWhileRunInFlight verifies undo refuses to run while any
@@ -585,7 +585,7 @@ func TestUndoRefusedWhileRunInFlight(t *testing.T) {
 	env := testEnv(t)
 	coord := newTestCoordinator(t, env, providerID, providerCfg)
 	coord.history = env.history
-	coord.snapshotter = undo.NewSnapshotter(t.TempDir(), t.TempDir(), env.messages)
+	coord.snapshotter = undo.NewSnapshotter(t.TempDir(), t.TempDir(), env.messages, 0)
 
 	ctx := t.Context()
 	sess, err := env.sessions.Create(ctx, "chat")
@@ -595,7 +595,7 @@ func TestUndoRefusedWhileRunInFlight(t *testing.T) {
 	// A sibling session is running in the same directory.
 	agent.activeIDs = []string{"sibling-session"}
 	coord.currentAgent = agent
-	require.ErrorIs(t, coord.Undo(ctx, sess.ID), ErrUndoConcurrentSession)
+	require.ErrorIs(t, coord.Undo(ctx, sess.ID, ""), ErrUndoConcurrentSession)
 
 	// And nothing is rolled back while the guard holds.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
@@ -603,7 +603,7 @@ func TestUndoRefusedWhileRunInFlight(t *testing.T) {
 		Parts: []message.ContentPart{message.TextContent{Text: "what is 2+2?"}},
 	})
 	require.NoError(t, err)
-	require.ErrorIs(t, coord.Undo(ctx, sess.ID), ErrUndoConcurrentSession)
+	require.ErrorIs(t, coord.Undo(ctx, sess.ID, ""), ErrUndoConcurrentSession)
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 	require.Len(t, msgs, 1, "a refused undo must not delete messages")
@@ -611,7 +611,7 @@ func TestUndoRefusedWhileRunInFlight(t *testing.T) {
 	// Once every run finished the guard lets the undo through (this session has
 	// no checkpoint and a user message, so the rollback itself proceeds).
 	agent.activeIDs = nil
-	require.NoError(t, coord.Undo(ctx, sess.ID))
+	require.NoError(t, coord.Undo(ctx, sess.ID, ""))
 	msgs, err = env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 	require.Empty(t, msgs, "undo should delete the turn's messages once unblocked")
@@ -631,7 +631,7 @@ func TestUndoPurgesNestedSessionAndReadFiles(t *testing.T) {
 	env := testEnv(t)
 	coord := newTestCoordinator(t, env, providerID, providerCfg)
 	coord.history = env.history
-	coord.snapshotter = undo.NewSnapshotter(t.TempDir(), t.TempDir(), env.messages)
+	coord.snapshotter = undo.NewSnapshotter(t.TempDir(), t.TempDir(), env.messages, 0)
 
 	ctx := t.Context()
 	sess, err := env.sessions.Create(ctx, "chat")
@@ -694,7 +694,7 @@ func TestUndoPurgesNestedSessionAndReadFiles(t *testing.T) {
 	require.NoError(t, err, "nested session should exist pre-undo")
 
 	// Undo the last (conversation-only) turn.
-	require.NoError(t, coord.Undo(ctx, sess.ID))
+	require.NoError(t, coord.Undo(ctx, sess.ID, ""))
 
 	// Only turn 1 should remain in the main session.
 	msgs, err := env.messages.List(ctx, sess.ID)

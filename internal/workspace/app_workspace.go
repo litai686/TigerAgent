@@ -217,11 +217,11 @@ func (w *AppWorkspace) AgentSummarize(ctx context.Context, sessionID string) err
 	return w.app.AgentCoordinator.Summarize(ctx, sessionID)
 }
 
-func (w *AppWorkspace) AgentUndo(ctx context.Context, sessionID string) error {
+func (w *AppWorkspace) AgentUndo(ctx context.Context, sessionID, anchor string) error {
 	if w.app.AgentCoordinator == nil {
 		return errors.New("agent coordinator not initialized")
 	}
-	return w.app.AgentCoordinator.Undo(ctx, sessionID)
+	return w.app.AgentCoordinator.Undo(ctx, sessionID, anchor)
 }
 
 func (w *AppWorkspace) UpdateAgentModel(ctx context.Context) error {

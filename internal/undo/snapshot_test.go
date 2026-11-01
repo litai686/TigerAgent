@@ -60,7 +60,7 @@ func newGitRepo(t *testing.T) string {
 func TestNonGitRepoSkips(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s := NewSnapshotter(dir, t.TempDir(), &fakeMessages{users: []message.Message{{ID: "u1", CreatedAt: 1}}})
+	s := NewSnapshotter(dir, t.TempDir(), &fakeMessages{users: []message.Message{{ID: "u1", CreatedAt: 1}}}, 0)
 	s.MaybeSnapshot(context.Background())
 	rec, err := s.Latest("session-x")
 	require.NoError(t, err)
@@ -79,7 +79,7 @@ func TestSnapshotRestoreRoundTrip(t *testing.T) {
 	sessionID := "sess-1"
 	anchor := "user-1"
 	msgs := &fakeMessages{users: []message.Message{{ID: anchor, CreatedAt: time.Now().Unix()}}}
-	s := NewSnapshotter(workingDir, indexDir, msgs)
+	s := NewSnapshotter(workingDir, indexDir, msgs, 0)
 
 	// First mutation triggers a snapshot.
 	ctx := tools.WithSessionID(context.Background(), sessionID)
@@ -137,7 +137,7 @@ func TestUnbornHeadSnapshot(t *testing.T) {
 	sessionID := "sess-unborn"
 	anchor := "user-unborn"
 	msgs := &fakeMessages{users: []message.Message{{ID: anchor, CreatedAt: time.Now().Unix()}}}
-	s := NewSnapshotter(workingDir, indexDir, msgs)
+	s := NewSnapshotter(workingDir, indexDir, msgs, 0)
 
 	ctx := tools.WithSessionID(context.Background(), sessionID)
 	s.MaybeSnapshot(ctx)
@@ -215,7 +215,7 @@ func TestCleanupBrokenRefsRemovesUnreadableRef(t *testing.T) {
 	// Fixture check: git does report the broken ref, which is what breaks fetch.
 	require.Contains(t, gitErrOut(t, dir, "for-each-ref", RefNamespace), "broken ref")
 
-	_ = NewSnapshotter(dir, t.TempDir(), &fakeMessages{})
+	_ = NewSnapshotter(dir, t.TempDir(), &fakeMessages{}, 0)
 
 	require.NoFileExists(t, broken)
 	require.FileExists(t, good)
@@ -233,7 +233,7 @@ func TestDropBrokenRefRemovesLooseFile(t *testing.T) {
 		t.Skip("git not available")
 	}
 	dir := newGitRepo(t)
-	s := NewSnapshotter(dir, t.TempDir(), &fakeMessages{})
+	s := NewSnapshotter(dir, t.TempDir(), &fakeMessages{}, 0)
 
 	ref := RefNamespace + "/session-2/anchor-1"
 	p := writeRefFile(t, dir, ref, strings.Repeat("\x00", 40)+"\n")
@@ -278,7 +278,7 @@ func TestCleanupBrokenRefsRemovesDanglingRef(t *testing.T) {
 	require.Contains(t, gitErrOut(t, dir, "for-each-ref", RefNamespace), "missing object")
 	require.Equal(t, missing, strings.TrimSpace(gitOut(t, dir, "rev-parse", "--verify", danglingRef)))
 
-	_ = NewSnapshotter(dir, t.TempDir(), &fakeMessages{})
+	_ = NewSnapshotter(dir, t.TempDir(), &fakeMessages{}, 0)
 
 	require.NoFileExists(t, dangling)
 	require.FileExists(t, good)
@@ -311,7 +311,7 @@ func TestCleanupStaleLocksRemovesOnlyOldLocks(t *testing.T) {
 	// Fixture check: the stale lock makes that ref unwritable.
 	require.Error(t, updateRefErr(t, dir, oldRef, head))
 
-	_ = NewSnapshotter(dir, t.TempDir(), &fakeMessages{})
+	_ = NewSnapshotter(dir, t.TempDir(), &fakeMessages{}, 0)
 
 	require.NoFileExists(t, oldLock)
 	require.FileExists(t, freshLock, "a lock young enough to belong to a live git process must stay")

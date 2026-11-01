@@ -303,6 +303,13 @@ type Options struct {
 	// window's own derived guard is clamped to it, so it can only make
 	// compaction earlier.
 	MaxSummarizeTokens int64 `json:"max_summarize_tokens,omitempty" jsonschema:"description=Compaction threshold in tokens (system prompt + tool schemas + history). 0 derives it from the context window (62% at or below 64k, 70% above),default=0"`
+	// UndoCheckpoints is how many per-turn undo snapshots a session keeps.
+	// Cross-turn undo restores the checkpoint of the turn being rolled back, so
+	// this window is the file-level undo reach: turns older than it can only be
+	// rolled back at the conversation level (messages deleted, files kept).
+	// Each checkpoint is one full-working-tree commit, so a larger window grows
+	// .git faster. 0 uses the built-in default (10); values above 100 clamp.
+	UndoCheckpoints int `json:"undo_checkpoints,omitempty" jsonschema:"description=Number of per-turn undo snapshots kept per session (file-level undo reach). 0 uses the default of 10; values above 100 are clamped. Each snapshot is a full working-tree git commit, so larger values grow .git faster.,default=10"`
 }
 
 type MCPs map[string]MCPConfig

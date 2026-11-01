@@ -495,9 +495,12 @@ func (c *Client) AgentSummarizeSession(ctx context.Context, id string, sessionID
 	return nil
 }
 
-// AgentUndoSession rolls back the previous turn of a session.
-func (c *Client) AgentUndoSession(ctx context.Context, id string, sessionID string) error {
-	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/undo", id, sessionID), nil, nil, nil)
+// AgentUndoSession rolls back an agent turn of a session. An empty anchor rolls
+// back the most recent turn; a non-empty one rolls back that turn and every
+// turn after it.
+func (c *Client) AgentUndoSession(ctx context.Context, id string, sessionID string, anchor string) error {
+	body := jsonBody(proto.UndoRequest{Anchor: anchor})
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/undo", id, sessionID), nil, body, nil)
 	if err != nil {
 		return fmt.Errorf("failed to undo session: %w", err)
 	}
