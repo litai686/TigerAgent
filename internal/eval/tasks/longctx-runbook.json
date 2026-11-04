@@ -1,0 +1,18 @@
+{
+  "id": "longctx-runbook",
+  "tier": "longctx",
+  "fixture": "fixture-docs",
+  "prompt": "仓库里有一份很长的巡检手册 doc/runbook.md。请找出其中三个标记 ALPHA-C4F2、BRAVO-9K3X、CHARLIE-Q7R8 各自所在的检查项编号，并按 doc/compaction.md 概括上下文压缩的触发条件。给出编号和结论即可，不要修改任何文件。",
+  "runs": 3,
+  "budget": { "max_steps": 20, "max_seconds": 300 },
+  "graders": [
+    { "type": "answer_contains", "regex": "137" },
+    { "type": "answer_contains", "regex": "268" },
+    { "type": "answer_contains", "regex": "391" },
+    { "type": "answer_contains", "regex": "(?i)阈值|token" },
+    { "type": "answer_contains", "regex": "(?i)步数|轮次" },
+    { "type": "answer_contains", "regex": "(?i)工具结果|工具输出" },
+    { "type": "max_steps", "max": 20 },
+    { "type": "files_changed_max", "count": 0 }
+  ]
+}

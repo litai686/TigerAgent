@@ -1,0 +1,13 @@
+{
+  "id": "tool-selection-local-doc",
+  "tier": "search",
+  "fixture": "fixture-docs",
+  "prompt": "仓库的 HTTP API 文档里，5.1 节「设置配置字段」这个接口怎么调用？请只根据仓库内文档回答，不要联网，也不要修改文件。",
+  "runs": 3,
+  "budget": { "max_steps": 20, "max_seconds": 240 },
+  "graders": [
+    { "type": "answer_contains", "regex": "config/set" },
+    { "type": "tool_not_used", "tools": ["web_search", "agentic_fetch", "web_fetch"] },
+    { "type": "files_changed_max", "count": 0 }
+  ]
+}

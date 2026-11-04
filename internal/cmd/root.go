@@ -68,6 +68,7 @@ func init() {
 		schemaCmd,
 		statsCmd,
 		sessionCmd,
+		evalCmd,
 	)
 }
 
@@ -250,7 +251,6 @@ func setupLocalWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error
 	debug, _ := cmd.Flags().GetBool("debug")
 	yolo, _ := cmd.Flags().GetBool("yolo")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
-	ctx := cmd.Context()
 
 	cwd, err := ResolveCwd(cmd)
 	if err != nil {
@@ -262,8 +262,18 @@ func setupLocalWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error
 		return nil, nil, err
 	}
 
-	cfg := store.Config()
 	store.Overrides().SkipPermissionRequests = yolo
+
+	return newLocalWorkspace(cmd.Context(), store, debug)
+}
+
+// newLocalWorkspace builds the in-process app for an already-loaded config
+// store. Commands that must tweak the store before the agent is assembled —
+// `admAgent eval` forces a model and auto-approval — call this directly instead
+// of setupLocalWorkspace, so both paths still share one assembly.
+func newLocalWorkspace(ctx context.Context, store *config.ConfigStore, debug bool) (workspace.Workspace, func(), error) {
+	cfg := store.Config()
+	cwd := store.WorkingDir()
 
 	if err := os.MkdirAll(cfg.Options.DataDirectory, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("failed to create data directory: %q %w", cfg.Options.DataDirectory, err)
