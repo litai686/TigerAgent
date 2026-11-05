@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -359,6 +361,10 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// previous fantasy path re-snapshotted per step, which we approximate with
 	// a single copy for Phase 1.)
 	llmTools := buildLLMTools(agentTools)
+	// Fingerprint the catalogue once: provider prompt caches match on the
+	// longest common token prefix, so this half of the prefix must never
+	// change between steps of a turn.
+	toolsDigest := toolCatalogueDigest(llmTools)
 
 	var steps []fantasy.StepResult
 	// stepContents mirrors steps but carries each step's real tool
@@ -797,8 +803,9 @@ stepLoop:
 					Response: fantasy.Response{
 						FinishReason: fr,
 						Usage: fantasy.Usage{
-							InputTokens:  int64(step.Usage.PromptTokens),
-							OutputTokens: int64(step.Usage.CompletionTokens),
+							InputTokens:     int64(max(step.Usage.PromptTokens-step.Usage.CachedTokens, 0)),
+							OutputTokens:    int64(step.Usage.CompletionTokens),
+							CacheReadTokens: int64(step.Usage.CachedTokens),
 						},
 					},
 				}
@@ -861,6 +868,13 @@ stepLoop:
 		// anchor above). Captured here, after the pre-send guard has passed.
 		sentMsgLen = len(messages)
 
+		// prefix_sha identifies the byte-stable part of the request (tool
+		// catalogue + leading system message). It is constant across the steps
+		// of a turn by design: a changing value means the provider's prompt
+		// cache is invalidated and every earlier token is billed again, so it
+		// is the fastest way to spot the regression.
+		prefixSHA := shortDigest(toolsDigest, sysBuilder.String())
+
 		slog.Info("Loop step request",
 			"step", stepIdx+1, "model", modelID,
 			"est_input_tokens", submittedTokens,
@@ -869,7 +883,8 @@ stepLoop:
 			"messages", len(stepMessages),
 			"tools", len(llmTools),
 			"max_output_tokens", derefMaxTokens(maxOutputTokens),
-			"nudges", len(nudges))
+			"nudges", len(nudges),
+			"prefix_sha", prefixSHA)
 
 		// Remember how many step results existed before this stream so we can
 		// detect a stream that completes without emitting a StepFinish (an empty
@@ -1135,6 +1150,8 @@ stepLoop:
 			"step", stepIdx+1, "model", modelID,
 			"finish_reason", lastStep.Response.FinishReason,
 			"input_tokens", lastStep.Response.Usage.InputTokens,
+			"cache_read_tokens", lastStep.Response.Usage.CacheReadTokens,
+			"cache_hit_pct", cacheHitPercent(lastStep.Response.Usage),
 			"output_tokens", lastStep.Response.Usage.OutputTokens,
 			"text_bytes", stepText.Len(),
 			"tool_calls", len(stepToolCallOrder),
@@ -2271,6 +2288,45 @@ func toolSchemaTokens(tools []llm.Tool) int64 {
 		total += approxTokenCount(buf.String())
 	}
 	return total
+}
+
+// shortDigest fingerprints the given parts as a short hex string. It is used
+// only for logging, never for correctness decisions.
+func shortDigest(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+// toolCatalogueDigest fingerprints the exact catalogue bytes sent on the wire.
+// Provider prompt caches match on the longest common token prefix, so this must
+// stay identical between the steps of a turn; logging it next to the system
+// digest (see "Loop step request") makes an accidental cache break visible.
+func toolCatalogueDigest(tools []llm.Tool) string {
+	var buf strings.Builder
+	for _, t := range tools {
+		buf.WriteString(t.Name)
+		buf.WriteByte(' ')
+		buf.WriteString(t.Description)
+		buf.WriteByte(' ')
+		buf.Write(t.InputSchema)
+		buf.WriteByte('\n')
+	}
+	return shortDigest(buf.String())
+}
+
+// cacheHitPercent reports how much of this step's prompt was served from the
+// provider's prompt cache. Providers that do not report caching, and the first
+// request of a session, legitimately report 0.
+func cacheHitPercent(u fantasy.Usage) int64 {
+	prompt := u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens
+	if prompt <= 0 {
+		return 0
+	}
+	return u.CacheReadTokens * 100 / prompt
 }
 
 // messagesDeltaTokens estimates the extra input-token cost introduced by the

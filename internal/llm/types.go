@@ -95,8 +95,15 @@ const (
 
 // Usage reports token accounting for a step.
 type Usage struct {
+	// PromptTokens is the provider's full prompt size (cached + uncached).
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
+	// CachedTokens is the part of PromptTokens served from the provider's
+	// prompt cache. Providers that report it (DeepSeek prompt_cache_hit_tokens,
+	// OpenAI prompt_tokens_details.cached_tokens) bill those tokens at the
+	// cache-read rate, so it is the only way to see whether the stable request
+	// prefix is actually being reused.
+	CachedTokens int `json:"cached_tokens"`
 }
 
 // ReasoningContent carries a reasoning/thinking segment. Signature and ToolID

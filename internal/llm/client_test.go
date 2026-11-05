@@ -1088,3 +1088,70 @@ func TestStream_ReasoningAliasNonStringIgnored(t *testing.T) {
 		t.Errorf("text = %q, want %q", text, "ok")
 	}
 }
+
+// TestStream_PromptCacheAccounting locks prompt-cache reporting. Both provider
+// shapes must map onto Usage.CachedTokens, because that field is the only
+// evidence that the stable request prefix is being served from cache: without
+// it a broken prefix (cache never hits) looks exactly like a healthy one and
+// the full prompt is re-billed at the uncached input rate.
+func TestStream_PromptCacheAccounting(t *testing.T) {
+	cases := []struct {
+		name  string
+		usage map[string]any
+		want  Usage
+	}{
+		{
+			name: "openai prompt_tokens_details.cached_tokens",
+			usage: map[string]any{
+				"prompt_tokens": 100, "completion_tokens": 7,
+				"prompt_tokens_details": map[string]any{"cached_tokens": 80},
+			},
+			want: Usage{PromptTokens: 100, CompletionTokens: 7, CachedTokens: 80},
+		},
+		{
+			name: "deepseek prompt_cache_hit_tokens",
+			usage: map[string]any{
+				"prompt_tokens": 100, "completion_tokens": 7,
+				"prompt_cache_hit_tokens": 64,
+			},
+			want: Usage{PromptTokens: 100, CompletionTokens: 7, CachedTokens: 64},
+		},
+		{
+			name:  "provider without cache reporting",
+			usage: map[string]any{"prompt_tokens": 100, "completion_tokens": 7},
+			want:  Usage{PromptTokens: 100, CompletionTokens: 7},
+		},
+		{
+			name: "cached above prompt is clamped",
+			usage: map[string]any{
+				"prompt_tokens": 10, "completion_tokens": 7,
+				"prompt_cache_hit_tokens": 42,
+			},
+			want: Usage{PromptTokens: 10, CompletionTokens: 7, CachedTokens: 10},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			usage, err := json.Marshal(map[string]any{"choices": []any{}, "usage": tc.usage})
+			if err != nil {
+				t.Fatalf("marshal usage chunk: %v", err)
+			}
+			srv := sseServer(t, textChunk("", "", "stop"), string(usage))
+			defer srv.Close()
+
+			c := New(srv.URL, "test-key")
+			var got Usage
+			h := Handlers{
+				StepFinish: func(s StepResult) error { got = s.Usage; return nil },
+			}
+			req := &Request{Model: "gpt-test", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+			if err := c.Stream(context.Background(), req, h); err != nil {
+				t.Fatalf("stream error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("usage = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

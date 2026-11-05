@@ -766,6 +766,7 @@ func (c *Client) consumeSSE(r io.Reader, h Handlers) (StepResult, error) {
 			step.Usage = Usage{
 				PromptTokens:     chunk.Usage.PromptTokens,
 				CompletionTokens: chunk.Usage.CompletionTokens,
+				CachedTokens:     chunk.Usage.cachedTokens(),
 			}
 		}
 
@@ -1128,14 +1129,43 @@ type openAIChunk struct {
 		Delta        openAIDelta `json:"delta"`
 		FinishReason string      `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-	} `json:"usage"`
+	Usage *openAIUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 		Type    string `json:"type"`
 	} `json:"error"`
+}
+
+// openAIUsage is the usage object of the final stream chunk. Providers disagree
+// on how they report prompt-cache hits, so both shapes are accepted:
+// DeepSeek/Volcengine send prompt_cache_hit_tokens, OpenAI-compatible gateways
+// send prompt_tokens_details.cached_tokens.
+type openAIUsage struct {
+	PromptTokens         int `json:"prompt_tokens"`
+	CompletionTokens     int `json:"completion_tokens"`
+	PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+	PromptTokensDetails  *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+// cachedTokens returns the cached part of the prompt, clamped to PromptTokens
+// so a chatty gateway cannot make the uncached remainder negative.
+func (u *openAIUsage) cachedTokens() int {
+	if u == nil {
+		return 0
+	}
+	cached := u.PromptCacheHitTokens
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > cached {
+		cached = u.PromptTokensDetails.CachedTokens
+	}
+	if cached < 0 {
+		return 0
+	}
+	if cached > u.PromptTokens {
+		return u.PromptTokens
+	}
+	return cached
 }
 
 // ---- error handling ----
@@ -1256,6 +1286,7 @@ func logLLMResponse(req *Request, step StepResult) {
 		"model", req.Model,
 		"finish_reason", step.FinishReason,
 		"prompt_tokens", step.Usage.PromptTokens,
+		"cached_tokens", step.Usage.CachedTokens,
 		"completion_tokens", step.Usage.CompletionTokens,
 	)
 }
