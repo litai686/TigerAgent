@@ -317,3 +317,28 @@ func TestCleanupStaleLocksRemovesOnlyOldLocks(t *testing.T) {
 	require.FileExists(t, freshLock, "a lock young enough to belong to a live git process must stay")
 	require.NoError(t, updateRefErr(t, dir, oldRef, head), "the ref must be writable again after the sweep")
 }
+
+func TestIsSingleRefComponent(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		id   string
+		want bool
+	}{
+		{"0f3c1a2e-1111-2222-3333-444455556666", true},
+		{"session_1", true},
+		{"", false},
+		{".", false},
+		{"..", false},
+		{"../../heads", false},
+		{"a/b", false},
+		{`a\b`, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, isSingleRefComponent(tt.id))
+		})
+	}
+}

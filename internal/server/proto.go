@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/admAgent/admAgent/internal/backend"
 	"github.com/admAgent/admAgent/internal/proto"
 	"github.com/admAgent/admAgent/internal/session"
 	"github.com/google/uuid"
 )
+
+// sseWriteTimeout bounds a single event-stream write so a peer that stopped
+// reading cannot pin the handler (and its attached client) forever.
+const sseWriteTimeout = 30 * time.Second
 
 type controllerV1 struct {
 	backend *backend.Backend
@@ -83,7 +88,10 @@ func (c *controllerV1) handlePostControl(w http.ResponseWriter, r *http.Request)
 //	@Success		200	{object}	object
 //	@Router			/config [get]
 func (c *controllerV1) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
-	jsonEncode(w, c.backend.Config())
+	// Encode the config value, not the store: ConfigStore has only
+	// unexported fields, so encoding it yields "{}" and every client decodes
+	// that into a zero-valued Config without noticing.
+	jsonEncode(w, c.backend.Config().Config())
 }
 
 // handleGetWorkspaces lists all workspaces.
@@ -331,8 +339,25 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 				continue
 			}
 
-			fmt.Fprintf(w, "data: %s\n\n", data)
-			flusher.Flush()
+			// A peer that stops reading (crashed TUI, suspended laptop, full
+			// socket buffer) would otherwise block this handler forever: the
+			// write never returns, the deferred DetachClient never runs, and
+			// the workspace keeps a phantom client pinning a goroutine and a
+			// broker subscription. Bound each write and end the stream when
+			// it fails.
+			if err := flusher.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil &&
+				!errors.Is(err, http.ErrNotSupported) {
+				c.server.logError(r, "Failed to set SSE write deadline", "error", err)
+				return
+			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+				c.server.logError(r, "Failed to write event stream", "error", err)
+				return
+			}
+			if err := flusher.Flush(); err != nil {
+				c.server.logError(r, "Failed to flush event stream", "error", err)
+				return
+			}
 		}
 	}
 }
@@ -538,14 +563,19 @@ func (c *controllerV1) handleGetWorkspaceSessionMessages(w http.ResponseWriter, 
 func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var sess session.Session
-	if err := json.NewDecoder(r.Body).Decode(&sess); err != nil {
+	var body proto.Session
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		c.server.logError(r, "Failed to decode request", "error", err)
 		jsonError(w, http.StatusBadRequest, "failed to decode request")
 		return
 	}
+	// The path is authoritative for the ID: a body without one would update
+	// the zero row and report success.
+	if body.ID == "" {
+		body.ID = r.PathValue("sid")
+	}
 
-	saved, err := c.backend.SaveSession(r.Context(), id, sess)
+	saved, err := c.backend.SaveSession(r.Context(), id, sessionFromProto(body))
 	if err != nil {
 		c.handleError(w, r, err)
 		return

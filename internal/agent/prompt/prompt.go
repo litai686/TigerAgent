@@ -221,9 +221,12 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	// Build a depth-limited snapshot of the project's file tree so the model
 	// knows the real layout and stops guessing non-existent paths. It is
 	// intentionally bounded (depth + file count) to stay cheap on small local
-	// models with limited context windows. Failures are non-fatal: the prompt
-	// simply omits the tree.
-	if tree, terr := fsext.BuildProjectTree(workingDir, 4, 600); terr == nil {
+	// models with limited context windows: this text rides along in EVERY
+	// request, so a deep tree on a big repository grows the fixed prefix
+	// linearly. Depth defaults to 2 (see options.project_tree_depth) because
+	// ls / glob / grep cover anything deeper. Failures are non-fatal: the
+	// prompt simply omits the tree.
+	if tree, terr := fsext.BuildProjectTree(workingDir, projectTreeDepth(cfg.Options), projectTreeMaxFiles); terr == nil {
 		data.FileTree = tree
 	} else {
 		slog.Debug("Failed to build project tree for system prompt", "error", terr)
@@ -249,6 +252,31 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 func isGitRepo(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, ".git"))
 	return err == nil
+}
+
+// projectTreeMaxFiles bounds how many entries the <project_structure> snapshot
+// may list. The walk stops early at this count and the prompt says so, which
+// keeps the injected text bounded even on a repository that never stops
+// growing.
+const projectTreeMaxFiles = 200
+
+// projectTreeDepthRange is the accepted range for options.project_tree_depth.
+const (
+	projectTreeDepthDefault = 2
+	projectTreeDepthMin     = 1
+	projectTreeDepthMax     = 8
+)
+
+// projectTreeDepth resolves options.project_tree_depth for the injected
+// snapshot: unset (0) keeps the shallow default and out-of-range values clamp,
+// so a bad config can neither drop the tree entirely nor blow up the fixed
+// per-request prefix.
+func projectTreeDepth(opts *config.Options) int {
+	depth := projectTreeDepthDefault
+	if opts != nil && opts.ProjectTreeDepth > 0 {
+		depth = opts.ProjectTreeDepth
+	}
+	return min(max(depth, projectTreeDepthMin), projectTreeDepthMax)
 }
 
 func getGitStatus(ctx context.Context, dir string) (string, error) {

@@ -174,7 +174,11 @@ func NewWriteTool(
 
 			filetracker.RecordRead(ctx, sessionID, filePath)
 
-			notifyLSPs(ctx, lspManager, params.FilePath)
+			// Notify with the resolved path, matching what edit/multiedit do:
+			// lsp.Client.HandlesFile requires the workspace-absolute path, so
+			// the raw relative params.FilePath would be rejected and the
+			// diagnostics read just below would describe the pre-write file.
+			notifyLSPs(ctx, lspManager, filePath)
 
 			result := fmt.Sprintf("File successfully written: %s", filePath)
 			result = fmt.Sprintf("<result>\n%s\n</result>", result)

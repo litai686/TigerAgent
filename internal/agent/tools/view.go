@@ -184,14 +184,20 @@ func NewViewTool(
 			if err != nil {
 				return fantasy.ToolResponse{}, fmt.Errorf("error resolving working directory: %w", err)
 			}
+			absWorkingDir = resolveForContainment(absWorkingDir)
 
 			absFilePath, err := filepath.Abs(filePath)
 			if err != nil {
 				return fantasy.ToolResponse{}, fmt.Errorf("error resolving file path: %w", err)
 			}
 
-			relPath, err := filepath.Rel(absWorkingDir, absFilePath)
-			isOutsideWorkDir := err != nil || strings.HasPrefix(relPath, "..")
+			// Compare resolved paths: a symlink inside the working directory
+			// that points outside it is a lexical child but a real escape, and
+			// reading through it must still ask for permission.
+			resolvedFilePath := resolveForContainment(absFilePath)
+			relPath, err := filepath.Rel(absWorkingDir, resolvedFilePath)
+			isOutsideWorkDir := err != nil ||
+				relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator))
 			isSkillFile := isInSkillsPath(absFilePath, skillsPaths)
 
 			sessionID := GetSessionFromContext(ctx)
@@ -647,6 +653,24 @@ func sniffImageMimeType(data []byte, fallback string) string {
 	return fallback
 }
 
+// resolveForContainment resolves symlinks in p so a workspace containment
+// check compares real locations instead of lexical ones. When p itself does
+// not exist yet (or is a broken link) the containing directory is resolved
+// instead, which is enough to catch a symlinked parent that escapes.
+func resolveForContainment(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	dir, base := filepath.Split(p)
+	if dir == "" {
+		return p
+	}
+	if resolvedDir, err := filepath.EvalSymlinks(filepath.Clean(dir)); err == nil {
+		return filepath.Join(resolvedDir, base)
+	}
+	return p
+}
+
 // isInSkillsPath checks if filePath is within any of the configured skills
 // directories. Returns true for files that can be read without permission
 // prompts and without size limits.
@@ -709,7 +733,7 @@ func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker) (fantasy.T
 	}
 
 	lines := strings.Split(content, "\n")
-	offset := min(params.Offset, len(lines))
+	offset := max(0, min(params.Offset, len(lines)))
 	lines = lines[offset:]
 
 	hasMore := len(lines) > limit

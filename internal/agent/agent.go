@@ -131,12 +131,15 @@ const compactionProgressSteps = 3
 const compactionHeadroomRatio = 0.85
 
 // recommendedContextWindow is the smallest window this design targets: below
-// it the fixed per-request cost (system prompt + tool schemas, ~23k with a
-// 28-tool catalogue) dominates the guard and every compaction lands close to
-// the next trip. At 128k the same catalogue costs ~18% of the window instead
-// of ~36%, which is the difference between compacting every few steps and
-// every dozen. The summary / tool-result caps below scale up at this point —
-// small windows keep their previous behaviour exactly.
+// it the fixed per-request cost (system prompt + tool schemas) dominates the
+// guard and every compaction lands close to the next trip. At 128k the same
+// catalogue costs a small fraction of the window instead of a third, which is
+// the difference between compacting every few steps and every dozen. The
+// summary / tool-result caps below scale up at this point — small windows keep
+// their previous behaviour exactly.
+//
+// The fixed cost it protects against is guarded by prefixBudgetTokens and by
+// TestPrefixBudget (prefix_budget_test.go).
 //
 // The number is 128000, not 128KiB (131072): a model advertised as "128k" is
 // configured with 128000, and the KiB boundary excluded exactly that case
@@ -144,6 +147,47 @@ const compactionHeadroomRatio = 0.85
 // shortfall, so the window the design treats as its minimum got none of the
 // extra headroom and none of the diagnosis).
 const recommendedContextWindow = 128_000
+
+// prefixBudgetTokens caps the fixed prefix every wire request carries: the
+// tool catalogue's JSON schemas plus the system prompt (with its prefix and
+// the cross-session project memory block). It is spent on EVERY step of EVERY
+// turn, and it is deducted from the context budget before any conversation
+// history fits, so a small window pays for it twice.
+//
+// The budget exists because that text drifts up invisibly: the bash tool once
+// carried a 5.2k-char commit/PR playbook (67% of its description) that now
+// lives in the git-commit skill. Measured default catalogue after that move
+// and the shallow project-tree snapshot: ~8.9k tokens over 27 tools, largest
+// single tool (bash) ~0.9k. The headroom above that is small on purpose — a
+// re-added playbook (~1.3k tokens) must fail TestPrefixBudget instead of
+// silently eating the work window.
+const prefixBudgetTokens = 9_200
+
+// maxToolPrefixTokens caps what ONE tool may cost, description and schema
+// together. A single tool that outgrows this is a playbook that belongs in a
+// skill, not in the catalogue every request pays for.
+const maxToolPrefixTokens = 1_500
+
+// maxToolCatalogueSize caps the number of tools sent with a request. Growing
+// past it means the prefix budget can no longer hold: the fix is to fold
+// tools together or move a workflow into a skill, not to raise the cap.
+const maxToolCatalogueSize = 32
+
+// PrefixStats is the fixed per-request prefix broken into its two halves, so
+// "the prefix grew" can be attributed to the tool catalogue or the system
+// prompt without re-measuring by hand.
+type PrefixStats struct {
+	// ToolTokens is the JSON-schema cost of the tool catalogue.
+	ToolTokens int64
+	// SysTokens is the system prompt (plus its prefix and the project memory
+	// block) cost.
+	SysTokens int64
+	// ToolCount is how many tools the catalogue carries.
+	ToolCount int
+}
+
+// Total is the whole fixed prefix, in tokens.
+func (s PrefixStats) Total() int64 { return s.ToolTokens + s.SysTokens }
 
 // summaryMaxTokensCapSmall / Large: the summary output cap before and at/after
 // recommendedContextWindow (see deriveSummaryMaxTokens).
@@ -3618,6 +3662,21 @@ func (a *sessionAgent) fixedRequestOverhead() int64 {
 		approxTokenCount(a.systemPrompt.Get()) +
 		approxTokenCount(a.systemPromptPrefix.Get()) +
 		a.projectMemoryTokens()
+}
+
+// PrefixStats splits fixedRequestOverhead into the tool catalogue and the
+// system-prompt halves, and reports the tool count. Callers use it to make
+// prefix growth visible (the build-time budget warning, the loop's per-step
+// log, and the eval report) without each of them rebuilding the catalogue.
+func (a *sessionAgent) PrefixStats() PrefixStats {
+	llmTools := buildLLMTools(a.tools.Copy())
+	return PrefixStats{
+		ToolTokens: toolSchemaTokens(llmTools),
+		SysTokens: approxTokenCount(a.systemPrompt.Get()) +
+			approxTokenCount(a.systemPromptPrefix.Get()) +
+			a.projectMemoryTokens(),
+		ToolCount: len(llmTools),
+	}
 }
 
 func (a *sessionAgent) Cancel(sessionID string) {

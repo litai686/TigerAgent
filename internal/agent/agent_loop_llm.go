@@ -572,9 +572,12 @@ stepLoop:
 		// invalidates the tail — and sits closer to the generation point.
 		// Recall tokens count toward the 70% context limit.
 		var committedTokens int64
-		committedTokens += approxTokenCount(promptPrefix)
-		committedTokens += approxTokenCount(systemPrompt)
-		committedTokens += approxTokenCount(projectBlock)
+		// Split the fixed prefix into its two halves so a step log answers
+		// "the prefix grew" with whether it was the tool catalogue or the
+		// system prompt (see prefixBudgetTokens / TestPrefixBudget).
+		sysTokens := approxTokenCount(promptPrefix) + approxTokenCount(systemPrompt) + approxTokenCount(projectBlock)
+		toolTokens := toolSchemaTokens(llmTools)
+		committedTokens += sysTokens
 		for _, m := range messages {
 			committedTokens += approxTokenCount(m.RawText) + approxTokenCount(contentText(m.Content))
 		}
@@ -589,7 +592,7 @@ stepLoop:
 		// anchored estimate below uses the REAL input the provider reported,
 		// which already embeds the tool schemas, so this addition applies to
 		// the fresh recompute only.)
-		committedTokens += toolSchemaTokens(llmTools)
+		committedTokens += toolTokens
 		recallQueries := recallQuerySources(messages)
 		sig := strings.Join(recallQueries, "\x00")
 		if stepIdx == 0 || len(fold) > 0 ||
@@ -878,6 +881,8 @@ stepLoop:
 		slog.Info("Loop step request",
 			"step", stepIdx+1, "model", modelID,
 			"est_input_tokens", submittedTokens,
+			"tool_tokens", toolTokens,
+			"sys_tokens", sysTokens,
 			"recall_tokens", recalledTokens,
 			"recall_computed_step", recallComputedStep+1,
 			"messages", len(stepMessages),

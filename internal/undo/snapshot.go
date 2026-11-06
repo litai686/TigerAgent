@@ -591,6 +591,17 @@ func (s *Snapshotter) RemoveFrom(sessionID, anchor string) {
 // PurgeSession removes every checkpoint and git ref for a session. Called
 // when a session is deleted so undo data does not leak.
 func (s *Snapshotter) PurgeSession(sessionID string) {
+	// The session ID reaches us from an HTTP path segment, so it may carry
+	// ".." or a separator once percent-decoded. path.Join below would then
+	// clean the namespace into a different tree (sessionID="../../heads"
+	// yields "refs/heads") and the loop at the end would delete refs that
+	// have nothing to do with undo. Only a single clean component is
+	// addressable.
+	if !isSingleRefComponent(sessionID) {
+		slog.Warn("Undo purge skipped: invalid session id", "session", sessionID)
+		return
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.indexCache, sessionID)
@@ -734,6 +745,18 @@ func (s *Snapshotter) gitCommand(ctx context.Context, indexFile string, args ...
 	}
 	cmd.Env = env
 	return cmd
+}
+
+// isSingleRefComponent reports whether id can be used as exactly one path
+// component of a git ref namespace: non-empty, no separators, no ".."/".".
+func isSingleRefComponent(id string) bool {
+	if id == "" || id == "." || id == ".." {
+		return false
+	}
+	if strings.ContainsAny(id, `/\`) {
+		return false
+	}
+	return id == path.Base(id)
 }
 
 // sanitize makes a session ID safe to use as a filename component.

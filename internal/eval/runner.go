@@ -43,6 +43,15 @@ type Workspace interface {
 	AgentCancel(sessionID string)
 }
 
+// PrefixReporter is optionally implemented by a Workspace that can report the
+// fixed per-request prefix its agent carries: the system prompt plus the tool
+// JSON schemas, and how many tools that catalogue holds. The eval reports the
+// numbers as metrics (they are charged on every step of every run) instead of
+// grading them, so a workspace that cannot answer simply leaves them zero.
+type PrefixReporter interface {
+	PrefixStats() (prefixTokens int64, toolCount int)
+}
+
 // WorkspaceFactory builds a workspace rooted at workingDir with its own data
 // directory. Production callers pass the same bootstrap the TUI uses, which is
 // what makes the eval exercise the real assembly instead of a mock.
@@ -80,9 +89,14 @@ type RunResult struct {
 	Tools        []ToolCallRecord `json:"tools,omitempty"`
 	FilesChanged []string         `json:"files_changed,omitempty"`
 	Answer       string           `json:"answer,omitempty"`
-	Error        string           `json:"error,omitempty"`
-	TimedOut     bool             `json:"timed_out,omitempty"`
-	WorkDir      string           `json:"work_dir,omitempty"`
+	// PrefixTokens / ToolCount are the fixed per-request prefix the run's
+	// agent carried and how many tools it sent (see PrefixReporter). They are
+	// context-cost metrics, not graded assertions.
+	PrefixTokens int64  `json:"prefix_tokens,omitempty"`
+	ToolCount    int    `json:"tool_count,omitempty"`
+	Error        string `json:"error,omitempty"`
+	TimedOut     bool   `json:"timed_out,omitempty"`
+	WorkDir      string `json:"work_dir,omitempty"`
 }
 
 // Runner executes a task set. One Runner owns one temporary root.
@@ -184,6 +198,8 @@ func (r *Runner) runOnce(ctx context.Context, task Task, run int) RunResult {
 		result.Tools = trace.Tools
 		result.FilesChanged = trace.FilesChanged
 		result.Answer = trace.FinalAnswer
+		result.PrefixTokens = trace.PrefixTokens
+		result.ToolCount = trace.ToolCount
 		result.TimedOut = errors.Is(runErr, errRunTimeout)
 		result.Graders = RunGraders(ctx, task.Graders, trace)
 	} else {
@@ -287,6 +303,13 @@ func (r *Runner) drive(ctx context.Context, task Task, workDir, dataDir string) 
 	trace := &RunTrace{
 		WorkDir: workDir,
 		Seconds: elapsed,
+	}
+
+	// The fixed prefix is a property of the agent the workspace hosts, not of
+	// this particular run: read it once so every run of a suite reports the
+	// same context cost.
+	if reporter, ok := ws.(PrefixReporter); ok {
+		trace.PrefixTokens, trace.ToolCount = reporter.PrefixStats()
 	}
 
 	messages, listErr := ws.ListMessages(ctx, sess.ID)

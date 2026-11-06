@@ -785,7 +785,7 @@ func matchOldString(content, oldString, newString string, replaceAll bool) (stri
 	for _, o := range candidates {
 		useStrippedNew := o != oldString
 		if m, ambiguous, ok := locateWhitespaceTolerant(content, o); ok {
-			if ambiguous {
+			if ambiguous || !uniqueMatch(content, m) {
 				return "", "", false, matchAmbiguous
 			}
 			slog.Debug("Edit matched via whitespace-tolerant fallback")
@@ -795,6 +795,9 @@ func matchOldString(content, oldString, newString string, replaceAll bool) (stri
 			return m, newString, true, matchOK
 		}
 		if m, ok := locateFuzzy(content, o); ok {
+			if !uniqueMatch(content, m) {
+				return "", "", false, matchAmbiguous
+			}
 			slog.Debug("Edit matched via fuzzy fallback")
 			if useStrippedNew {
 				return m, stripViewArtifacts(newString), true, matchOK
@@ -802,6 +805,9 @@ func matchOldString(content, oldString, newString string, replaceAll bool) (stri
 			return m, newString, true, matchOK
 		}
 		if m, ok := locateNgramFallback(content, o); ok {
+			if !uniqueMatch(content, m) {
+				return "", "", false, matchAmbiguous
+			}
 			slog.Debug("Edit matched via ngram fallback")
 			if useStrippedNew {
 				return m, stripViewArtifacts(newString), true, matchOK
@@ -810,6 +816,16 @@ func matchOldString(content, oldString, newString string, replaceAll bool) (stri
 		}
 	}
 	return "", "", false, matchNotFound
+}
+
+// uniqueMatch reports whether the drift-tolerant locators' result occurs
+// exactly once in content. Those locators return the block they picked but
+// not where it was, and every caller then re-finds it with strings.Index —
+// which silently takes the first occurrence. A block that appears more than
+// once therefore has to be reported as ambiguous, or the edit lands in an
+// unrelated region and still reports success.
+func uniqueMatch(content, matched string) bool {
+	return strings.Count(content, matched) == 1
 }
 
 // locateWhitespaceTolerant finds oldString within content after normalizing

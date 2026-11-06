@@ -24,8 +24,6 @@ var safeCommands = []string{
 	"groups",
 	"hostname",
 	"id",
-	"kill",
-	"killall",
 	"ls",
 	"nice",
 	"nohup",
@@ -268,6 +266,34 @@ func innerTimeoutCommand(args []string) []string {
 	return args[i:]
 }
 
+// gitReadOnlyUnsafeArgs are flags that turn an otherwise read-only git
+// subcommand into a file writer or a command runner: `git diff --output=f`,
+// `git grep -O<cmd>`, `git show --ext-diff`. They are rejected even for the
+// read-only subcommands, which are otherwise approved without inspecting
+// their arguments.
+var gitReadOnlyUnsafeArgs = []string{
+	"--output",
+	"--open-files-in-pager",
+	"--ext-diff",
+	"--exec-path",
+}
+
+// gitArgsWriteOrExec reports whether args contain a flag that makes a
+// read-only git subcommand write a file or spawn a command.
+func gitArgsWriteOrExec(args []string) bool {
+	for _, a := range args {
+		if strings.HasPrefix(a, "-O") {
+			return true
+		}
+		for _, bad := range gitReadOnlyUnsafeArgs {
+			if a == bad || strings.HasPrefix(a, bad+"=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // isSafeGitCommand validates a `git` invocation by subcommand. Only
 // explicitly read-only subcommands and listing forms are auto-approved;
 // branch/tag/remote/config mutations go through the permission prompt.
@@ -278,7 +304,7 @@ func isSafeGitCommand(args []string) bool {
 	sub := args[0]
 	rest := args[1:]
 	if slices.Contains(gitReadOnlySubcommands, sub) {
-		return true
+		return !gitArgsWriteOrExec(rest)
 	}
 	switch sub {
 	case "branch":

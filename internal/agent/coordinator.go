@@ -146,6 +146,12 @@ type coordinator struct {
 	apiKeyRefreshMu sync.Mutex
 
 	readyWg errgroup.Group
+
+	// prefixWarnOnce makes the "prefix over budget" warning fire once per
+	// coordinator instead of once per run: every run waits on readyWg and the
+	// prefix is fixed for the lifetime of the built agent, so repeating it
+	// would only spam the log.
+	prefixWarnOnce sync.Once
 }
 
 func NewCoordinator(
@@ -239,6 +245,13 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 		return nil, err
 	}
 	slog.Info("coordinator.run: readyWg.Wait done", "elapsed", time.Since(tReady))
+
+	// The system prompt and the tool catalogue are only known once the async
+	// build finished, so this is the first point where the fixed prefix can
+	// be measured. Warn (never block) when it outgrew prefixBudgetTokens: the
+	// request still works, it just eats the work window that compaction is
+	// supposed to hand back.
+	c.prefixWarnOnce.Do(func() { c.warnIfPrefixOverBudget() })
 
 	// refresh models before each run
 	if err := c.UpdateModels(ctx); err != nil {
@@ -815,6 +828,40 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	filteredTools = wrapToolsWithHooks(filteredTools, hookRunner, isSubAgent, c.snapshotter)
 
 	return filteredTools, nil
+}
+
+// PrefixStats reports the fixed per-request prefix of the main agent: the tool
+// catalogue plus the system prompt every wire request carries. It is
+// deliberately NOT part of the Coordinator interface — only a caller holding a
+// concrete coordinator (the eval harness) needs it, and adding it there would
+// force every Coordinator stub to grow an implementation.
+func (c *coordinator) PrefixStats() PrefixStats {
+	type prefixReporter interface{ PrefixStats() PrefixStats }
+	if c.currentAgent == nil {
+		return PrefixStats{}
+	}
+	reporter, ok := c.currentAgent.(prefixReporter)
+	if !ok {
+		return PrefixStats{}
+	}
+	return reporter.PrefixStats()
+}
+
+// warnIfPrefixOverBudget logs the measured fixed prefix once per coordinator
+// when it outgrew prefixBudgetTokens or maxToolCatalogueSize. It never blocks a
+// run: the request stays valid, the work window just shrinks.
+func (c *coordinator) warnIfPrefixOverBudget() {
+	stats := c.PrefixStats()
+	if stats.Total() <= prefixBudgetTokens && stats.ToolCount <= maxToolCatalogueSize {
+		return
+	}
+	slog.Warn("Agent: fixed request prefix is over budget",
+		"prefix_tokens", stats.Total(),
+		"budget_tokens", prefixBudgetTokens,
+		"tool_tokens", stats.ToolTokens,
+		"sys_tokens", stats.SysTokens,
+		"tools", stats.ToolCount,
+		"max_tools", maxToolCatalogueSize)
 }
 
 // buildAgentModels resolves and builds the single active model used for all

@@ -190,6 +190,23 @@ func (w *AppWorkspace) AgentIsReady() bool {
 	return w.app.AgentCoordinator != nil
 }
 
+// PrefixStats reports the fixed per-request prefix (system prompt + tool
+// schemas) the hosted agent carries, and its tool count. It satisfies the
+// eval harness's optional eval.PrefixReporter interface, so the numbers show
+// up as context-cost metrics in an eval report. A workspace whose coordinator
+// cannot answer reports zeros instead of failing the run.
+func (w *AppWorkspace) PrefixStats() (int64, int) {
+	if w.app.AgentCoordinator == nil {
+		return 0, 0
+	}
+	reporter, ok := w.app.AgentCoordinator.(interface{ PrefixStats() agent.PrefixStats })
+	if !ok {
+		return 0, 0
+	}
+	stats := reporter.PrefixStats()
+	return stats.Total(), stats.ToolCount
+}
+
 func (w *AppWorkspace) AgentQueuedPrompts(sessionID string) int {
 	if w.app.AgentCoordinator == nil {
 		return 0

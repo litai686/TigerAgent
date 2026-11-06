@@ -303,6 +303,12 @@ type Options struct {
 	// window's own derived guard is clamped to it, so it can only make
 	// compaction earlier.
 	MaxSummarizeTokens int64 `json:"max_summarize_tokens,omitempty" jsonschema:"description=Compaction threshold in tokens (system prompt + tool schemas + history). 0 derives it from the context window (62% at or below 64k, 70% above),default=0"`
+	// ProjectTreeDepth bounds the directory depth of the <project_structure>
+	// file-tree snapshot injected into every system prompt. It is a fixed
+	// per-request cost that grows with the repository, so the snapshot stays
+	// shallow by default (2 levels): the ls / glob / grep tools cover
+	// anything deeper. 0 uses the default; values are clamped to 1-8.
+	ProjectTreeDepth int `json:"project_tree_depth,omitempty" jsonschema:"description=Directory depth of the <project_structure> file-tree snapshot injected into the system prompt (fixed per-request cost). 0 uses the default of 2; values are clamped to 1-8,default=2"`
 	// UndoCheckpoints is how many per-turn undo snapshots a session keeps.
 	// Cross-turn undo restores the checkpoint of the turn being rolled back, so
 	// this window is the file-level undo reach: turns older than it can only be

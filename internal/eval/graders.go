@@ -32,6 +32,12 @@ type RunTrace struct {
 	Seconds      float64
 	Tokens       int64
 	Cost         float64
+	// PrefixTokens is the fixed per-request prefix the run's agent carried
+	// (system prompt + tool JSON schemas) and ToolCount is how many tools it
+	// sent. Both are per-run constants; zero means the workspace could not
+	// report them (e.g. a client/server workspace).
+	PrefixTokens int64
+	ToolCount    int
 }
 
 // GraderResult is one graded assertion.

@@ -573,10 +573,25 @@
           "description": "Include the Read category in the [Session Facts] block. Off by default: lowest signal and the longest list",
           "default": false
         },
+        "project_memory_sync": {
+          "type": "boolean",
+          "description": "Sync durable constraints and decisions into the cross-session project memory during compaction. Existing entries stay injected when disabled. Default true",
+          "default": true
+        },
         "max_summarize_tokens": {
           "type": "integer",
           "description": "Compaction threshold in tokens (system prompt + tool schemas + history). 0 derives it from the context window (62% at or below 64k",
           "default": 0
+        },
+        "project_tree_depth": {
+          "type": "integer",
+          "description": "Directory depth of the \u003cproject_structure\u003e file-tree snapshot injected into the system prompt (fixed per-request cost). 0 uses the default of 2; values are clamped to 1-8",
+          "default": 2
+        },
+        "undo_checkpoints": {
+          "type": "integer",
+          "description": "Number of per-turn undo snapshots kept per session (file-level undo reach). 0 uses the default of 10; values above 100 are clamped. Each snapshot is a full working-tree git commit",
+          "default": 10
         }
       },
       "additionalProperties": false,

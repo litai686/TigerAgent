@@ -328,3 +328,23 @@ func TestAgentThinkingToProto(t *testing.T) {
 	require.Equal(t, "模型仍在思考… 已持续 60 秒", decoded.Payload.Progress)
 	require.Nil(t, decoded.Payload.Error)
 }
+
+// TestSessionFromProtoKeepsWireFields guards the PUT /sessions decode path:
+// the request body is proto.Session (snake_case json tags) while
+// session.Session has no tags at all, so a direct decode drops every
+// multi-word field and the following save writes those zeros back.
+func TestSessionFromProtoKeepsWireFields(t *testing.T) {
+	var wire proto.Session
+	raw := []byte(`{"id":"s1","prompt_tokens":11,"completion_tokens":22,"summary_message_id":"m9","cost":0.5,"todos":[{"content":"t","status":"pending","active_form":"doing t"}]}`)
+	require.NoError(t, json.Unmarshal(raw, &wire))
+
+	got := sessionFromProto(wire)
+	require.Equal(t, "s1", got.ID)
+	require.EqualValues(t, 11, got.PromptTokens)
+	require.EqualValues(t, 22, got.CompletionTokens)
+	require.Equal(t, "m9", got.SummaryMessageID)
+	require.InDelta(t, 0.5, got.Cost, 1e-9)
+	require.Len(t, got.Todos, 1)
+	require.Equal(t, "t", got.Todos[0].Content)
+	require.Equal(t, "pending", string(got.Todos[0].Status))
+}

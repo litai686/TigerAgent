@@ -205,6 +205,44 @@ func attachedClients(ws *backend.Workspace, sessionID string) int {
 	return ws.AttachedClientsForSession(sessionID)
 }
 
+// sessionFromProto converts a request body into the session row it updates.
+// It exists because proto.Session is the wire shape (snake_case json tags)
+// while session.Session carries no json tags at all: decoding the body
+// straight into session.Session silently drops every multi-word field
+// (prompt_tokens, summary_message_id, todos, …) and the following save
+// writes those zeros back to the database.
+func sessionFromProto(p proto.Session) session.Session {
+	return session.Session{
+		ID:               p.ID,
+		ParentSessionID:  p.ParentSessionID,
+		Title:            p.Title,
+		MessageCount:     p.MessageCount,
+		PromptTokens:     p.PromptTokens,
+		CompletionTokens: p.CompletionTokens,
+		ContextTokens:    p.ContextTokens,
+		SummaryMessageID: p.SummaryMessageID,
+		Cost:             p.Cost,
+		Todos:            todosFromProto(p.Todos),
+		CreatedAt:        p.CreatedAt,
+		UpdatedAt:        p.UpdatedAt,
+	}
+}
+
+func todosFromProto(todos []proto.Todo) []session.Todo {
+	if len(todos) == 0 {
+		return nil
+	}
+	out := make([]session.Todo, len(todos))
+	for i, t := range todos {
+		out[i] = session.Todo{
+			Content:    t.Content,
+			Status:     session.TodoStatus(t.Status),
+			ActiveForm: t.ActiveForm,
+		}
+	}
+	return out
+}
+
 func todosToProto(todos []session.Todo) []proto.Todo {
 	if len(todos) == 0 {
 		return nil

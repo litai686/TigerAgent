@@ -253,7 +253,11 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	// causes 10-minute timeouts when no human is at the terminal.
 	if (opts.ToolName == "edit" || opts.ToolName == "multiedit") && s.workingDir != "" && s.workingDir != "." {
 		if rel, relErr := filepath.Rel(s.workingDir, dir); relErr == nil {
-			if rel == "." || !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			// rel == "." is the working directory itself. A parent of the
+			// working directory reports exactly ".." — that is outside the
+			// sandbox, but it does not carry the ".."+"separator" prefix, so
+			// it must be excluded explicitly.
+			if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
 				s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
 					ToolCallID: opts.ToolCallID,
 					Granted:    true,

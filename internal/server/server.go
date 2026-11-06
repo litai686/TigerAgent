@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/admAgent/admAgent/internal/backend"
 	"github.com/admAgent/admAgent/internal/config"
@@ -95,6 +96,10 @@ type Server struct {
 
 	h  *http.Server
 	ln net.Listener
+
+	// lnMu guards ln, which is written by ListenAndServe and cleared by
+	// Close/Shutdown.
+	lnMu sync.Mutex
 
 	backend *backend.Backend
 	logger  *slog.Logger
@@ -221,8 +226,26 @@ func (s *Server) installHandler() {
 	mux.Handle("/v1/docs/", httpswagger.WrapHandler)
 	s.h = &http.Server{
 		Protocols: &p,
-		Handler:   s.recoverHandler(s.loggingHandler(mux)),
+		Handler:   s.recoverHandler(s.loggingHandler(bodyLimitHandler(mux))),
 	}
+}
+
+// maxRequestBodyBytes caps every request body. Handlers decode JSON straight
+// from r.Body, and a base64 attachment is trivial to inflate, so without a cap
+// a single POST can buffer an unbounded amount of memory. 128 MiB leaves room
+// for one message carrying several max-size (20 MB) images, which base64
+// inflates by a third.
+const maxRequestBodyBytes = 128 << 20
+
+// bodyLimitHandler wraps r.Body in http.MaxBytesReader so oversized payloads
+// fail the decode instead of being read whole.
+func bodyLimitHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Handler returns the server's HTTP handler. Exposed so test harnesses
@@ -239,13 +262,21 @@ func (s *Server) Serve(ln net.Listener) error {
 
 // ListenAndServe starts the server and begins accepting connections.
 func (s *Server) ListenAndServe() error {
+	s.lnMu.Lock()
 	if s.ln != nil {
+		s.lnMu.Unlock()
 		return fmt.Errorf("server already started")
 	}
 	ln, removedStale, err := listen(s.network, s.Addr)
 	if err != nil {
+		s.lnMu.Unlock()
 		return fmt.Errorf("failed to listen on %s: %w", s.Addr, err)
 	}
+	// Own the listener so the "already started" guard can fire and
+	// Close/Shutdown actually close it.
+	s.ln = ln
+	s.lnMu.Unlock()
+
 	if removedStale && s.logger != nil {
 		s.logger.Warn("Removed stale socket before binding", "address", s.Addr)
 	}
@@ -253,9 +284,12 @@ func (s *Server) ListenAndServe() error {
 }
 
 func (s *Server) closeListener() {
-	if s.ln != nil {
-		s.ln.Close()
-		s.ln = nil
+	s.lnMu.Lock()
+	ln := s.ln
+	s.ln = nil
+	s.lnMu.Unlock()
+	if ln != nil {
+		ln.Close()
 	}
 }
 

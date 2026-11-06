@@ -1,6 +1,9 @@
 package permission
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -9,6 +12,43 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPermissionService_EditAutoApproveStaysInsideWorkingDir(t *testing.T) {
+	root := t.TempDir()
+	workingDir := filepath.Join(root, "ws")
+	require.NoError(t, os.MkdirAll(workingDir, 0o755))
+
+	t.Run("inside working dir is auto approved", func(t *testing.T) {
+		service := NewPermissionService(workingDir, false, nil)
+		granted, err := service.Request(t.Context(), CreatePermissionRequest{
+			SessionID:  "s1",
+			ToolCallID: "call-1",
+			ToolName:   "edit",
+			Action:     "write",
+			Path:       filepath.Join(workingDir, "file.txt"),
+		})
+		require.NoError(t, err)
+		assert.True(t, granted, "edits inside the working directory must not prompt")
+	})
+
+	t.Run("working dir parent still prompts", func(t *testing.T) {
+		service := NewPermissionService(workingDir, false, nil)
+		// The parent of the working directory reports rel == "..", which is
+		// outside the sandbox: the request must wait for a grant (and end on
+		// the context deadline) instead of being auto-approved.
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		granted, err := service.Request(ctx, CreatePermissionRequest{
+			SessionID:  "s2",
+			ToolCallID: "call-2",
+			ToolName:   "edit",
+			Action:     "write",
+			Path:       root,
+		})
+		assert.False(t, granted, "edits in the working dir's parent must prompt")
+		require.Error(t, err)
+	})
+}
 
 func TestPermissionService_AllowedCommands(t *testing.T) {
 	tests := []struct {

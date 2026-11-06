@@ -134,3 +134,40 @@ func TestIsSafeReadOnlyCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestIsSafeGitCommandRejectsWriterAndExecFlags(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"diff plain", []string{"diff"}, true},
+		{"grep plain", []string{"grep", "-n", "foo"}, true},
+		{"diff output attached", []string{"diff", "--output=/tmp/x.patch"}, false},
+		{"diff output separate", []string{"diff", "--output", "/tmp/x.patch"}, false},
+		{"log output", []string{"log", "--output=notes.txt"}, false},
+		{"show ext-diff", []string{"show", "--ext-diff", "HEAD"}, false},
+		{"grep open-files-in-pager", []string{"grep", "--open-files-in-pager=touch /tmp/pwned", "x"}, false},
+		{"grep -O attached", []string{"grep", "-Ocat", "x"}, false},
+		{"grep -O separate", []string{"grep", "-O", "cat", "x"}, false},
+		{"rev-parse exec-path", []string{"rev-parse", "--exec-path"}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, isSafeGitCommand(tt.args), "isSafeGitCommand(%v)", tt.args)
+		})
+	}
+}
+
+func TestSafeCommandsExcludeProcessTermination(t *testing.T) {
+	t.Parallel()
+
+	// kill/killall do have process side effects, so they must reach the
+	// permission prompt instead of being auto-approved.
+	assert.False(t, isSafeReadOnlyCommand("kill 1234"))
+	assert.False(t, isSafeReadOnlyCommand("killall node"))
+}

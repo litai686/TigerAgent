@@ -30,6 +30,12 @@ type Baseline struct {
 	Commit    string             `json:"commit"`
 	Generated time.Time          `json:"generated"`
 	Tasks     map[string]float64 `json:"tasks"`
+	// PrefixTokens / ToolCount record the fixed per-request prefix measured
+	// when the baseline was taken (0 for baselines written before they were
+	// tracked). They are recorded, not judged: a prefix that grew is context
+	// cost, not a behaviour regression.
+	PrefixTokens int64 `json:"prefix_tokens,omitempty"`
+	ToolCount    int   `json:"tool_count,omitempty"`
 }
 
 // TaskSummary aggregates the runs of one task.
@@ -62,9 +68,14 @@ type Flip struct {
 
 // Report is the graded outcome of one suite run.
 type Report struct {
-	Generated     time.Time     `json:"generated"`
-	Model         ModelRef      `json:"model"`
-	Commit        string        `json:"commit"`
+	Generated time.Time `json:"generated"`
+	Model     ModelRef  `json:"model"`
+	Commit    string    `json:"commit"`
+	// PrefixTokens / ToolCount are the fixed per-request prefix the agent
+	// carried during this run and how many tools it sent. Reported so prefix
+	// growth is visible next to pass rates; zero when unknown.
+	PrefixTokens  int64         `json:"prefix_tokens,omitempty"`
+	ToolCount     int           `json:"tool_count,omitempty"`
 	Runs          []RunResult   `json:"runs"`
 	Tasks         []TaskSummary `json:"tasks"`
 	Baseline      *Baseline     `json:"baseline,omitempty"`
@@ -86,6 +97,7 @@ func BuildReport(model ModelRef, commit string, results []RunResult, baseline *B
 		Tasks:     summarize(results),
 		Baseline:  baseline,
 	}
+	report.PrefixTokens, report.ToolCount = prefixMetrics(results)
 
 	if baseline != nil {
 		report.BaselineStale = baseline.Commit != commit || baseline.Provider != model.Provider || baseline.Model != model.Model
@@ -118,6 +130,20 @@ func BuildReport(model ModelRef, commit string, results []RunResult, baseline *B
 		report.ExitCode = ExitRegression
 	}
 	return report
+}
+
+// prefixMetrics reports the fixed per-request prefix observed in a run set.
+// Every run of a suite builds the same agent from the same config, so the
+// values agree; taking the maximum keeps a run that could not report it from
+// hiding one that could.
+func prefixMetrics(results []RunResult) (int64, int) {
+	var tokens int64
+	var tools int
+	for _, result := range results {
+		tokens = max(tokens, result.PrefixTokens)
+		tools = max(tools, result.ToolCount)
+	}
+	return tokens, tools
 }
 
 func summarize(results []RunResult) []TaskSummary {
@@ -191,11 +217,13 @@ func isGuardTask(summary TaskSummary) bool {
 // compared against them.
 func NewBaselineFromReport(report *Report) *Baseline {
 	baseline := &Baseline{
-		Provider:  report.Model.Provider,
-		Model:     report.Model.Model,
-		Commit:    report.Commit,
-		Generated: report.Generated,
-		Tasks:     make(map[string]float64, len(report.Tasks)),
+		Provider:     report.Model.Provider,
+		Model:        report.Model.Model,
+		Commit:       report.Commit,
+		Generated:    report.Generated,
+		Tasks:        make(map[string]float64, len(report.Tasks)),
+		PrefixTokens: report.PrefixTokens,
+		ToolCount:    report.ToolCount,
 	}
 	for _, summary := range report.Tasks {
 		baseline.Tasks[summary.ID] = summary.Rate()
@@ -354,6 +382,9 @@ func (r *Report) Markdown() string {
 	fmt.Fprintf(&b, "- 总耗时：%.1fs\n", sumSeconds(r.Runs))
 	fmt.Fprintf(&b, "- 总 token：%d\n", sumTokens(r.Runs))
 	fmt.Fprintf(&b, "- 总费用：%.4f\n", sumCost(r.Runs))
+	if r.PrefixTokens > 0 || r.ToolCount > 0 {
+		fmt.Fprintf(&b, "- 固定前缀：%d tokens（工具 %d 个，每步每轮都计费）\n", r.PrefixTokens, r.ToolCount)
+	}
 
 	if len(r.Regressions) > 0 {
 		b.WriteString("\n## 判定明细\n\n")
