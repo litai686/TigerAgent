@@ -39,4 +39,5 @@ These are always available without user configuration.
 | -------------- | ----------------------- | ------------------------------------------ |
 | `admAgent-config` | `builtin/admAgent-config/` | admAgent configuration help                   |
 | `admAgent-hooks`  | `builtin/admAgent-hooks/`  | Authoring, configuring and debugging hooks |
+| `git-commit`   | `builtin/git-commit/`   | Standard git commit workflow + list report |
 | `jq`           | `builtin/jq/`           | jq JSON processor usage guide              |
