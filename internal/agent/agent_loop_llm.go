@@ -433,10 +433,35 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	var todoNudgeSnapshot []session.Todo
 	todoFakeCompleteNudges := 0
 	const maxTodoFakeCompleteNudges = 2
+	// Mid-run todo progress reminder: the model's only signal about the list is
+	// its own earlier `todos` call, so on long turns it silently drops the
+	// per-item write-backs and dumps the whole list once at the very end — the
+	// panel then shows 0/N for the entire run (admAgent.log 2026-11-09 19:40:
+	// one `todos` call at step 18, none in the following 83 steps; across the
+	// 40 runs of >=20 steps only 12 called `todos` exactly twice, first in the
+	// opening steps and last within the final three). Re-surface the live list
+	// as a tail-injected wire-only reminder: once at turn start (incomplete
+	// items only) and again every todoProgressReminderEvery successful
+	// state-mutating calls that did not include a `todos` write-back.
+	mutatingSinceTodoUpdate := 0
+	const todoProgressReminderEvery = 3
+	todoProgressReminders := 0
+	const maxTodoProgressReminders = 8
 	actedThisRun := false
 	narrativeMax := a.maxNarrativeStopRetries
 	if narrativeMax <= 0 {
 		narrativeMax = 2
+	}
+	// A resumed turn usually still owes work on a list the previous turn left
+	// half-done; state it up front instead of waiting for the first
+	// mid-run reminder (the stop-time nudge is far too late — by then the work
+	// is over and the only write-back is a batch "all completed"). The list may
+	// also belong to a task this prompt has nothing to do with, so the turn-start
+	// wording stays conditional and lets the model judge relevance (a
+	// prompt-keyword gate cannot: "继续" vs an unrelated Chinese question are
+	// indistinguishable to any word list we would keep here).
+	if toolInCatalogue(agentTools, tools.TodosToolName) {
+		nudges = todoStateReminder(currentSession.Todos)
 	}
 
 	// Context-estimate anchoring state (see the committedTokens block below).
@@ -1522,6 +1547,14 @@ stepLoop:
 				if todoNudgeSent && isMutatingToolName(toolName) {
 					mutatingWorkSinceTodoNudge = true
 				}
+				// Mid-run reminder pacing: a `todos` write-back resets the
+				// window (the model just reported progress itself), otherwise
+				// every successful mutation brings the next reminder closer.
+				if toolName == tools.TodosToolName {
+					mutatingSinceTodoUpdate = 0
+				} else if isMutatingToolName(toolName) {
+					mutatingSinceTodoUpdate++
+				}
 			}
 			var out fantasy.ToolResultOutputContent
 			if resp.IsError {
@@ -1613,6 +1646,24 @@ stepLoop:
 			slog.Warn("Agent loop: tool failing repeatedly, nudging model to switch",
 				"tool", failingTool, "failures", consecutiveToolFailures[failingTool],
 				"step", stepIdx+1, "model", modelID)
+		}
+
+		// Mid-run todo progress reminder: the model has done real work without
+		// writing the list back. Injected at the TAIL of the next request
+		// (never persisted, never touching the system prefix), so it costs a
+		// few dozen tokens and no prompt-cache invalidation of the prefix.
+		if mutatingSinceTodoUpdate >= todoProgressReminderEvery &&
+			todoProgressReminders < maxTodoProgressReminders &&
+			toolInCatalogue(agentTools, tools.TodosToolName) {
+			if reminder := todoProgressReminder(currentSession.Todos); len(reminder) > 0 {
+				mutatingSinceTodoUpdate = 0
+				todoProgressReminders++
+				nudges = append(nudges, reminder...)
+				slog.Info("Agent loop: mid-run todo progress reminder",
+					"step", stepIdx+1, "reminders", todoProgressReminders,
+					"incomplete", session.CountIncompleteTodos(currentSession.Todos),
+					"total", len(currentSession.Todos))
+			}
 		}
 
 		// StopWhen #2: bail out of obviously stuck tool-call loops
@@ -1825,6 +1876,91 @@ func incompleteTodosNudge(incompleteList []string, attempt int) []llm.Message {
 			"If every item is genuinely finished, your next action must be a `todos` call that marks them all 'completed', followed by the final answer.",
 			list),
 	}}
+}
+
+// todoStateReminder renders the up-front (turn start) status line. Unlike
+// todoProgressReminder it is worded conditionally: the list may belong to a task
+// this prompt has nothing to do with (a turn interrupted mid-list, then the user
+// changed topic), and only the model can tell whether the current request
+// continues it. Gating on prompt keywords instead is not viable here — the
+// server-side heuristic (isLikelyCodingTask) knows only English action words, so
+// a Chinese "继续" and an unrelated Chinese question look identical to it.
+func todoStateReminder(todos []session.Todo) []llm.Message {
+	line, ok := todoStatusLine(todos)
+	if !ok {
+		return nil
+	}
+	return []llm.Message{{
+		Role: llm.RoleUser,
+		RawText: fmt.Sprintf("<system_reminder>%s An earlier turn left this list unfinished: if the current request continues that task, "+
+			"write the FULL list back with the `todos` tool the moment an item's work is done (set it to 'completed' in the same step) - do NOT batch the updates for the end of the turn; "+
+			"otherwise ignore this reminder. Do not mention it to the user.</system_reminder>", line),
+	}}
+}
+
+// todoProgressReminder builds the wire-only reminder that re-surfaces the live
+// todo list mid-run. Field logs show why it exists: the model's only in-context
+// trace of the list is its own earlier `todos` call, so long turns drift into a
+// single batch write-back at the very end and the UI sits at 0/N throughout
+// (2026-11-09 19:40: one call at step 18, then 83 steps with none). The text
+// therefore has to (a) state the current counts so the model can see it is
+// behind, (b) name the `todos` tool explicitly — a generic "keep working" line
+// gets read as "re-verify with bash" (see incompleteTodosNudge) — and (c)
+// forbid batching, which is the actual failure mode.
+//
+// Returns nil when there is nothing to report (empty list or everything done):
+// an all-completed list needs no reminder, and nudging an empty one would
+// contradict the "create a list if useful" guidance.
+func todoProgressReminder(todos []session.Todo) []llm.Message {
+	line, ok := todoStatusLine(todos)
+	if !ok {
+		return nil
+	}
+	return []llm.Message{{
+		Role: llm.RoleUser,
+		RawText: fmt.Sprintf("<system_reminder>%s %s</system_reminder>",
+			line,
+			"Write the FULL list back with the `todos` tool the moment an item's work is done (set it to 'completed' in the same step) - do NOT batch the updates for the end of the turn. "+
+				"Do not mention this reminder to the user."),
+	}}
+}
+
+// todoStatusLine renders "N/M completed (i in progress, p pending)" plus the
+// item to act on next, so the model never has to recall the list itself.
+func todoStatusLine(todos []session.Todo) (string, bool) {
+	if len(todos) == 0 {
+		return "", false
+	}
+	var completed, inProgress, pending int
+	var inProgressName, nextPending string
+	for _, td := range todos {
+		switch td.Status {
+		case session.TodoStatusCompleted:
+			completed++
+		case session.TodoStatusInProgress:
+			inProgress++
+			if inProgressName == "" {
+				inProgressName = td.Content
+			}
+		default:
+			pending++
+			if nextPending == "" {
+				nextPending = td.Content
+			}
+		}
+	}
+	if completed == len(todos) {
+		return "", false
+	}
+	line := fmt.Sprintf("Todo progress: %d/%d completed (%d in progress, %d pending).",
+		completed, len(todos), inProgress, pending)
+	switch {
+	case inProgressName != "":
+		line += fmt.Sprintf(" Current item: %s.", inProgressName)
+	case nextPending != "":
+		line += fmt.Sprintf(" No item is in_progress yet: mark %s as in_progress before working on it.", nextPending)
+	}
+	return line, true
 }
 
 // fakeCompletionNudge builds the nudge sent when the model marked todos as

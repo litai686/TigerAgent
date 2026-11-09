@@ -112,6 +112,84 @@ func TestTodosProgressedSince_CompletedButGrewList(t *testing.T) {
 	}
 }
 
+// The mid-run reminder must report the live counts and name the current item:
+// the point is to tell a model that has silently stopped writing the list back
+// exactly where the panel stands. Field runs left it at 0/N for 80+ steps
+// (admAgent.log 2026-11-09 19:40) because nothing re-surfaced the state.
+func TestTodoProgressReminder_ReportsLiveCounts(t *testing.T) {
+	t.Parallel()
+	msgs := todoProgressReminder([]session.Todo{
+		{Content: "Read the module", Status: session.TodoStatusCompleted},
+		{Content: "Read the tests", Status: session.TodoStatusCompleted},
+		{Content: "Apply the change", Status: session.TodoStatusInProgress, ActiveForm: "Applying the change"},
+		{Content: "Run the tests", Status: session.TodoStatusPending},
+	})
+	if len(msgs) != 1 {
+		t.Fatalf("expected exactly one reminder message, got %d", len(msgs))
+	}
+	text := msgs[0].RawText
+	for _, want := range []string{"2/4 completed", "1 in progress", "1 pending", "Apply the change", "`todos`", "do NOT batch"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("reminder must contain %q, got:\n%s", want, text)
+		}
+	}
+}
+
+// A list with no in_progress item must point at the next pending item, because
+// the model otherwise starts work without ever flipping an item to in_progress.
+func TestTodoProgressReminder_PointsAtNextPending(t *testing.T) {
+	t.Parallel()
+	msgs := todoProgressReminder([]session.Todo{
+		{Content: "Run the tests", Status: session.TodoStatusPending},
+	})
+	if len(msgs) != 1 {
+		t.Fatalf("expected one reminder, got %d", len(msgs))
+	}
+	if text := msgs[0].RawText; !strings.Contains(text, "in_progress") || !strings.Contains(text, "Run the tests") {
+		t.Fatalf("reminder must name the next pending item and in_progress, got:\n%s", text)
+	}
+}
+
+// Nothing to report: an empty list (no todos tool use at all) and a fully
+// completed list must both stay silent, otherwise the reminder nags models that
+// correctly skipped the list and contradicts the "all done" answer.
+func TestTodoProgressReminder_SilentWhenNothingToDo(t *testing.T) {
+	t.Parallel()
+	if msgs := todoProgressReminder(nil); len(msgs) != 0 {
+		t.Fatalf("empty list must not produce a reminder, got %q", msgs[0].RawText)
+	}
+	done := []session.Todo{
+		{Content: "A", Status: session.TodoStatusCompleted},
+		{Content: "B", Status: session.TodoStatusCompleted},
+	}
+	if msgs := todoProgressReminder(done); len(msgs) != 0 {
+		t.Fatalf("all-completed list must not produce a reminder, got %q", msgs[0].RawText)
+	}
+}
+
+// The turn-start reminder must stay conditional: the list may belong to a task
+// the new prompt has nothing to do with, and only the model can judge that. A
+// prompt-keyword gate cannot (the server heuristic knows no CJK action words).
+func TestTodoStateReminder_ConditionalWording(t *testing.T) {
+	t.Parallel()
+	msgs := todoStateReminder([]session.Todo{
+		{Content: "A", Status: session.TodoStatusCompleted},
+		{Content: "B", Status: session.TodoStatusInProgress},
+	})
+	if len(msgs) != 1 {
+		t.Fatalf("expected one reminder, got %d", len(msgs))
+	}
+	text := msgs[0].RawText
+	for _, want := range []string{"1/2 completed", "Current item: B", "if the current request continues that task", "otherwise ignore this reminder", "`todos`"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("turn-start reminder must contain %q, got:\n%s", want, text)
+		}
+	}
+	if msgs := todoStateReminder(nil); len(msgs) != 0 {
+		t.Fatalf("empty list must not produce a turn-start reminder, got %q", msgs[0].RawText)
+	}
+}
+
 func TestIsMutatingToolName(t *testing.T) {
 	t.Parallel()
 	mutating := []string{

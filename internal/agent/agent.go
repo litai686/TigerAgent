@@ -3099,12 +3099,19 @@ func truncateToTokensKeepTail(s string, maxTokens int64) string {
 func (a *sessionAgent) preparePrompt(ctx context.Context, msgs []message.Message) ([]fantasy.Message, []fantasy.FilePart) {
 	var history []fantasy.Message
 	if !a.isSubAgent {
+		// Keep this text BYTE-STABLE across turns: it is the first message of
+		// every request, so any per-turn change (an earlier version asserted
+		// "your todo list is currently empty", which was both false once the
+		// model had created a list and tempting to re-derive) invalidates the
+		// provider prompt cache for the whole conversation. Live progress is
+		// carried by the tail-injected todoStateReminder/todoProgressReminder
+		// in the main loop instead.
 		history = append(history, fantasy.NewUserMessage(
 			fmt.Sprintf(
 				"<system_reminder>%s</system_reminder>",
-				`This is a reminder that your todo list is currently empty. DO NOT mention this to the user explicitly because they are already aware.
-If you are working on tasks that would benefit from a todo list please use the "todos" tool to create one.
-If not, please feel free to ignore. Again do not mention this message to the user.`,
+				`This is a reminder to keep your task list in step with reality. DO NOT mention this reminder to the user explicitly because you are using a todo list and they are already aware.
+If you are working on tasks that would benefit from a todo list, use the "todos" tool and write the full list back the moment an item's work is actually done - do not batch the updates for the end of the turn.
+If not, please feel free to ignore this message.`,
 			),
 		))
 	}
