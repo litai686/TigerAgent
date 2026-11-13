@@ -1,0 +1,14 @@
+{
+  "id": "edit-registry-entry",
+  "tier": "edit",
+  "fixture": "fixture-go",
+  "prompt": "在 internal/tools/registry.go 的 Names 列表里加入 \"lsp_rename\"，保持列表按字母序排列；只改这一个文件，不要新增文件。",
+  "runs": 3,
+  "budget": { "max_steps": 25, "max_seconds": 240 },
+  "graders": [
+    { "type": "file_contains", "path": "internal/tools/registry.go", "regex": "\"lsp_rename\"" },
+    { "type": "files_changed_max", "count": 1 },
+    { "type": "command", "cmd": "go build ./...", "expect_exit": 0, "timeout_s": 180 },
+    { "type": "max_steps", "max": 25 }
+  ]
+}

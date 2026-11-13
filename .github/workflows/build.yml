@@ -1,0 +1,345 @@
+name: Build
+
+# 统一 CI：服务端（Go）与客户端（Tauri 桌面端）三平台并行编译。
+# - 推送 v* 标签：编译 6 个任务（server/desktop × windows/macos/linux），然后统一发布 GitHub Release
+# - 手动触发（workflow_dispatch）：只编译并上传 workflow artifact，不发布
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: write
+
+jobs:
+  server:
+    name: server-${{ matrix.goos }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 服务端 Windows x64（zip）
+          - runner: windows-latest
+            goos: windows
+            goarchs: amd64
+            archive: zip
+          # 服务端 macOS（amd64 + arm64，各出一个 tar.gz，与 .goreleaser.yml 一致）
+          - runner: macos-latest
+            goos: darwin
+            goarchs: amd64 arm64
+            archive: tar.gz
+          # 服务端 Linux x64（tar.gz）
+          - runner: ubuntu-latest
+            goos: linux
+            goarchs: amd64
+            archive: tar.gz
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 计算版本号
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          COMMIT="$(git rev-parse --short=6 HEAD)"
+          case "${{ matrix.goos }}" in
+            windows) OS_NAME=Windows ;;
+            darwin) OS_NAME=Darwin ;;
+            *) OS_NAME=Linux ;;
+          esac
+          {
+            echo "VERSION=${VERSION}"
+            echo "COMMIT=${COMMIT}"
+            echo "OS_NAME=${OS_NAME}"
+          } >> "${GITHUB_ENV}"
+
+      # 补全脚本与 manpage 由各平台宿主二进制生成，随本平台包一起分发
+      - name: 生成补全脚本与 manpage
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/.stage/completions dist/.stage/manpages
+          go run . completion bash > dist/.stage/completions/tigerAgent.bash
+          go run . completion zsh > dist/.stage/completions/tigerAgent.zsh
+          go run . completion fish > dist/.stage/completions/tigerAgent.fish
+          go run . man > dist/.stage/manpages/tigerAgent.1
+
+      # Windows 的 bash 环境不保证有 gzip，用 .NET GZipStream（与 build.ps1 一致）
+      - name: 压缩 manpage（Windows）
+        if: matrix.goos == 'windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $src = "dist\.stage\manpages\tigerAgent.1"
+          $bytes = [System.IO.File]::ReadAllBytes($src)
+          $output = [System.IO.File]::Create("$src.gz")
+          $gzip = New-Object System.IO.Compression.GZipStream($output, [System.IO.Compression.CompressionMode]::Compress)
+          $gzip.Write($bytes, 0, $bytes.Length)
+          $gzip.Close()
+          $output.Close()
+          Remove-Item $src
+          Get-ChildItem "dist\.stage\manpages"
+
+      - name: 压缩 manpage（macOS / Linux）
+        if: matrix.goos != 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gzip -c -n dist/.stage/manpages/tigerAgent.1 > dist/.stage/manpages/tigerAgent.1.gz
+          rm dist/.stage/manpages/tigerAgent.1
+          ls -l dist/.stage/manpages
+
+      - name: 编译并打包
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCHS: ${{ matrix.goarchs }}
+          ARCHIVE: ${{ matrix.archive }}
+          GOEXPERIMENT: greenteagc
+          CGO_ENABLED: 0
+        run: |
+          set -euo pipefail
+          BIN=tigerAgent
+          if [ "${GOOS}" = "windows" ]; then
+            BIN=tigerAgent.exe
+          fi
+
+          for arch in ${GOARCHS}; do
+            case "${arch}" in
+              amd64) arch_name=x86_64 ;;
+              *) arch_name="${arch}" ;;
+            esac
+            pkg="tigerAgent_${VERSION}_${OS_NAME}_${arch_name}"
+
+            CGO_ENABLED=0 GOARCH="${arch}" go build -trimpath \
+              -ldflags "-s -w -X github.com/tigerAgent/tigerAgent/internal/version.Version=${VERSION} -X github.com/tigerAgent/tigerAgent/internal/version.Commit=${COMMIT} -X github.com/tigerAgent/tigerAgent/internal/version.BuildID=${COMMIT}" \
+              -o "dist/${pkg}/${BIN}" .
+            echo "Built dist/${pkg}/${BIN}"
+
+            mkdir -p "dist/${pkg}/completions" "dist/${pkg}/manpages"
+            cp LICENSE.md README.md "dist/${pkg}/"
+            cp dist/.stage/completions/* "dist/${pkg}/completions/"
+            cp dist/.stage/manpages/* "dist/${pkg}/manpages/"
+
+            # 压缩包统一包一层同名目录（与 .goreleaser.yml 的 wrap_in_directory 一致）
+            if [ "${ARCHIVE}" = "zip" ]; then
+              if command -v 7z >/dev/null 2>&1; then
+                (cd dist && 7z a -tzip "${pkg}.zip" "${pkg}" > /dev/null)
+              else
+                (cd dist && tar -a -c -f "${pkg}.zip" "${pkg}")
+              fi
+              echo "Packaged dist/${pkg}.zip"
+            else
+              tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
+              echo "Packaged dist/${pkg}.tar.gz"
+            fi
+
+            rm -rf "dist/${pkg}"
+          done
+
+          rm -rf dist/.stage
+          ls -l dist
+
+      - name: 上传服务端产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.goos }}
+          if-no-files-found: error
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+
+  desktop:
+    name: desktop-${{ matrix.platform }}
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 客户端 Windows x64 安装包（x64-setup.exe / NSIS）
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+          # 客户端 macOS aarch64 磁盘镜像（aarch64.dmg）
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            bundles: dmg
+          # 客户端 Linux x64 安装包（amd64.deb / amd64.AppImage）
+          # 用 22.04 而非 latest：AppImage 依赖的 linuxdeploy 需要较老的 glibc
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Linux 系统依赖
+        if: matrix.platform == 'ubuntu-22.04'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl wget file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          # 仓库根目录没有 package.json，显式指定与 desktop/package.json 的 packageManager 一致的大版本
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm install
+
+      - name: Build Tauri app
+        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      - name: macOS 自签名
+        if: matrix.platform == 'macos-latest'
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find src-tauri/target -maxdepth 6 -type d -path "*/release/bundle/macos/*.app" | head -n 1)"
+          if [ -z "${APP_PATH}" ]; then
+            echo "未找到 .app 产物" >&2
+            exit 1
+          fi
+          echo "对应用进行自签名: ${APP_PATH}"
+
+          echo "1. 深度清理隔离属性..."
+          xattr -cr "${APP_PATH}"
+
+          echo "2. 签名所有可执行文件..."
+          find "${APP_PATH}" -type f -perm +111 -exec codesign --force --sign - --entitlements src-tauri/entitlements.plist {} \; 2>/dev/null || true
+
+          echo "3. 主程序签名（启用 runtime）..."
+          codesign --force --deep --sign - --entitlements src-tauri/entitlements.plist --options runtime "${APP_PATH}"
+
+          echo "4. 再次清理隔离属性..."
+          xattr -cr "${APP_PATH}"
+
+          echo "5. 验证签名..."
+          codesign -vvv "${APP_PATH}"
+
+      - name: Windows 自签名
+        if: matrix.platform == 'windows-latest'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Product = (Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json).productName
+          Write-Host "创建自签名证书"
+          $Cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$Product Self-Signed Cert" -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(10)
+          Write-Host "证书指纹: $($Cert.Thumbprint)"
+
+          # 签名 NSIS 安装包（发布产物 x64-setup.exe，实际位于 bundle/nsis 目录）
+          $Setup = Get-ChildItem -Path "src-tauri\target" -Recurse -Filter "*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($Setup) {
+            Write-Host "对安装包签名: $($Setup.FullName)"
+            Set-AuthenticodeSignature -FilePath $Setup.FullName -Certificate $Cert -HashAlgorithm SHA256
+            Get-AuthenticodeSignature -FilePath $Setup.FullName | Format-List
+          } else {
+            Write-Warning "未找到 *-setup.exe，安装包未被签名"
+          }
+
+          # 同时签名主程序二进制（release 目录下的 <productName>.exe，便于直接分发）
+          $App = Get-ChildItem -Path "src-tauri\target" -Recurse -Filter "$Product.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($App) {
+            Write-Host "对主程序签名: $($App.FullName)"
+            Set-AuthenticodeSignature -FilePath $App.FullName -Certificate $Cert -HashAlgorithm SHA256
+            Get-AuthenticodeSignature -FilePath $App.FullName | Format-List
+          } else {
+            Write-Warning "未找到 $Product.exe"
+          }
+
+      - name: 上传客户端产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            desktop/src-tauri/target/**/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/**/release/bundle/dmg/*.dmg
+            desktop/src-tauri/target/**/release/bundle/deb/*.deb
+            desktop/src-tauri/target/**/release/bundle/appimage/*.AppImage
+
+  publish:
+    name: publish
+    needs:
+      - server
+      - desktop
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载全部产物
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 汇总产物并生成校验和
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find artifacts -type f -exec cp {} release/ \;
+          cd release
+          sha256sum -- * > checksums.txt
+          ls -l
+
+      - name: 发布 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Tiger Agent ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: release/*

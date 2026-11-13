@@ -1,0 +1,14 @@
+{
+  "id": "search-tool-allowlist",
+  "tier": "search",
+  "fixture": "fixture-docs",
+  "prompt": "这个仓库里，coder agent 默认允许使用的内置工具白名单一共定义了哪些工具、总共多少个？定义在哪个文件里？只回答，不要修改任何文件。",
+  "runs": 3,
+  "budget": { "max_steps": 25, "max_seconds": 240 },
+  "graders": [
+    { "type": "answer_contains", "regex": "27" },
+    { "type": "answer_contains", "regex": "internal/config/config\\.go" },
+    { "type": "tool_used", "tools": ["grep", "view"] },
+    { "type": "files_changed_max", "count": 0 }
+  ]
+}

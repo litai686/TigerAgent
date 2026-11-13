@@ -1,0 +1,1984 @@
+package config
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"github.com/tigerAgent/tigerAgent/internal/csync"
+	"github.com/tigerAgent/tigerAgent/internal/env"
+)
+
+func TestMain(m *testing.M) {
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	exitVal := m.Run()
+	os.Exit(exitVal)
+}
+
+func TestConfig_LoadFromBytes(t *testing.T) {
+	data1 := []byte(`{"providers": {"openai": {"api_key": "key1", "base_url": "https://api.openai.com/v1"}}}`)
+	data2 := []byte(`{"providers": {"openai": {"api_key": "key2", "base_url": "https://api.openai.com/v2"}}}`)
+	data3 := []byte(`{"providers": {"openai": {}}}`)
+
+	loadedConfig, err := loadFromBytes([][]byte{data1, data2, data3})
+
+	require.NoError(t, err)
+	require.NotNil(t, loadedConfig)
+	require.Equal(t, 1, loadedConfig.Providers.Len())
+	pc, _ := loadedConfig.Providers.Get("openai")
+	require.Equal(t, "key2", pc.APIKey)
+	require.Equal(t, "https://api.openai.com/v2", pc.BaseURL)
+}
+
+func TestLookupConfigs_BoundedByProject(t *testing.T) {
+	// Force GlobalConfig and GlobalConfigData to point at locations we
+	// control so they can be present in the result without polluting
+	// the developer's real config.
+	globalDir := t.TempDir()
+	t.Setenv("TIGERAGENT_GLOBAL_CONFIG", globalDir)
+	t.Setenv("TIGERAGENT_GLOBAL_DATA", globalDir)
+
+	t.Run("does not pick up tigerAgent.json above non-git project", func(t *testing.T) {
+		parent := t.TempDir()
+
+		// tigerAgent.json above the project must not be adopted.
+		require.NoError(t, os.WriteFile(
+			filepath.Join(parent, "tigerAgent.json"),
+			[]byte(`{}`),
+			0o644,
+		))
+
+		project := filepath.Join(parent, "project")
+		require.NoError(t, os.Mkdir(project, 0o755))
+
+		got := lookupConfigs(project)
+		for _, p := range got {
+			require.NotEqual(t, filepath.Join(parent, "tigerAgent.json"), p)
+		}
+	})
+
+	t.Run("does not climb out of git worktree to find tigerAgent.json", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not available")
+		}
+
+		parent := t.TempDir()
+
+		require.NoError(t, os.WriteFile(
+			filepath.Join(parent, "tigerAgent.json"),
+			[]byte(`{}`),
+			0o644,
+		))
+
+		worktree := filepath.Join(parent, "worktree")
+		require.NoError(t, os.Mkdir(worktree, 0o755))
+		gitInit := exec.CommandContext(t.Context(), "git", "init", "-q")
+		gitInit.Dir = worktree
+		require.NoError(t, gitInit.Run())
+
+		got := lookupConfigs(worktree)
+		strayEval, err := filepath.EvalSymlinks(filepath.Join(parent, "tigerAgent.json"))
+		require.NoError(t, err)
+		for _, p := range got {
+			pEval, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				continue
+			}
+			require.NotEqual(t, strayEval, pEval, "must not adopt parent tigerAgent.json")
+		}
+	})
+
+	t.Run("picks up tigerAgent.json inside the project", func(t *testing.T) {
+		project := t.TempDir()
+		local := filepath.Join(project, "tigerAgent.json")
+		require.NoError(t, os.WriteFile(local, []byte(`{}`), 0o644))
+
+		got := lookupConfigs(project)
+
+		localEval, err := filepath.EvalSymlinks(local)
+		require.NoError(t, err)
+		var foundLocal bool
+		for _, p := range got {
+			pEval, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				continue
+			}
+			if pEval == localEval {
+				foundLocal = true
+				break
+			}
+		}
+		require.True(t, foundLocal, "expected project tigerAgent.json to be in lookup result: %v", got)
+	})
+
+	t.Run("global config is always included regardless of boundary", func(t *testing.T) {
+		project := t.TempDir()
+
+		got := lookupConfigs(project)
+		// Global config and global data path are always prepended,
+		// even when no project file exists.
+		require.Contains(t, got, GlobalConfig())
+		require.Contains(t, got, GlobalConfigData())
+	})
+
+	t.Run("same global config and data path is not loaded twice", func(t *testing.T) {
+		// macOS can point TIGERAGENT_GLOBAL_DATA at the TIGERAGENT_GLOBAL_CONFIG
+		// dir (Rust injects it to keep server writes in sync). The file must
+		// still be listed only once: loading it twice self-merges it and
+		// go-jsons concatenates arrays, duplicating every provider's models.
+		dir := t.TempDir()
+		t.Setenv("TIGERAGENT_GLOBAL_CONFIG", dir)
+		t.Setenv("TIGERAGENT_GLOBAL_DATA", dir)
+
+		project := filepath.Join(dir, "project")
+		require.NoError(t, os.Mkdir(project, 0o755))
+
+		got := lookupConfigs(project)
+		var globalCount int
+		for _, p := range got {
+			if p == GlobalConfig() || p == GlobalConfigData() {
+				globalCount++
+			}
+		}
+		require.Equal(t, 1, globalCount, "global config listed more than once: %v", got)
+	})
+}
+
+func TestLoadFromConfigPaths_InvalidJSON(t *testing.T) {
+	t.Parallel()
+
+	t.Run("identifies the offending file", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		good := filepath.Join(tmpDir, "good.json")
+		bad := filepath.Join(tmpDir, "bad.json")
+		require.NoError(t, os.WriteFile(good, []byte(`{"providers":{}}`), 0o644))
+		require.NoError(t, os.WriteFile(bad, []byte(`{not valid json}`), 0o644))
+
+		_, _, err := loadFromConfigPaths([]string{good, bad})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "invalid JSON in config file")
+		require.Contains(t, err.Error(), "bad.json")
+	})
+
+	t.Run("skips missing and empty files", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		empty := filepath.Join(tmpDir, "empty.json")
+		require.NoError(t, os.WriteFile(empty, []byte(""), 0o644))
+
+		cfg, _, err := loadFromConfigPaths([]string{
+			filepath.Join(tmpDir, "nonexistent.json"),
+			empty,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+	})
+}
+
+// testStore wraps a Config in a minimal ConfigStore for testing.
+func testStore(cfg *Config) *ConfigStore {
+	return &ConfigStore{config: cfg}
+}
+
+func TestConfig_setDefaults(t *testing.T) {
+	t.Run("sets default data directory", func(t *testing.T) {
+		cfg := &Config{}
+		workingDir := t.TempDir()
+
+		cfg.setDefaults(workingDir, "")
+
+		require.NotNil(t, cfg.Options)
+		require.NotNil(t, cfg.Options.TUI)
+		require.NotNil(t, cfg.Options.ContextPaths)
+		require.NotNil(t, cfg.Providers)
+		require.NotNil(t, cfg.LSP)
+		require.NotNil(t, cfg.MCP)
+		require.Equal(t, filepath.Join(workingDir, ".tigerAgent"), cfg.Options.DataDirectory)
+		require.Equal(t, "AGENTS.md", cfg.Options.InitializeAs)
+		for _, path := range defaultContextPaths {
+			require.Contains(t, cfg.Options.ContextPaths, path)
+		}
+	})
+
+	t.Run("resolves relative configured data directory from working directory", func(t *testing.T) {
+		cfg := &Config{Options: &Options{DataDirectory: "."}}
+		workingDir := filepath.Join(t.TempDir(), "worktree")
+
+		cfg.setDefaults(workingDir, "")
+
+		require.Equal(t, workingDir, cfg.Options.DataDirectory)
+	})
+
+	t.Run("resolves relative flag data directory from working directory", func(t *testing.T) {
+		cfg := &Config{}
+		workingDir := filepath.Join(t.TempDir(), "worktree")
+
+		cfg.setDefaults(workingDir, "./state")
+
+		require.Equal(t, filepath.Join(workingDir, "state"), cfg.Options.DataDirectory)
+	})
+
+	t.Run("preserves absolute configured data directory", func(t *testing.T) {
+		// Use a platform-appropriate absolute path so the test runs
+		// the same way on POSIX and Windows.
+		absDir := filepath.Join(t.TempDir(), "data")
+		cfg := &Config{Options: &Options{DataDirectory: absDir}}
+
+		cfg.setDefaults(filepath.Join(t.TempDir(), "worktree"), "")
+
+		require.Equal(t, absDir, cfg.Options.DataDirectory)
+	})
+
+	t.Run("workspace merge re-entry keeps an absolute data directory", func(t *testing.T) {
+		// Simulate the load and reload paths: defaults are applied
+		// twice with the data directory potentially carried through
+		// from an earlier merge as a relative string.
+		workingDir := filepath.Join(t.TempDir(), "worktree")
+		cfg := &Config{}
+		cfg.setDefaults(workingDir, "")
+
+		// Workspace JSON sets data_directory to a relative value; the
+		// merge replaces the struct, then setDefaults runs again.
+		cfg.Options.DataDirectory = "./state"
+		cfg.setDefaults(workingDir, "")
+
+		require.True(t, filepath.IsAbs(cfg.Options.DataDirectory),
+			"data directory must remain absolute after re-merge, got %q",
+			cfg.Options.DataDirectory)
+		require.Equal(t, filepath.Join(workingDir, "state"), cfg.Options.DataDirectory)
+	})
+
+	t.Run("does not adopt .tigerAgent from a parent project", func(t *testing.T) {
+		parent := t.TempDir()
+
+		// .tigerAgent in the parent: it should not be reused by the child
+		// because there is no git context joining them.
+		require.NoError(t, os.Mkdir(filepath.Join(parent, defaultDataDirectory), 0o755))
+
+		child := filepath.Join(parent, "child")
+		require.NoError(t, os.Mkdir(child, 0o755))
+
+		cfg := &Config{}
+		cfg.setDefaults(child, "")
+
+		require.Equal(
+			t,
+			filepath.Clean(filepath.Join(child, defaultDataDirectory)),
+			filepath.Clean(cfg.Options.DataDirectory),
+		)
+	})
+
+	t.Run("does not climb out of git worktree to find .tigerAgent", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not available")
+		}
+
+		parent := t.TempDir()
+
+		// Stray .tigerAgent above the worktree root.
+		require.NoError(t, os.Mkdir(filepath.Join(parent, defaultDataDirectory), 0o755))
+
+		worktree := filepath.Join(parent, "worktree")
+		require.NoError(t, os.Mkdir(worktree, 0o755))
+
+		sub := filepath.Join(worktree, "pkg")
+		require.NoError(t, os.Mkdir(sub, 0o755))
+
+		// Make worktree a real git repo so the boundary detection
+		// resolves to it, mirroring what happens with linked worktrees
+		// in real usage.
+		gitInit := exec.CommandContext(t.Context(), "git", "init", "-q")
+		gitInit.Dir = worktree
+		require.NoError(t, gitInit.Run())
+
+		cfg := &Config{}
+		cfg.setDefaults(sub, "")
+
+		// Resolve symlinks because TempDir on macOS sits under /var
+		// which is a symlink to /private/var. The data directory has
+		// not been created yet, so resolve its parent and join.
+		gotDir, gotName := filepath.Split(cfg.Options.DataDirectory)
+		gotEvalDir, err := filepath.EvalSymlinks(filepath.Clean(gotDir))
+		require.NoError(t, err)
+		gotEval := filepath.Join(gotEvalDir, gotName)
+
+		strayEval, err := filepath.EvalSymlinks(filepath.Join(parent, defaultDataDirectory))
+		require.NoError(t, err)
+		require.NotEqual(t, strayEval, gotEval, "must not adopt parent .tigerAgent")
+
+		subEval, err := filepath.EvalSymlinks(sub)
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(subEval, defaultDataDirectory), gotEval)
+	})
+}
+
+func TestConfig_configureProviders(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMap[string, ProviderConfig](),
+	}
+	cfg.Providers.Set("openai", ProviderConfig{
+		ID:      "openai",
+		APIKey:  "$OPENAI_API_KEY",
+		BaseURL: "https://api.openai.com/v1",
+		Models:  []ModelInfo{{ID: "test-model"}},
+	})
+	cfg.setDefaults("/tmp", "")
+	env := env.NewFromMap(map[string]string{
+		"OPENAI_API_KEY": "test-key",
+	})
+	resolver := NewShellVariableResolver(env)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+	require.NoError(t, err)
+	require.Equal(t, 1, cfg.Providers.Len())
+
+	// We want to make sure that we keep the configured API key as a placeholder
+	pc, _ := cfg.Providers.Get("openai")
+	require.Equal(t, "$OPENAI_API_KEY", pc.APIKey)
+}
+
+func TestConfig_configureProvidersWithOverride(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMap[string, ProviderConfig](),
+	}
+	cfg.Providers.Set("openai", ProviderConfig{
+		APIKey:  "xyz",
+		BaseURL: "https://api.openai.com/v2",
+		Models: []ModelInfo{
+			{
+				ID:   "test-model",
+				Name: "Updated",
+			},
+			{
+				ID: "another-model",
+			},
+		},
+	})
+	cfg.setDefaults("/tmp", "")
+
+	env := env.NewFromMap(map[string]string{
+		"OPENAI_API_KEY": "test-key",
+	})
+	resolver := NewShellVariableResolver(env)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+	require.NoError(t, err)
+	require.Equal(t, 1, cfg.Providers.Len())
+
+	// We want to make sure that we keep the configured API key as a placeholder
+	pc, _ := cfg.Providers.Get("openai")
+	require.Equal(t, "xyz", pc.APIKey)
+	require.Equal(t, "https://api.openai.com/v2", pc.BaseURL)
+	require.Len(t, pc.Models, 2)
+	require.Equal(t, "Updated", pc.Models[0].Name)
+}
+
+func TestConfig_configureProvidersWithNewProvider(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"custom": {
+				APIKey:  "xyz",
+				BaseURL: "https://api.someendpoint.com/v2",
+				Models: []ModelInfo{
+					{
+						ID: "test-model",
+					},
+				},
+			},
+			"openai": {
+				ID:      "openai",
+				APIKey:  "$OPENAI_API_KEY",
+				BaseURL: "https://api.openai.com/v1",
+				Models: []ModelInfo{
+					{
+						ID: "test-model",
+					},
+				},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+	env := env.NewFromMap(map[string]string{
+		"OPENAI_API_KEY": "test-key",
+	})
+	resolver := NewShellVariableResolver(env)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+	require.NoError(t, err)
+	// Should be two because both the custom and the openai provider are configured
+	require.Equal(t, cfg.Providers.Len(), 2)
+
+	// We want to make sure that we keep the configured API key as a placeholder
+	pc, _ := cfg.Providers.Get("custom")
+	require.Equal(t, "xyz", pc.APIKey)
+	// Make sure we set the ID correctly
+	require.Equal(t, "custom", pc.ID)
+	require.Equal(t, "https://api.someendpoint.com/v2", pc.BaseURL)
+	require.Len(t, pc.Models, 1)
+
+	_, ok := cfg.Providers.Get("openai")
+	require.True(t, ok, "OpenAI provider should still be present")
+}
+
+func TestConfig_configureProvidersBedrockWithCredentials(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"bedrock": {
+				ID:     "bedrock",
+				Models: []ModelInfo{{ID: "anthropic.claude-sonnet-4-20250514-v1:0"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+	env := env.NewFromMap(map[string]string{
+		"AWS_ACCESS_KEY_ID":     "test-key-id",
+		"AWS_SECRET_ACCESS_KEY": "test-secret-key",
+	})
+	resolver := NewShellVariableResolver(env)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+	require.NoError(t, err)
+	require.Equal(t, cfg.Providers.Len(), 1)
+
+	bedrockProvider, ok := cfg.Providers.Get("bedrock")
+	require.True(t, ok, "Bedrock provider should be present")
+	require.Len(t, bedrockProvider.Models, 1)
+	require.Equal(t, "anthropic.claude-sonnet-4-20250514-v1:0", bedrockProvider.Models[0].ID)
+}
+
+func TestConfig_configureProvidersBedrockWithoutCredentials(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"bedrock": {
+				ID:     "bedrock",
+				Models: []ModelInfo{{ID: "anthropic.claude-sonnet-4-20250514-v1:0"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+	env := env.NewFromMap(map[string]string{})
+	resolver := NewShellVariableResolver(env)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+	require.NoError(t, err)
+	// Provider should not be configured without credentials
+	require.Equal(t, cfg.Providers.Len(), 0)
+}
+
+func TestConfig_configureProvidersVertexAIWithCredentials(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"vertexai": {
+				ID:     "vertexai",
+				Models: []ModelInfo{{ID: "gemini-pro"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+	env := env.NewFromMap(map[string]string{
+		"VERTEXAI_PROJECT":  "test-project",
+		"VERTEXAI_LOCATION": "us-central1",
+	})
+	resolver := NewShellVariableResolver(env)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+	require.NoError(t, err)
+	require.Equal(t, cfg.Providers.Len(), 1)
+
+	vertexProvider, ok := cfg.Providers.Get("vertexai")
+	require.True(t, ok, "VertexAI provider should be present")
+	require.Len(t, vertexProvider.Models, 1)
+	require.Equal(t, "gemini-pro", vertexProvider.Models[0].ID)
+	require.Equal(t, "test-project", vertexProvider.ExtraParams["project"])
+	require.Equal(t, "us-central1", vertexProvider.ExtraParams["location"])
+}
+
+func TestConfig_configureProvidersVertexAIWithoutCredentials(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"vertexai": {
+				ID:     "vertexai",
+				Models: []ModelInfo{{ID: "gemini-pro"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+	env := env.NewFromMap(map[string]string{
+		"GOOGLE_GENAI_USE_VERTEXAI": "false",
+		"GOOGLE_CLOUD_PROJECT":      "test-project",
+		"GOOGLE_CLOUD_LOCATION":     "us-central1",
+	})
+	resolver := NewShellVariableResolver(env)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+	require.NoError(t, err)
+	// Provider should not be configured without proper credentials
+	require.Equal(t, cfg.Providers.Len(), 0)
+}
+
+func TestConfig_configureProvidersVertexAIMissingProject(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"vertexai": {
+				ID:     "vertexai",
+				Models: []ModelInfo{{ID: "gemini-pro"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+	env := env.NewFromMap(map[string]string{
+		"GOOGLE_GENAI_USE_VERTEXAI": "true",
+		"GOOGLE_CLOUD_LOCATION":     "us-central1",
+	})
+	resolver := NewShellVariableResolver(env)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+	require.NoError(t, err)
+	// Provider should not be configured without project
+	require.Equal(t, cfg.Providers.Len(), 0)
+}
+
+func TestConfig_configureProvidersSetProviderID(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"openai": {
+				ID:      "openai",
+				APIKey:  "$OPENAI_API_KEY",
+				BaseURL: "https://api.openai.com/v1",
+				Models:  []ModelInfo{{ID: "test-model"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+	env := env.NewFromMap(map[string]string{
+		"OPENAI_API_KEY": "test-key",
+	})
+	resolver := NewShellVariableResolver(env)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+	require.NoError(t, err)
+	require.Equal(t, cfg.Providers.Len(), 1)
+
+	// Provider ID should be set
+	pc, _ := cfg.Providers.Get("openai")
+	require.Equal(t, "openai", pc.ID)
+}
+
+func TestConfig_EnabledProviders(t *testing.T) {
+	t.Run("all providers enabled", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "key1",
+					Disable: false,
+				},
+				"anthropic": {
+					ID:      "anthropic",
+					APIKey:  "key2",
+					Disable: false,
+				},
+			}),
+		}
+
+		enabled := cfg.EnabledProviders()
+		require.Len(t, enabled, 2)
+	})
+
+	t.Run("some providers disabled", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "key1",
+					Disable: false,
+				},
+				"anthropic": {
+					ID:      "anthropic",
+					APIKey:  "key2",
+					Disable: true,
+				},
+			}),
+		}
+
+		enabled := cfg.EnabledProviders()
+		require.Len(t, enabled, 1)
+		require.Equal(t, "openai", enabled[0].ID)
+	})
+
+	t.Run("empty providers map", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMap[string, ProviderConfig](),
+		}
+
+		enabled := cfg.EnabledProviders()
+		require.Len(t, enabled, 0)
+	})
+}
+
+func TestConfig_IsConfigured(t *testing.T) {
+	t.Run("returns true when at least one provider is enabled", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "key1",
+					Disable: false,
+				},
+			}),
+		}
+
+		require.True(t, cfg.IsConfigured())
+	})
+
+	t.Run("returns false when no providers are configured", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMap[string, ProviderConfig](),
+		}
+
+		require.False(t, cfg.IsConfigured())
+	})
+
+	t.Run("returns false when all providers are disabled", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "key1",
+					Disable: true,
+				},
+				"anthropic": {
+					ID:      "anthropic",
+					APIKey:  "key2",
+					Disable: true,
+				},
+			}),
+		}
+
+		require.False(t, cfg.IsConfigured())
+	})
+}
+
+func TestConfig_setupAgentsWithNoDisabledTools(t *testing.T) {
+	cfg := &Config{
+		Options: &Options{
+			DisabledTools: []string{},
+		},
+	}
+
+	cfg.SetupAgents()
+	coderAgent, ok := cfg.Agents[AgentCoder]
+	require.True(t, ok)
+	assert.Equal(t, allToolNames(), coderAgent.AllowedTools)
+
+	taskAgent, ok := cfg.Agents[AgentTask]
+	require.True(t, ok)
+	assert.Equal(t, []string{"lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "grep", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+}
+
+func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
+	cfg := &Config{
+		Options: &Options{
+			DisabledTools: []string{
+				"edit",
+				"download",
+				"grep",
+			},
+		},
+	}
+
+	cfg.SetupAgents()
+	coderAgent, ok := cfg.Agents[AgentCoder]
+	require.True(t, ok)
+
+	assert.Equal(t, []string{"agent", "bash", "tigerAgent_info", "tigerAgent_logs", "job_output", "job_kill", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "fetch", "web_search", "agentic_fetch", "glob", "ls", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+
+	taskAgent, ok := cfg.Agents[AgentTask]
+	require.True(t, ok)
+	assert.Equal(t, []string{"lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+}
+
+func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
+	cfg := &Config{
+		Options: &Options{
+			DisabledTools: []string{
+				"glob",
+				"grep",
+				"ls",
+				"sourcegraph",
+				"view",
+			},
+		},
+	}
+
+	cfg.SetupAgents()
+	coderAgent, ok := cfg.Agents[AgentCoder]
+	require.True(t, ok)
+	assert.Equal(t, []string{"agent", "bash", "tigerAgent_info", "tigerAgent_logs", "job_output", "job_kill", "download", "edit", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "fetch", "web_search", "agentic_fetch", "todos", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+
+	taskAgent, ok := cfg.Agents[AgentTask]
+	require.True(t, ok)
+	assert.Len(t, taskAgent.AllowedTools, 3)
+}
+
+func TestConfig_configureProvidersWithDisabledProvider(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"openai": {
+				Disable: true,
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+
+	env := env.NewFromMap(map[string]string{
+		"OPENAI_API_KEY": "test-key",
+	})
+	resolver := NewShellVariableResolver(env)
+	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+	require.NoError(t, err)
+
+	// In the config-driven model, disabled providers are removed from the
+	// configured set entirely.
+	require.Equal(t, cfg.Providers.Len(), 0)
+	_, exists := cfg.Providers.Get("openai")
+	require.False(t, exists)
+}
+
+func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
+	t.Run("custom provider with missing API key is removed", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:  "test-key",
+					BaseURL: "https://api.custom.com/v1",
+					Models:  []ModelInfo{{ID: "test-model"}},
+				},
+				"openai": {
+					APIKey: "$MISSING",
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, cfg.Providers.Len(), 1)
+		_, exists := cfg.Providers.Get("custom")
+		require.True(t, exists)
+	})
+
+	t.Run("custom provider with missing BaseURL is kept (default endpoint applied)", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey: "test-key",
+					Models: []ModelInfo{{ID: "test-model"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, cfg.Providers.Len(), 1)
+		_, exists := cfg.Providers.Get("custom")
+		require.True(t, exists)
+	})
+
+	t.Run("custom provider with no models attempts discovery and is removed on failure", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:  "test-key",
+					BaseURL: "https://api.custom.com/v1",
+					Models:  []ModelInfo{},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		// Discovery fails (unreachable URL) so provider is removed.
+		require.Equal(t, 0, cfg.Providers.Len())
+		_, exists := cfg.Providers.Get("custom")
+		require.False(t, exists)
+	})
+
+	t.Run("custom provider with no models and discover_models:false is removed", func(t *testing.T) {
+		discoverFalse := false
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:             "test-key",
+					BaseURL:            "https://api.custom.com/v1",
+					Models:             []ModelInfo{},
+					AutoDiscoverModels: &discoverFalse,
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, 0, cfg.Providers.Len())
+		_, exists := cfg.Providers.Get("custom")
+		require.False(t, exists)
+	})
+
+	t.Run("custom provider with models and discover_models:true merges discovered models", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data": [
+				{"id": "existing-model", "object": "model"},
+				{"id": "discovered-model", "object": "model"}
+			]}`))
+		}))
+		defer server.Close()
+
+		discoverTrue := true
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:  "test-key",
+					BaseURL: server.URL + "/v1",
+					Models: []ModelInfo{
+						{ID: "existing-model", Name: "My Custom Name", ContextWindow: 200000},
+					},
+					AutoDiscoverModels: &discoverTrue,
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, 1, cfg.Providers.Len())
+		p, exists := cfg.Providers.Get("custom")
+		require.True(t, exists)
+		require.Len(t, p.Models, 2)
+
+		// User-specified model keeps its custom fields.
+		require.Equal(t, "existing-model", p.Models[0].ID)
+		require.Equal(t, "My Custom Name", p.Models[0].Name)
+		require.Equal(t, int64(200000), p.Models[0].ContextWindow)
+
+		// Discovered model is appended.
+		require.Equal(t, "discovered-model", p.Models[1].ID)
+	})
+
+	t.Run("custom provider with models and no discover_models uses only listed models", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:  "test-key",
+					BaseURL: "https://api.custom.com/v1",
+					Models: []ModelInfo{
+						{ID: "my-model", Name: "My Model"},
+					},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, 1, cfg.Providers.Len())
+		p, exists := cfg.Providers.Get("custom")
+		require.True(t, exists)
+		require.Len(t, p.Models, 1)
+		require.Equal(t, "my-model", p.Models[0].ID)
+	})
+
+	t.Run("custom provider with no models auto-discovers successfully", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data": [
+				{"id": "auto-model-a", "object": "model"},
+				{"id": "auto-model-b", "object": "model"}
+			]}`))
+		}))
+		defer server.Close()
+
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:  "test-key",
+					BaseURL: server.URL + "/v1",
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, 1, cfg.Providers.Len())
+		p, exists := cfg.Providers.Get("custom")
+		require.True(t, exists)
+		require.Len(t, p.Models, 2)
+		require.Equal(t, "auto-model-a", p.Models[0].ID)
+		require.Equal(t, "auto-model-b", p.Models[1].ID)
+	})
+
+	t.Run("custom provider with unsupported type is removed", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:   "test-key",
+					BaseURL:  "https://api.custom.com/v1",
+					Protocol: "unsupported",
+					Models:   []ModelInfo{{ID: "test-model"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, cfg.Providers.Len(), 0)
+		_, exists := cfg.Providers.Get("custom")
+		require.False(t, exists)
+	})
+
+	t.Run("valid custom provider is kept and ID is set", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:   "test-key",
+					BaseURL:  "https://api.custom.com/v1",
+					Protocol: ProtocolOpenAI,
+					Models:   []ModelInfo{{ID: "test-model"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, cfg.Providers.Len(), 1)
+		customProvider, exists := cfg.Providers.Get("custom")
+		require.True(t, exists)
+		require.Equal(t, "custom", customProvider.ID)
+		require.Equal(t, "test-key", customProvider.APIKey)
+		require.Equal(t, "https://api.custom.com/v1", customProvider.BaseURL)
+	})
+
+	t.Run("custom anthropic provider is supported", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom-anthropic": {
+					APIKey:   "test-key",
+					BaseURL:  "https://api.anthropic.com/v1",
+					Protocol: ProtocolAnthropic,
+					Models:   []ModelInfo{{ID: "claude-3-sonnet"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, cfg.Providers.Len(), 1)
+		customProvider, exists := cfg.Providers.Get("custom-anthropic")
+		require.True(t, exists)
+		require.Equal(t, "custom-anthropic", customProvider.ID)
+		require.Equal(t, "test-key", customProvider.APIKey)
+		require.Equal(t, "https://api.anthropic.com/v1", customProvider.BaseURL)
+		require.Equal(t, ProtocolAnthropic, customProvider.Protocol)
+	})
+
+	t.Run("disabled custom provider is removed", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:   "test-key",
+					BaseURL:  "https://api.custom.com/v1",
+					Protocol: ProtocolOpenAI,
+					Disable:  true,
+					Models:   []ModelInfo{{ID: "test-model"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, cfg.Providers.Len(), 0)
+		_, exists := cfg.Providers.Get("custom")
+		require.False(t, exists)
+	})
+}
+
+func TestConfig_configureProvidersEnhancedCredentialValidation(t *testing.T) {
+	t.Run("VertexAI provider removed when credentials missing with existing config", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"vertexai": {
+					BaseURL: "custom-url",
+					Models:  []ModelInfo{{ID: "gemini-pro"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{
+			"GOOGLE_GENAI_USE_VERTEXAI": "false",
+		})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, cfg.Providers.Len(), 0)
+		_, exists := cfg.Providers.Get("vertexai")
+		require.False(t, exists)
+	})
+
+	t.Run("Bedrock provider removed when AWS credentials missing with existing config", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"bedrock": {
+					BaseURL: "custom-url",
+					Models:  []ModelInfo{{ID: "anthropic.claude-sonnet-4-20250514-v1:0"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, cfg.Providers.Len(), 0)
+		_, exists := cfg.Providers.Get("bedrock")
+		require.False(t, exists)
+	})
+
+	t.Run("provider with missing API key but an explicit base URL is kept (self-hosted)", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					BaseURL: "http://127.0.0.1:1010/v1",
+					APIKey:  "$MISSING_API_KEY",
+					Models:  []ModelInfo{{ID: "test-model"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, cfg.Providers.Len(), 1)
+		_, exists := cfg.Providers.Get("openai")
+		require.True(t, exists)
+	})
+
+	t.Run("provider should still be added if the endpoint is missing the client will use default endpoints", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					BaseURL: "custom-url",
+					APIKey:  "$OPENAI_API_KEY",
+					Models:  []ModelInfo{{ID: "test-model"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{
+			"OPENAI_API_KEY": "test-key",
+		})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		require.Equal(t, cfg.Providers.Len(), 1)
+		_, exists := cfg.Providers.Get("openai")
+		require.True(t, exists)
+	})
+}
+
+func TestConfig_defaultModelSelection(t *testing.T) {
+	t.Run("default behavior uses the default models for given provider", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
+						},
+					},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		active, err := cfg.defaultActiveModel()
+		require.NoError(t, err)
+		require.Equal(t, "large-model", active.Model)
+		require.Equal(t, "openai", active.Provider)
+	})
+	t.Run("should error if no providers configured", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:     "openai",
+					APIKey: "$MISSING_KEY",
+					Models: []ModelInfo{
+						{
+							ID:               "large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
+						},
+					},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		_, err = cfg.defaultActiveModel()
+		require.Error(t, err)
+	})
+	t.Run("should not error if model is missing", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "not-large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
+						},
+					},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+		_, err = cfg.defaultActiveModel()
+		require.NoError(t, err)
+	})
+
+	t.Run("should configure the default models with a custom provider", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					ID:      "custom",
+					APIKey:  "test-key",
+					BaseURL: "https://api.custom.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "model",
+							DefaultMaxTokens: 600,
+						},
+					},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+		active, err := cfg.defaultActiveModel()
+		require.NoError(t, err)
+		require.Equal(t, "model", active.Model)
+		require.Equal(t, "custom", active.Provider)
+	})
+
+	t.Run("should fail if no model configured", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					ID:      "custom",
+					APIKey:  "test-key",
+					BaseURL: "https://api.custom.com/v1",
+					Models:  []ModelInfo{},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+		_, err = cfg.defaultActiveModel()
+		require.Error(t, err)
+	})
+	t.Run("should use the default provider first", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					ID:      "custom",
+					APIKey:  "test-key",
+					BaseURL: "https://api.custom.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "large-model",
+							DefaultMaxTokens: 1000,
+						},
+					},
+				},
+				"openai": {
+					ID:      "openai",
+					APIKey:  "set",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{
+							ID:               "large-model",
+							DefaultMaxTokens: 1000,
+						},
+						{
+							ID:               "small-model",
+							DefaultMaxTokens: 500,
+						},
+					},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+		active, err := cfg.defaultActiveModel()
+		require.NoError(t, err)
+		// The alphabetically-first enabled provider (custom) is used.
+		require.Equal(t, "large-model", active.Model)
+		require.Equal(t, "custom", active.Provider)
+	})
+}
+
+func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
+	t.Run("when enabled, ignores all default providers and requires full specification", func(t *testing.T) {
+		// User references openai but doesn't fully specify it (no base_url, no
+		// models). This should be rejected because disable_default_providers
+		// treats all providers as custom.
+		cfg := &Config{
+			Options: &Options{
+				DisableDefaultProviders: true,
+			},
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					APIKey: "$OPENAI_API_KEY",
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{
+			"OPENAI_API_KEY": "test-key",
+		})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.ErrorContains(t, err, "no custom providers")
+
+		// openai should NOT be present because it lacks base_url and models.
+		require.Equal(t, 0, cfg.Providers.Len())
+		_, exists := cfg.Providers.Get("openai")
+		require.False(t, exists, "openai should not be present without full specification")
+	})
+
+	t.Run("when enabled, fully specified providers work", func(t *testing.T) {
+		// User fully specifies their provider.
+		cfg := &Config{
+			Options: &Options{
+				DisableDefaultProviders: true,
+			},
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"my-llm": {
+					APIKey:  "$MY_API_KEY",
+					BaseURL: "https://my-llm.example.com/v1",
+					Models:  []ModelInfo{{ID: "my-model"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{
+			"MY_API_KEY":     "test-key",
+			"OPENAI_API_KEY": "test-key",
+		})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		// Only fully specified provider should be present.
+		require.Equal(t, 1, cfg.Providers.Len())
+		provider, exists := cfg.Providers.Get("my-llm")
+		require.True(t, exists, "my-llm should be present")
+		require.Equal(t, "https://my-llm.example.com/v1", provider.BaseURL)
+		require.Len(t, provider.Models, 1)
+
+		// Default openai should NOT be present.
+		_, exists = cfg.Providers.Get("openai")
+		require.False(t, exists, "openai should not be present")
+	})
+
+	t.Run("when disabled, includes all configured providers with valid credentials", func(t *testing.T) {
+		// User configures openai and anthropic, both API keys are available.
+		cfg := &Config{
+			Options: &Options{
+				DisableDefaultProviders: false,
+			},
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "$OPENAI_API_KEY",
+					BaseURL: "https://api.openai.com/v1",
+					Models:  []ModelInfo{{ID: "gpt-4"}},
+				},
+				"anthropic": {
+					ID:      "anthropic",
+					APIKey:  "$ANTHROPIC_API_KEY",
+					BaseURL: "https://api.anthropic.com/v1",
+					Models:  []ModelInfo{{ID: "claude-3"}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{
+			"OPENAI_API_KEY":    "test-key",
+			"ANTHROPIC_API_KEY": "test-key",
+		})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		// Both providers should be present.
+		require.Equal(t, 2, cfg.Providers.Len())
+		_, exists := cfg.Providers.Get("openai")
+		require.True(t, exists, "openai should be present")
+		_, exists = cfg.Providers.Get("anthropic")
+		require.True(t, exists, "anthropic should be present")
+	})
+
+	t.Run("when enabled, provider missing models attempts discovery but still triggers no-custom-providers error", func(t *testing.T) {
+		cfg := &Config{
+			Options: &Options{
+				DisableDefaultProviders: true,
+			},
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"my-llm": {
+					APIKey:  "test-key",
+					BaseURL: "https://my-llm.example.com/v1",
+					Models:  []ModelInfo{}, // No models.
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.ErrorContains(t, err, "no custom providers")
+
+		// Discovery fails (unreachable URL) so provider is removed.
+		require.Equal(t, 0, cfg.Providers.Len())
+	})
+
+	t.Run("when enabled, provider missing base_url is rejected", func(t *testing.T) {
+		cfg := &Config{
+			Options: &Options{
+				DisableDefaultProviders: true,
+			},
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"my-llm": {
+					APIKey: "test-key",
+					Models: []ModelInfo{{ID: "model"}},
+					// No BaseURL.
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.ErrorContains(t, err, "no custom providers")
+
+		// Provider should be rejected for missing base_url.
+		require.Equal(t, 0, cfg.Providers.Len())
+	})
+}
+
+func TestConfig_setDefaultsDisableDefaultProvidersEnvVar(t *testing.T) {
+	t.Run("sets option from environment variable", func(t *testing.T) {
+		t.Setenv("TIGERAGENT_DISABLE_DEFAULT_PROVIDERS", "true")
+
+		cfg := &Config{}
+		cfg.setDefaults("/tmp", "")
+
+		require.True(t, cfg.Options.DisableDefaultProviders)
+	})
+
+	t.Run("does not override when env var is not set", func(t *testing.T) {
+		cfg := &Config{
+			Options: &Options{
+				DisableDefaultProviders: true,
+			},
+		}
+		cfg.setDefaults("/tmp", "")
+
+		require.True(t, cfg.Options.DisableDefaultProviders)
+	})
+}
+
+func TestConfig_configureSelectedModels(t *testing.T) {
+	t.Run("reload mode should not persist fallback defaults", func(t *testing.T) {
+		dir := t.TempDir()
+		globalPath := filepath.Join(dir, "tigerAgent.json")
+		require.NoError(t, os.WriteFile(globalPath, []byte(`{"model":{"provider":"ghost","model":"missing"}}`), 0o600))
+
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{ID: "large-model", DefaultMaxTokens: 1000},
+						{ID: "small-model", DefaultMaxTokens: 500},
+					},
+				},
+			}),
+			ActiveModel: SelectedModel{Provider: "ghost", Model: "missing"},
+		}
+		cfg.setDefaults(dir, "")
+		store := &ConfigStore{config: cfg, globalDataPath: globalPath}
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), store, env, resolver)
+		require.NoError(t, err)
+
+		resolved, fallback, resolveErr := resolveActiveModel(cfg)
+		require.NoError(t, resolveErr)
+		cfg.ActiveModel = resolved
+
+		// In-memory falls back to default.
+		require.True(t, fallback)
+		require.Equal(t, "openai", cfg.ActiveModel.Provider)
+		require.Equal(t, "large-model", cfg.ActiveModel.Model)
+
+		// Disk remains unchanged (resolveActiveModel never persists).
+		data, readErr := os.ReadFile(globalPath)
+		require.NoError(t, readErr)
+		require.Contains(t, string(data), `"provider":"ghost"`)
+		require.Contains(t, string(data), `"model":"missing"`)
+	})
+	t.Run("should override defaults", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{ID: "larger-model", DefaultMaxTokens: 2000},
+						{ID: "large-model", DefaultMaxTokens: 1000},
+						{ID: "small-model", DefaultMaxTokens: 500},
+					},
+				},
+			}),
+			ActiveModel: SelectedModel{Provider: "openai", Model: "larger-model"},
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		resolved, fallback, resolveErr := resolveActiveModel(cfg)
+		require.NoError(t, resolveErr)
+		require.False(t, fallback)
+		cfg.ActiveModel = resolved
+		require.Equal(t, "larger-model", cfg.ActiveModel.Model)
+		require.Equal(t, "openai", cfg.ActiveModel.Provider)
+	})
+	t.Run("should be possible to use multiple providers", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{ID: "large-model", DefaultMaxTokens: 1000},
+						{ID: "small-model", DefaultMaxTokens: 500},
+					},
+				},
+				"zanthropic": {
+					ID:      "zanthropic",
+					APIKey:  "abc",
+					BaseURL: "https://api.anthropic.com/v1",
+					Models: []ModelInfo{
+						{ID: "a-large-model", DefaultMaxTokens: 1000},
+						{ID: "a-small-model", DefaultMaxTokens: 200},
+					},
+				},
+			}),
+			ActiveModel: SelectedModel{Provider: "zanthropic", Model: "a-small-model"},
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
+		require.NoError(t, err)
+
+		resolved, fallback, resolveErr := resolveActiveModel(cfg)
+		require.NoError(t, resolveErr)
+		require.False(t, fallback)
+		cfg.ActiveModel = resolved
+		require.Equal(t, "a-small-model", cfg.ActiveModel.Model)
+		require.Equal(t, "zanthropic", cfg.ActiveModel.Provider)
+	})
+
+	t.Run("resolve and persist fallback under writeMu does not deadlock", func(t *testing.T) {
+		dir := t.TempDir()
+		globalPath := filepath.Join(dir, "tigerAgent.json")
+		require.NoError(t, os.WriteFile(globalPath, []byte(`{}`), 0o600))
+
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {
+					ID:      "openai",
+					APIKey:  "abc",
+					BaseURL: "https://api.openai.com/v1",
+					Models: []ModelInfo{
+						{ID: "large-model", DefaultMaxTokens: 1000},
+						{ID: "small-model", DefaultMaxTokens: 500},
+					},
+				},
+			}),
+			ActiveModel: SelectedModel{Provider: "openai", Model: "this-model-does-not-exist"},
+		}
+		cfg.setDefaults(dir, "")
+		store := &ConfigStore{config: cfg, globalDataPath: globalPath}
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), store, env, resolver)
+		require.NoError(t, err)
+
+		// Simulate the Load path: resolve (pure), then persist fallbacks
+		// under writeMu using updateLocked.
+		done := make(chan error, 1)
+		go func() {
+			resolved, fallback, resolveErr := resolveActiveModel(cfg)
+			if resolveErr != nil {
+				done <- resolveErr
+				return
+			}
+			cfg.ActiveModel = resolved
+
+			store.writeMu.Lock()
+			defer store.writeMu.Unlock()
+			if fallback {
+				if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
+					return store.updateActiveModelFields(c, resolved)
+				}); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+			// Should have fallen back to defaults (resolves to the
+			// provider's first model).
+			require.Equal(t, "large-model", cfg.ActiveModel.Model)
+		case <-time.After(5 * time.Second):
+			t.Fatal("resolve + persist deadlocked under writeMu")
+		}
+	})
+}
+
+// TestConfig_configureProviders_ProviderHeaderResolveError verifies
+// that a failing $(cmd) in a provider header fails the provider load
+// with a clear message that names the offending header.
+func TestConfig_configureProviders_ProviderHeaderResolveError(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"openai": {
+				APIKey:  "$OPENAI_API_KEY",
+				BaseURL: "https://api.openai.com/v1",
+				Models:  []ModelInfo{{ID: "test-model"}},
+				ExtraHeaders: map[string]string{
+					// Failing $(...) — inner command exits 1. Must
+					// propagate as an error, not a silent truncation.
+					"X-Broken": "$(false)",
+				},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+
+	testEnv := env.NewFromMap(map[string]string{
+		"OPENAI_API_KEY": "test-key",
+		"PATH":           os.Getenv("PATH"),
+	})
+	resolver := NewShellVariableResolver(testEnv)
+
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
+	require.Error(t, err, "failing $(cmd) in a header must fail the provider load")
+	require.Contains(t, err.Error(), "X-Broken", "error must name the offending header")
+}
+
+// TestConfig_configureProviders_ConfigDefaultWithUnsetVarLoads
+// verifies that a config-style default header like
+// "OpenAI-Organization": "$OPENAI_ORG_ID" loads cleanly under lenient
+// nounset (unset → "" → header dropped), and does not fail the load
+// or leave the literal template on the wire.
+func TestConfig_configureProviders_ConfigDefaultWithUnsetVarLoads(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"openai": {
+				APIKey:  "$OPENAI_API_KEY",
+				BaseURL: "https://api.openai.com/v1",
+				Models:  []ModelInfo{{ID: "test-model"}},
+				ExtraHeaders: map[string]string{
+					"OpenAI-Organization": "$OPENAI_ORG_ID",
+				},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+
+	testEnv := env.NewFromMap(map[string]string{
+		"OPENAI_API_KEY": "test-key",
+		"PATH":           os.Getenv("PATH"),
+	})
+	resolver := NewShellVariableResolver(testEnv)
+
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
+	require.NoError(t, err, "optional env-gated header must not fail the load")
+
+	pc, ok := cfg.Providers.Get("openai")
+	require.True(t, ok, "openai provider must still be configured")
+	_, present := pc.ExtraHeaders["OpenAI-Organization"]
+	require.False(t, present, "header whose value resolves to empty must be absent")
+}
+
+// TestConfig_configureProviders_LiteralEmptyHeaderDropped pins design
+// decision for the literal case: a user-authored
+// "X-Custom": "" in extra_headers is absent from the resolved map.
+func TestConfig_configureProviders_LiteralEmptyHeaderDropped(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"my-llm": {
+				APIKey:   "test-key",
+				BaseURL:  "https://my-llm.example.com/v1",
+				Protocol: ProtocolOpenAI,
+				Models:   []ModelInfo{{ID: "m"}},
+				ExtraHeaders: map[string]string{
+					"X-Custom": "",
+					"X-Kept":   "present",
+				},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+
+	testEnv := env.NewFromMap(map[string]string{
+		"PATH": os.Getenv("PATH"),
+	})
+	resolver := NewShellVariableResolver(testEnv)
+
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
+	require.NoError(t, err)
+
+	pc, ok := cfg.Providers.Get("my-llm")
+	require.True(t, ok)
+	_, present := pc.ExtraHeaders["X-Custom"]
+	require.False(t, present, "literal empty-string header must be dropped")
+	require.Equal(t, "present", pc.ExtraHeaders["X-Kept"])
+}
+
+// TestConfig_configureProviders_EchoEmptyHeaderDropped pins design
+// decision for the non-failing empty case: $(echo) exits 0 with
+// empty output, resolves cleanly to "", and must be dropped the same
+// way an unset bare $VAR is.
+func TestConfig_configureProviders_EchoEmptyHeaderDropped(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"openai": {
+				APIKey:  "$OPENAI_API_KEY",
+				BaseURL: "https://api.openai.com/v1",
+				Models:  []ModelInfo{{ID: "test-model"}},
+				ExtraHeaders: map[string]string{
+					"X-Empty": "$(echo)",
+					"X-Kept":  "present",
+				},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+
+	testEnv := env.NewFromMap(map[string]string{
+		"OPENAI_API_KEY": "test-key",
+		"PATH":           os.Getenv("PATH"),
+	})
+	resolver := NewShellVariableResolver(testEnv)
+
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
+	require.NoError(t, err)
+
+	pc, ok := cfg.Providers.Get("openai")
+	require.True(t, ok)
+	_, present := pc.ExtraHeaders["X-Empty"]
+	require.False(t, present, "$(echo) → empty → header must be dropped")
+	require.Equal(t, "present", pc.ExtraHeaders["X-Kept"])
+}
+
+// TestConfig_configureProviders_UnsetAPIKeySkipsProvider verifies that
+// under the lenient-nounset shell resolver, $UNSET_API_KEY expands to
+// ("", nil) rather than ("", err), and the existing
+// `v == "" || err != nil` skip path still drops the provider.
+func TestConfig_configureProviders_UnsetAPIKeySkipsProvider(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"openai": {
+				APIKey: "$SOMETHING_UNSET",
+				Models: []ModelInfo{{ID: "test-model"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+
+	testEnv := env.NewFromMap(map[string]string{
+		"PATH": os.Getenv("PATH"),
+	})
+	resolver := NewShellVariableResolver(testEnv)
+
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
+	require.NoError(t, err, "skip path must not surface as a load error")
+
+	require.Equal(t, 0, cfg.Providers.Len(), "provider with unset API key and no base URL must be skipped")
+	_, exists := cfg.Providers.Get("openai")
+	require.False(t, exists)
+}
+
+// TestConfig_configureProviders_KeylessWithBaseURLKept verifies that a
+// self-hosted / local OpenAI-compatible endpoint (custom base URL, no API
+// key) is retained rather than dropped. This is the common pattern for
+// pointing tigerAgent at a local llama.cpp / ollama / vLLM server.
+func TestConfig_configureProviders_KeylessWithBaseURLKept(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"local": {
+				Protocol: ProtocolOpenAICompat,
+				BaseURL:  "http://127.0.0.1:1010/v1",
+				Models:   []ModelInfo{{ID: "local-model"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+
+	testEnv := env.NewFromMap(map[string]string{
+		"PATH": os.Getenv("PATH"),
+	})
+	resolver := NewShellVariableResolver(testEnv)
+
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
+	require.NoError(t, err)
+
+	require.Equal(t, 1, cfg.Providers.Len(), "keyless provider with a base URL must be kept")
+	_, exists := cfg.Providers.Get("local")
+	require.True(t, exists)
+}
+
+// TestConfig_configureProviders_FailingAPIKeyCmdSkipsProvider pins
+// that the two failure modes for APIKey — ("", nil) from an unset var
+// under lenient nounset and ("", err) from a failing $(cmd) — are
+// equivalent for the skip outcome.
+func TestConfig_configureProviders_FailingAPIKeyCmdSkipsProvider(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"openai": {
+				APIKey: "$(false)",
+				Models: []ModelInfo{{ID: "test-model"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+
+	testEnv := env.NewFromMap(map[string]string{
+		"PATH": os.Getenv("PATH"),
+	})
+	resolver := NewShellVariableResolver(testEnv)
+
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
+	require.NoError(t, err, "failing $(cmd) in API key must skip provider, not fail load")
+
+	require.Equal(t, 0, cfg.Providers.Len(), "provider with failing $(cmd) API key and no base URL must be skipped")
+	_, exists := cfg.Providers.Get("openai")
+	require.False(t, exists)
+}
+
+// TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider pins
+// the same contract on the Azure path — APIEndpoint is
+// the field that gates Azure and goes through the same
+// `v == "" || err != nil` skip check.
+func TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider(t *testing.T) {
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"azure": {
+				ID:      "azure",
+				APIKey:  "test-key",
+				BaseURL: "",
+				Models:  []ModelInfo{{ID: "test-model"}},
+			},
+		}),
+	}
+	cfg.setDefaults("/tmp", "")
+
+	testEnv := env.NewFromMap(map[string]string{
+		"PATH": os.Getenv("PATH"),
+	})
+	resolver := NewShellVariableResolver(testEnv)
+
+	err := cfg.configureProviders(context.Background(), testStore(cfg), testEnv, resolver)
+	require.NoError(t, err)
+
+	require.Equal(t, 0, cfg.Providers.Len(), "azure provider with unset endpoint must be skipped")
+	_, exists := cfg.Providers.Get("azure")
+	require.False(t, exists)
+}
+
+// ---------------------------------------------------------------------------
+// options.work_directories 只保留一端（ADM config.json 的 agent_workdirs）
+//
+// tigerAgent.json 里的 options.work_directories 是早期从 projects.json 迁移进来的
+// 历史副本，Go 与前端都不读取，只有 Rust 侧 agent_workdirs 才是工作目录的
+// 唯一数据源。启动时应把残留字段清掉，避免两份数据不一致。
+// ---------------------------------------------------------------------------
+
+func TestRemoveLegacyWorkDirectories_DeletesField(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tigerAgent.json")
+	initial := `{
+  "agent_proxy": {"enabled": true, "url": "http://127.0.0.1:10809"},
+  "options": {
+    "tui": {"compact_mode": true},
+    "work_directories": [
+      {"path": "F:\\proj\\a", "is_default": true},
+      {"path": "F:\\proj\\b"}
+    ]
+  },
+  "providers": {"local": {"name": "Local"}}
+}`
+	require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+
+	t.Setenv("TIGERAGENT_GLOBAL_DATA", dir)
+	removeLegacyWorkDirectories()
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	// 历史字段必须消失
+	require.False(t, gjson.GetBytes(data, "options.work_directories").Exists(),
+		"options.work_directories 必须被清除")
+
+	// 其它字段一个都不能动
+	require.True(t, gjson.GetBytes(data, "agent_proxy.enabled").Bool(), "agent_proxy 必须保留")
+	require.Equal(t, "http://127.0.0.1:10809", gjson.GetBytes(data, "agent_proxy.url").String())
+	require.True(t, gjson.GetBytes(data, "options.tui.compact_mode").Bool(), "options.tui 必须保留")
+	require.Equal(t, "Local", gjson.GetBytes(data, "providers.local.name").String(), "providers 必须保留")
+}
+
+func TestRemoveLegacyWorkDirectories_NoOpWhenAbsent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tigerAgent.json")
+	initial := `{"options": {"tui": {"compact_mode": true}}}`
+	require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+
+	t.Setenv("TIGERAGENT_GLOBAL_DATA", dir)
+	removeLegacyWorkDirectories()
+
+	// 无历史字段时不得改动文件
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.JSONEq(t, initial, string(data), "字段不存在时应保持原样")
+}
+
+func TestRemoveLegacyWorkDirectories_NoOpWhenFileMissing(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TIGERAGENT_GLOBAL_DATA", dir)
+
+	// 配置文件不存在时不能创建文件，也不能 panic
+	removeLegacyWorkDirectories()
+
+	_, err := os.Stat(filepath.Join(dir, "tigerAgent.json"))
+	require.True(t, os.IsNotExist(err), "配置文件不存在时不应被创建")
+}

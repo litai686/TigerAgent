@@ -1,0 +1,1004 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tigerAgent/tigerAgent/internal/config/config",
+  "$ref": "#/$defs/Config",
+  "$defs": {
+    "AgentProxyConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "enabled",
+        "url"
+      ]
+    },
+    "Attribution": {
+      "properties": {
+        "trailer_style": {
+          "type": "string",
+          "enum": [
+            "none",
+            "co-authored-by",
+            "assisted-by"
+          ],
+          "description": "Style of attribution trailer to add to commits",
+          "default": "assisted-by"
+        },
+        "co_authored_by": {
+          "type": "boolean",
+          "description": "Deprecated: use trailer_style instead",
+          "deprecated": true
+        },
+        "generated_with": {
+          "type": "boolean",
+          "description": "Add Generated with tigerAgent line to commit messages and issues and PRs",
+          "default": true
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Completions": {
+      "properties": {
+        "max_depth": {
+          "type": "integer",
+          "description": "Maximum depth for the ls tool",
+          "default": 0,
+          "examples": [
+            10
+          ]
+        },
+        "max_items": {
+          "type": "integer",
+          "description": "Maximum number of items to return for the ls tool",
+          "default": 1000,
+          "examples": [
+            100
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Config": {
+      "properties": {
+        "$schema": {
+          "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/SelectedModel",
+          "description": "The active model used for all agent work"
+        },
+        "agent_vision_model": {
+          "$ref": "#/$defs/SelectedModel",
+          "description": "The multimodal model used to recognize images for text-only main models"
+        },
+        "providers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProviderConfig"
+          },
+          "type": "object",
+          "description": "AI provider configurations"
+        },
+        "mcp": {
+          "$ref": "#/$defs/MCPs",
+          "description": "Model Context Protocol server configurations"
+        },
+        "lsp": {
+          "$ref": "#/$defs/LSPs",
+          "description": "Language Server Protocol configurations"
+        },
+        "options": {
+          "$ref": "#/$defs/Options",
+          "description": "General application options"
+        },
+        "permissions": {
+          "$ref": "#/$defs/Permissions",
+          "description": "Permission settings for tool usage"
+        },
+        "tools": {
+          "$ref": "#/$defs/Tools",
+          "description": "Tool configurations"
+        },
+        "hooks": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/HookConfig"
+            },
+            "type": "array"
+          },
+          "type": "object",
+          "description": "User-defined shell commands that fire on hook events (e.g. PreToolUse)"
+        },
+        "agent_proxy": {
+          "$ref": "#/$defs/AgentProxyConfig"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "HookConfig": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Friendly display name shown in the TUI for this hook"
+        },
+        "matcher": {
+          "type": "string",
+          "description": "Regex pattern tested against the tool name. Empty means match all tools."
+        },
+        "command": {
+          "type": "string",
+          "description": "Shell command to execute when the hook fires"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds for the hook command",
+          "default": 30
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "LSPConfig": {
+      "properties": {
+        "disabled": {
+          "type": "boolean",
+          "description": "Whether this LSP server is disabled",
+          "default": false
+        },
+        "command": {
+          "type": "string",
+          "description": "Command to execute for the LSP server",
+          "examples": [
+            "gopls"
+          ]
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Arguments to pass to the LSP server command"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Environment variables to set to the LSP server command"
+        },
+        "filetypes": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "go",
+              "mod",
+              "rs",
+              "c",
+              "js",
+              "ts"
+            ]
+          },
+          "type": "array",
+          "description": "File types this LSP server handles"
+        },
+        "root_markers": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "go.mod",
+              "package.json",
+              "Cargo.toml"
+            ]
+          },
+          "type": "array",
+          "description": "Files or directories that indicate the project root"
+        },
+        "init_options": {
+          "type": "object",
+          "description": "Initialization options passed to the LSP server during initialize request"
+        },
+        "options": {
+          "type": "object",
+          "description": "LSP server-specific settings passed during initialization"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds for LSP server initialization",
+          "default": 30,
+          "examples": [
+            60,
+            120
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "LSPs": {
+      "additionalProperties": {
+        "$ref": "#/$defs/LSPConfig"
+      },
+      "type": "object"
+    },
+    "MCPConfig": {
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Command to execute for stdio MCP servers",
+          "examples": [
+            "npx"
+          ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Environment variables to set for the MCP server"
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Arguments to pass to the MCP server command"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "stdio",
+            "sse",
+            "http"
+          ],
+          "description": "Type of MCP connection",
+          "default": "stdio"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "URL for HTTP or SSE MCP servers",
+          "examples": [
+            "http://localhost:3000/mcp"
+          ]
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "Whether this MCP server is disabled",
+          "default": false
+        },
+        "disabled_tools": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "get-library-doc"
+            ]
+          },
+          "type": "array",
+          "description": "List of tools from this MCP server to disable"
+        },
+        "enabled_tools": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "get-library-doc"
+            ]
+          },
+          "type": "array",
+          "description": "Allow list of tools from this MCP server"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds for MCP server connections",
+          "default": 10,
+          "examples": [
+            30,
+            60,
+            120
+          ]
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "HTTP headers for HTTP/SSE MCP servers"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "type"
+      ]
+    },
+    "MCPs": {
+      "additionalProperties": {
+        "$ref": "#/$defs/MCPConfig"
+      },
+      "type": "object"
+    },
+    "ModelInfo": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ctx_size": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        },
+        "provider_max_output_tokens": {
+          "type": "integer"
+        },
+        "default_reasoning_effort": {
+          "type": "string"
+        },
+        "reasoning_levels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "supports_images": {
+          "type": "boolean"
+        },
+        "can_reason": {
+          "type": "boolean"
+        },
+        "cost_per_1m_in": {
+          "type": "number"
+        },
+        "cost_per_1m_out": {
+          "type": "number"
+        },
+        "cost_per_1m_in_cached": {
+          "type": "number"
+        },
+        "cost_per_1m_out_cached": {
+          "type": "number"
+        },
+        "options": {
+          "$ref": "#/$defs/ModelInfoOptions"
+        },
+        "context_window": {
+          "type": "integer",
+          "description": "Deprecated: use ctx_size"
+        },
+        "default_max_tokens": {
+          "type": "integer",
+          "description": "Deprecated: use output_tokens"
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "description": "Deprecated: use provider_max_output_tokens"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "id"
+      ]
+    },
+    "ModelInfoOptions": {
+      "properties": {
+        "provider_options": {
+          "type": "object"
+        },
+        "temperature": {
+          "type": "number"
+        },
+        "top_p": {
+          "type": "number"
+        },
+        "top_k": {
+          "type": "integer"
+        },
+        "frequency_penalty": {
+          "type": "number"
+        },
+        "presence_penalty": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Options": {
+      "properties": {
+        "context_paths": {
+          "items": {
+            "type": "string",
+            "examples": [
+              ".cursorrules",
+              "TIGERAGENT.md"
+            ]
+          },
+          "type": "array",
+          "description": "Paths to files containing context information for the AI"
+        },
+        "global_context_paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Paths to files containing global context information for the AI",
+          "default": [
+            "~/.config/tigerAgent/TIGERAGENT.md",
+            "~/.config/AGENTS.md"
+          ]
+        },
+        "skills_paths": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "~/.config/tigerAgent/skills",
+              "./skills"
+            ]
+          },
+          "type": "array",
+          "description": "Paths to directories containing Agent Skills (folders with SKILL.md files)"
+        },
+        "tui": {
+          "$ref": "#/$defs/TUIOptions",
+          "description": "Terminal user interface options"
+        },
+        "debug": {
+          "type": "boolean",
+          "description": "Enable debug logging",
+          "default": false
+        },
+        "debug_lsp": {
+          "type": "boolean",
+          "description": "Enable debug logging for LSP servers",
+          "default": false
+        },
+        "disable_narrative_stop_retry": {
+          "type": "boolean",
+          "description": "Disable the narrative-stop retry that re-prompts small/local models which stop with text but no tool calls. Default false (enabled)",
+          "default": false
+        },
+        "max_narrative_stop_retries": {
+          "type": "integer",
+          "description": "Max times to retry a narrative stop before accepting it. Default 2",
+          "default": 2
+        },
+        "data_directory": {
+          "type": "string",
+          "description": "Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.",
+          "default": ".tigerAgent",
+          "examples": [
+            ".tigerAgent"
+          ]
+        },
+        "disabled_tools": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "bash",
+              "sourcegraph"
+            ]
+          },
+          "type": "array",
+          "description": "List of built-in tools to disable and hide from the agent"
+        },
+        "disable_default_providers": {
+          "type": "boolean",
+          "description": "Ignore all default/embedded providers. When enabled, providers must be fully specified in the config file with base_url, models, and api_key - no merging with defaults occurs",
+          "default": false
+        },
+        "attribution": {
+          "$ref": "#/$defs/Attribution",
+          "description": "Attribution settings for generated content"
+        },
+        "disable_metrics": {
+          "type": "boolean",
+          "description": "Disable sending metrics",
+          "default": false
+        },
+        "initialize_as": {
+          "type": "string",
+          "description": "Name of the context file to create/update during project initialization",
+          "default": "AGENTS.md",
+          "examples": [
+            "AGENTS.md",
+            "TIGERAGENT.md",
+            "CLAUDE.md",
+            "docs/LLMs.md"
+          ]
+        },
+        "auto_lsp": {
+          "type": "boolean",
+          "description": "Automatically setup LSPs based on root markers",
+          "default": true
+        },
+        "progress": {
+          "type": "boolean",
+          "description": "Show indeterminate progress updates during long operations",
+          "default": true
+        },
+        "disable_notifications": {
+          "type": "boolean",
+          "description": "Deprecated: Use notification_style instead. Disable desktop notifications",
+          "default": false
+        },
+        "notification_style": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "native",
+            "osc",
+            "bell",
+            "disabled"
+          ],
+          "description": "Notification style to use. Options: auto (default)",
+          "default": "auto"
+        },
+        "disabled_skills": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "tigerAgent-config"
+            ]
+          },
+          "type": "array",
+          "description": "List of skill names to disable and hide from the agent"
+        },
+        "bash_allow_all": {
+          "type": "boolean",
+          "description": "Disable the bash command deny-list so privileged and package-manager commands (sudo, apt, systemctl, curl, ...) can be executed. Only enable this on machines and projects you trust.",
+          "default": false
+        },
+        "fact_block": {
+          "type": "boolean",
+          "description": "Pin a deterministic [Session Facts] block onto summaries (files touched, commits, archived entry refs). Extracted from the message stream, never written by the model. Default true",
+          "default": true
+        },
+        "fact_block_read": {
+          "type": "boolean",
+          "description": "Include the Read category in the [Session Facts] block. Off by default: lowest signal and the longest list",
+          "default": false
+        },
+        "project_memory_sync": {
+          "type": "boolean",
+          "description": "Sync durable constraints and decisions into the cross-session project memory during compaction. Existing entries stay injected when disabled. Default true",
+          "default": true
+        },
+        "max_summarize_tokens": {
+          "type": "integer",
+          "description": "Compaction threshold in tokens (system prompt + tool schemas + history). 0 derives it from the context window (62% at or below 64k",
+          "default": 0
+        },
+        "project_tree_depth": {
+          "type": "integer",
+          "description": "Directory depth of the \u003cproject_structure\u003e file-tree snapshot injected into the system prompt (fixed per-request cost). 0 uses the default of 2; values are clamped to 1-8",
+          "default": 2
+        },
+        "undo_checkpoints": {
+          "type": "integer",
+          "description": "Number of per-turn undo snapshots kept per session (file-level undo reach). 0 uses the default of 10; values above 100 are clamped. Each snapshot is a full working-tree git commit",
+          "default": 10
+        },
+        "server": {
+          "$ref": "#/$defs/ServerOptions",
+          "description": "Transport security for server mode (tcp:// only): TLS 1.3 with Ed25519 mutual authentication"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Permissions": {
+      "properties": {
+        "allowed_tools": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "bash",
+              "view"
+            ]
+          },
+          "type": "array",
+          "description": "List of tools that don't require permission prompts"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "ProviderConfig": {
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique identifier for the provider",
+          "examples": [
+            "openai"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable name for the provider",
+          "examples": [
+            "OpenAI"
+          ]
+        },
+        "base_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Base URL for the provider's API",
+          "examples": [
+            "https://api.openai.com/v1"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "openai",
+            "openai-compat",
+            "anthropic",
+            "google",
+            "google-vertex",
+            "bedrock",
+            "openrouter",
+            "vercel",
+            "azure",
+            "litellm",
+            "llamacpp",
+            "lmstudio",
+            "ollama",
+            "omlx"
+          ],
+          "description": "Provider protocol that determines the API format",
+          "default": "openai-compat"
+        },
+        "api_key": {
+          "type": "string",
+          "description": "API key for authentication with the provider",
+          "examples": [
+            "$OPENAI_API_KEY"
+          ]
+        },
+        "disable": {
+          "type": "boolean",
+          "description": "Whether this provider is disabled",
+          "default": false
+        },
+        "system_prompt_prefix": {
+          "type": "string",
+          "description": "Custom prefix to add to system prompts for this provider"
+        },
+        "extra_headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Additional HTTP headers to send with requests"
+        },
+        "extra_body": {
+          "type": "object",
+          "description": "Additional fields to include in request bodies, only works with openai-compatible providers"
+        },
+        "provider_options": {
+          "type": "object",
+          "description": "Additional provider-specific options for this provider"
+        },
+        "flat_rate": {
+          "type": "boolean",
+          "description": "Flat-rate mode for this provider"
+        },
+        "discover_models": {
+          "type": "boolean",
+          "description": "Auto-discover models from /v1/models endpoint. When true with existing models they are merged (yours win)",
+          "default": true
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelInfo"
+          },
+          "type": "array",
+          "description": "List of models available from this provider"
+        },
+        "default_small_model": {
+          "type": "string",
+          "description": "Model ID to use as the small model when the user has not pinned one"
+        },
+        "default_large_model": {
+          "type": "string",
+          "description": "Model ID to use as the large model when the user has not pinned one"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "SelectedModel": {
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "The model ID as used by the provider API",
+          "examples": [
+            "gpt-4o"
+          ]
+        },
+        "provider": {
+          "type": "string",
+          "description": "The model provider ID that matches a key in the providers config",
+          "examples": [
+            "openai"
+          ]
+        },
+        "reasoning_effort": {
+          "type": "string",
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "off"
+          ],
+          "description": "Reasoning effort level for OpenAI models that support it; none and off disable thinking when supported"
+        },
+        "think": {
+          "type": "boolean",
+          "description": "Enable thinking mode for Anthropic models that support reasoning"
+        },
+        "thinking": {
+          "$ref": "#/$defs/ThinkingConfig",
+          "description": "OpenAI-compatible thinking mode configuration"
+        },
+        "temperature": {
+          "type": "number",
+          "maximum": 1,
+          "minimum": 0,
+          "description": "Sampling temperature",
+          "examples": [
+            0.7
+          ]
+        },
+        "top_p": {
+          "type": "number",
+          "maximum": 1,
+          "minimum": 0,
+          "description": "Top-p (nucleus) sampling parameter",
+          "examples": [
+            0.9
+          ]
+        },
+        "top_k": {
+          "type": "integer",
+          "description": "Top-k sampling parameter"
+        },
+        "frequency_penalty": {
+          "type": "number",
+          "description": "Frequency penalty to reduce repetition"
+        },
+        "presence_penalty": {
+          "type": "number",
+          "description": "Presence penalty to increase topic diversity"
+        },
+        "provider_options": {
+          "type": "object",
+          "description": "Additional provider-specific options for the model"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "model",
+        "provider"
+      ]
+    },
+    "ServerOptions": {
+      "properties": {
+        "tls": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "description": "TLS mode for the server transport: auto (on for tcp",
+          "default": "auto"
+        },
+        "cert_file": {
+          "type": "string",
+          "description": "Server certificate file (PEM or DER). Requires key_file"
+        },
+        "key_file": {
+          "type": "string",
+          "description": "Server private key file (PKCS#8 PEM or DER). Requires cert_file"
+        },
+        "cert_validity_days": {
+          "type": "integer",
+          "description": "Lifetime of the self-signed server certificate in days",
+          "default": 3650
+        },
+        "client_auth": {
+          "type": "string",
+          "enum": [
+            "mtls",
+            "none"
+          ],
+          "description": "Client authentication mode: mtls requires a paired Ed25519 client certificate; none disables client authentication",
+          "default": "mtls"
+        },
+        "pinned_clients": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "sha256:3q2-7wq0kKz0Yb6N..."
+            ]
+          },
+          "type": "array",
+          "description": "Client SPKI fingerprints to pre-approve (merged with clients.json)"
+        },
+        "pair_window": {
+          "type": "string",
+          "description": "Pairing window duration at startup (e.g. 5m). Empty disables it",
+          "examples": [
+            "5m"
+          ]
+        },
+        "pair_auto_approve": {
+          "type": "boolean",
+          "description": "Auto-approve unknown devices while the pairing window is open",
+          "default": false
+        },
+        "allow_plaintext_tcp": {
+          "type": "boolean",
+          "description": "Allow a plaintext tcp listener without TLS (dangerous)",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "TUIOptions": {
+      "properties": {
+        "compact_mode": {
+          "type": "boolean",
+          "description": "Enable compact mode for the TUI interface",
+          "default": false
+        },
+        "diff_mode": {
+          "type": "string",
+          "enum": [
+            "unified",
+            "split"
+          ],
+          "description": "Diff mode for the TUI interface"
+        },
+        "language": {
+          "type": "string",
+          "enum": [
+            "en",
+            "zh-CN"
+          ],
+          "description": "UI display language",
+          "default": "zh-CN"
+        },
+        "completions": {
+          "$ref": "#/$defs/Completions",
+          "description": "Completions UI options"
+        },
+        "transparent": {
+          "type": "boolean",
+          "description": "Enable transparent background for the TUI interface",
+          "default": false
+        },
+        "scrollbar": {
+          "type": "string",
+          "enum": [
+            "default",
+            "always",
+            "never"
+          ],
+          "description": "Chat scrollbar visibility",
+          "default": "default"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "ThinkingConfig": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "enabled",
+            "disabled"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "type"
+      ]
+    },
+    "ToolGlob": {
+      "properties": {
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout for the glob tool call"
+        },
+        "max_results": {
+          "type": "integer",
+          "description": "Maximum number of files returned by the glob tool",
+          "default": 100,
+          "examples": [
+            200
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "ToolGrep": {
+      "properties": {
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout for the grep tool call"
+        },
+        "max_results": {
+          "type": "integer",
+          "description": "Maximum number of matches returned by the grep tool",
+          "default": 100,
+          "examples": [
+            50
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "ToolLs": {
+      "properties": {
+        "max_depth": {
+          "type": "integer",
+          "description": "Maximum depth for the ls tool",
+          "default": 0,
+          "examples": [
+            10
+          ]
+        },
+        "max_items": {
+          "type": "integer",
+          "description": "Maximum number of items to return for the ls tool",
+          "default": 1000,
+          "examples": [
+            100
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Tools": {
+      "properties": {
+        "ls": {
+          "$ref": "#/$defs/ToolLs"
+        },
+        "grep": {
+          "$ref": "#/$defs/ToolGrep"
+        },
+        "glob": {
+          "$ref": "#/$defs/ToolGlob"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    }
+  }
+}

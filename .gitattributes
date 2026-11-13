@@ -1,0 +1,6 @@
+* text=auto
+build.sh text eol=lf
+*.golden linguist-generated=true -text
+.github/crush-schema.json linguist-generated=true
+internal/agent/hyper/provider.json linguist-generated=true
+internal/agent/testdata/**/*.yaml -diff linguist-generated=true
