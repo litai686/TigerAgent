@@ -686,13 +686,43 @@ func lookupConfigs(cwd string) []string {
 	foundConfigs, err := fsext.LookupBounded(cwd, projectBoundary(cwd), configNames...)
 	if err != nil {
 		// returns at least default configs
-		return configPaths
+		return dedupeConfigPaths(configPaths)
 	}
 
 	// reverse order so last config has more priority
 	slices.Reverse(foundConfigs)
 
-	return append(configPaths, foundConfigs...)
+	return dedupeConfigPaths(append(configPaths, foundConfigs...))
+}
+
+// dedupeConfigPaths drops files that resolve to one already listed, keeping the
+// first occurrence (and therefore the existing precedence order).
+//
+// The server's meta-workspace has workingDir == the directory of
+// GlobalConfigData(), so the data config is both prepended explicitly and found
+// again by the upward walk. go-jsons concatenates arrays when merging, so a
+// self-merge duplicates every list entry: the desktop work directory picker
+// showed the same path twice (work_directories), and hooks/models would double
+// as well.
+func dedupeConfigPaths(paths []string) []string {
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		key := path
+		if abs, err := filepath.Abs(path); err == nil {
+			key = abs
+		}
+		// Symlinked spellings of the same file must collapse too.
+		if real, err := filepath.EvalSymlinks(key); err == nil {
+			key = real
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, path)
+	}
+	return out
 }
 
 func loadFromConfigPaths(configPaths []string) (*Config, []string, error) {

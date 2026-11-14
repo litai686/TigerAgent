@@ -155,6 +155,31 @@ func TestLookupConfigs_BoundedByProject(t *testing.T) {
 	})
 }
 
+// 服务端 meta-workspace 的 workingDir 就是全局数据目录（GlobalWorkspaceDir）。
+// LookupBounded 从 cwd 开始探测，会把已在候选列表里的 GlobalConfigData() 再
+// 找出来一次；go-jsons 合并时数组是拼接的，同一文件被加载两次会让
+// work_directories 整体翻倍——桌面端「工作目录」下拉因此出现两条相同目录。
+func TestLoad_MetaWorkspaceDoesNotDuplicateWorkDirectories(t *testing.T) {
+	configDir := t.TempDir()
+	dataDir := t.TempDir()
+	t.Setenv("TIGERAGENT_GLOBAL_CONFIG", configDir)
+	t.Setenv("TIGERAGENT_GLOBAL_DATA", dataDir)
+
+	dataCfg := GlobalConfigData()
+	require.NoError(t, os.WriteFile(dataCfg, []byte(
+		`{"work_directories":[{"path":"/srv/proj","is_default":true}]}`,
+	), 0o600))
+
+	// 与服务端启动一致：workingDir = GlobalWorkspaceDir()，dataDir 走默认值。
+	store, err := Load(GlobalWorkspaceDir(), "", false)
+	require.NoError(t, err)
+
+	dirs := store.Config().WorkDirectories
+	require.Len(t, dirs, 1, "同一配置文件不能被合并两次，实际得到: %v", dirs)
+	require.Equal(t, "/srv/proj", dirs[0].Path)
+	require.True(t, dirs[0].IsDefault)
+}
+
 func TestLoadFromConfigPaths_InvalidJSON(t *testing.T) {
 	t.Parallel()
 
