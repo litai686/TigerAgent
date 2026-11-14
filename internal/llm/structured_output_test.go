@@ -59,7 +59,7 @@ func TestStream_SendsResponseFormat(t *testing.T) {
 	req := &Request{
 		Model:          "sf-plain-model",
 		Messages:       []Message{{Role: RoleUser, RawText: "hi"}},
-		ResponseFormat: JSONSchemaResponseFormat("adm_decision_result", map[string]any{"type": "object"}),
+		ResponseFormat: JSONSchemaResponseFormat("agent_decision_result", map[string]any{"type": "object"}),
 	}
 	require.NoError(t, c.Stream(context.Background(), req, Handlers{}))
 
@@ -67,7 +67,7 @@ func TestStream_SendsResponseFormat(t *testing.T) {
 	require.Len(t, captured, 1)
 	require.Contains(t, captured[0], `"response_format"`)
 	require.Contains(t, captured[0], `"type":"json_schema"`)
-	require.Contains(t, captured[0], `"json_schema":{"name":"adm_decision_result"`)
+	require.Contains(t, captured[0], `"json_schema":{"name":"agent_decision_result"`)
 }
 
 // A provider that rejects response_format must get exactly one retry without
@@ -80,7 +80,7 @@ func TestStream_StructuredOutputFallsBackAndCaches(t *testing.T) {
 	req := &Request{
 		Model:          "sf-fallback-model",
 		Messages:       []Message{{Role: RoleUser, RawText: "hi"}},
-		ResponseFormat: JSONSchemaResponseFormat("adm_decision_result", map[string]any{"type": "object"}),
+		ResponseFormat: JSONSchemaResponseFormat("agent_decision_result", map[string]any{"type": "object"}),
 	}
 	require.NoError(t, c.Stream(context.Background(), req, Handlers{}))
 	require.NoError(t, c.Stream(context.Background(), req, Handlers{}))
@@ -102,7 +102,7 @@ func TestStream_StructuredOutputWinsOverExtraBody(t *testing.T) {
 	req := &Request{
 		Model:          "sf-extrabody-model",
 		Messages:       []Message{{Role: RoleUser, RawText: "hi"}},
-		ResponseFormat: JSONSchemaResponseFormat("adm_decision_result", map[string]any{"type": "object"}),
+		ResponseFormat: JSONSchemaResponseFormat("agent_decision_result", map[string]any{"type": "object"}),
 	}
 	require.NoError(t, c.Stream(context.Background(), req, Handlers{}))
 

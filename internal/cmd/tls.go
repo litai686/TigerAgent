@@ -17,9 +17,6 @@ const (
 	tlsModeAuto = "auto"
 	tlsModeOn   = "on"
 	tlsModeOff  = "off"
-
-	clientAuthMTLS = "mtls"
-	clientAuthNone = "none"
 )
 
 // tlsSettings is the resolved transport-security configuration for server
@@ -28,15 +25,13 @@ type tlsSettings struct {
 	mode              string
 	certFile          string
 	keyFile           string
-	clientAuth        string
 	certValidityDays  int
 	allowPlaintextTCP bool
-	pinnedClients     []string
-	pairWindow        string
-	pairAutoApprove   bool
 	regenerate        bool
 	regenerateCert    bool
 	printFingerprint  bool
+	printConnection   bool
+	rotateToken       bool
 }
 
 // tlsDir returns the directory holding server TLS material (key, certificate,
@@ -59,22 +54,10 @@ func loadTLSSettings(cmd *cobra.Command) (tlsSettings, error) {
 	if s.keyFile, err = flags.GetString("tls-key"); err != nil {
 		return s, err
 	}
-	if s.clientAuth, err = flags.GetString("tls-client-auth"); err != nil {
-		return s, err
-	}
 	if s.certValidityDays, err = flags.GetInt("tls-cert-days"); err != nil {
 		return s, err
 	}
 	if s.allowPlaintextTCP, err = flags.GetBool("allow-plaintext-tcp"); err != nil {
-		return s, err
-	}
-	if s.pinnedClients, err = flags.GetStringSlice("pinned-clients"); err != nil {
-		return s, err
-	}
-	if s.pairWindow, err = flags.GetString("pair-window"); err != nil {
-		return s, err
-	}
-	if s.pairAutoApprove, err = flags.GetBool("pair-auto-approve"); err != nil {
 		return s, err
 	}
 	if s.regenerate, err = flags.GetBool("tls-regenerate"); err != nil {
@@ -86,6 +69,12 @@ func loadTLSSettings(cmd *cobra.Command) (tlsSettings, error) {
 	if s.printFingerprint, err = flags.GetBool("print-fingerprint"); err != nil {
 		return s, err
 	}
+	if s.printConnection, err = flags.GetBool("print-connection"); err != nil {
+		return s, err
+	}
+	if s.rotateToken, err = flags.GetBool("rotate-token"); err != nil {
+		return s, err
+	}
 
 	s.mode = strings.ToLower(strings.TrimSpace(s.mode))
 	switch s.mode {
@@ -95,19 +84,8 @@ func loadTLSSettings(cmd *cobra.Command) (tlsSettings, error) {
 	default:
 		return s, fmt.Errorf("invalid --tls value %q: expected auto, on, or off", s.mode)
 	}
-	s.clientAuth = strings.ToLower(strings.TrimSpace(s.clientAuth))
-	switch s.clientAuth {
-	case "", clientAuthMTLS, clientAuthNone:
-	default:
-		return s, fmt.Errorf("invalid --tls-client-auth value %q: expected mtls or none", s.clientAuth)
-	}
 	if (s.certFile == "") != (s.keyFile == "") {
 		return s, fmt.Errorf("--tls-cert and --tls-key must be provided together")
-	}
-	if s.pairWindow != "" {
-		if _, err := time.ParseDuration(s.pairWindow); err != nil {
-			return s, fmt.Errorf("invalid --pair-window %q: %w", s.pairWindow, err)
-		}
 	}
 	return s, nil
 }
@@ -125,23 +103,11 @@ func applyServerOptions(s *tlsSettings, opts *config.ServerOptions) {
 		s.certFile = opts.CertFile
 		s.keyFile = opts.KeyFile
 	}
-	if s.clientAuth == "" && opts.ClientAuth != "" {
-		s.clientAuth = strings.ToLower(strings.TrimSpace(opts.ClientAuth))
-	}
 	if s.certValidityDays == 0 {
 		s.certValidityDays = opts.CertValidityDays
 	}
 	if !s.allowPlaintextTCP {
 		s.allowPlaintextTCP = opts.AllowPlaintextTCP
-	}
-	if len(s.pinnedClients) == 0 {
-		s.pinnedClients = opts.PinnedClients
-	}
-	if s.pairWindow == "" {
-		s.pairWindow = opts.PairWindow
-	}
-	if !s.pairAutoApprove {
-		s.pairAutoApprove = opts.PairAutoApprove
 	}
 }
 
@@ -196,6 +162,9 @@ func buildTLSSetup(cmd *cobra.Command, hostURL *url.URL, store *config.ConfigSto
 	if err != nil {
 		return nil, err
 	}
+	if settings.certFile == "" {
+		warnLegacyIdentity(cmd, certStore)
+	}
 	switch {
 	case settings.regenerate:
 		if err := certStore.RegenerateKeys(); err != nil {
@@ -207,36 +176,10 @@ func buildTLSSetup(cmd *cobra.Command, hostURL *url.URL, store *config.ConfigSto
 		}
 	}
 
-	clients, err := server.NewClientStore(tlsDir())
-	if err != nil {
-		return nil, err
-	}
-	for _, fp := range settings.pinnedClients {
-		if strings.TrimSpace(fp) == "" {
-			continue
-		}
-		if err := clients.Pair(fp, "pinned"); err != nil {
-			return nil, fmt.Errorf("invalid pinned client %q: %w", fp, err)
-		}
-	}
-	if settings.pairWindow != "" {
-		d, err := time.ParseDuration(settings.pairWindow)
-		if err != nil {
-			return nil, err
-		}
-		clients.OpenWindow(d, settings.pairAutoApprove, true)
-	}
-
-	clientAuth := settings.clientAuth
-	if clientAuth == "" {
-		clientAuth = clientAuthMTLS
-	}
 	cfg, err := server.ServerTLSConfig(server.TLSOptions{
-		CertStore:  certStore,
-		CertFile:   settings.certFile,
-		KeyFile:    settings.keyFile,
-		ClientAuth: clientAuth,
-		Clients:    clients,
+		CertStore: certStore,
+		CertFile:  settings.certFile,
+		KeyFile:   settings.keyFile,
 	})
 	if err != nil {
 		return nil, err
@@ -249,8 +192,6 @@ func buildTLSSetup(cmd *cobra.Command, hostURL *url.URL, store *config.ConfigSto
 	return &server.TLSSetup{
 		Config:      cfg,
 		Fingerprint: pin,
-		ClientAuth:  clientAuth,
-		Clients:     clients,
 	}, nil
 }
 
@@ -264,6 +205,9 @@ func printFingerprint(cmd *cobra.Command) error {
 	certStore, err := server.NewCertStore(tlsDir(), settings.certValidityDays)
 	if err != nil {
 		return err
+	}
+	if settings.certFile == "" {
+		warnLegacyIdentity(cmd, certStore)
 	}
 	if settings.regenerate {
 		if err := certStore.RegenerateKeys(); err != nil {
@@ -287,10 +231,91 @@ func printFingerprint(cmd *cobra.Command) error {
 	return nil
 }
 
-// pairingURI builds tigerAgent://pair?addr=…&fp=… (no secrets inside).
-func pairingURI(addr, fp string) string {
-	v := url.Values{}
-	v.Set("addr", addr)
-	v.Set("fp", fp)
-	return "tigerAgent://pair?" + v.Encode()
+// printConnection writes the single line clients paste into their settings:
+// address + SPKI pin + bearer token. It creates the identity and token when
+// missing, so it is safe to run before the first start.
+func printConnection(cmd *cobra.Command, hostURL *url.URL) error {
+	settings, err := loadTLSSettings(cmd)
+	if err != nil {
+		return err
+	}
+	if hostURL.Scheme != "tcp" {
+		return fmt.Errorf("--print-connection only applies to tcp:// listeners (got %s)", hostURL.Scheme)
+	}
+	if settings.mode == tlsModeOff {
+		return fmt.Errorf("--print-connection requires TLS: clients always pin the server fingerprint and never fall back to plaintext")
+	}
+	certStore, err := server.NewCertStore(tlsDir(), settings.certValidityDays)
+	if err != nil {
+		return err
+	}
+	if settings.certFile == "" {
+		warnLegacyIdentity(cmd, certStore)
+	}
+	pin := certStore.Fingerprint()
+	if settings.certFile != "" && settings.keyFile != "" {
+		pin, err = server.FingerprintFromFile(settings.certFile)
+		if err != nil {
+			return err
+		}
+	}
+	authStore, err := server.NewAuthStore(tlsDir())
+	if err != nil {
+		return err
+	}
+	addr := advertiseAddr(hostURL)
+	first := authStore.FirstToken()
+	fmt.Println(server.ConnectionString(addr, pin, first.Token))
+	fmt.Fprintf(cmd.ErrOrStderr(), "Admin UI:   https://%s/admin/\n", addr)
+	fmt.Fprintf(cmd.ErrOrStderr(), "Admin login fingerprint: %s\n", pin)
+	fmt.Fprintf(cmd.ErrOrStderr(), "Admin login token:       %s\n", first.Token)
+	return nil
+}
+
+// warnLegacyIdentity reports that a pre-ECDSA identity was upgraded to ECDSA
+// P-256 on load. The SPKI pin changes in that case, so every paired client and
+// the admin login fingerprint must be updated to the new connection string.
+// It writes to stderr because --print-* commands run before the logger is set
+// up (Execute discards early slog output).
+func warnLegacyIdentity(cmd *cobra.Command, cs *server.CertStore) {
+	if cs.LegacyIdentityReplaced() {
+		fmt.Fprintf(cmd.ErrOrStderr(),
+			"WARN: replaced legacy Ed25519 TLS identity with ECDSA P-256; fingerprint changed, clients must re-pair (new fingerprint: %s)\n",
+			cs.Fingerprint())
+	}
+}
+
+// advertiseAddr turns the listen address into one a client can dial: when the
+// server binds every interface, pick the first non-loopback IPv4 instead of
+// advertising 0.0.0.0.
+func advertiseAddr(hostURL *url.URL) string {
+	host, port, err := net.SplitHostPort(hostURL.Host)
+	if err != nil {
+		return hostURL.Host
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		if local := firstNonLoopbackIPv4(); local != "" {
+			host = local
+		} else {
+			host = "127.0.0.1"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func firstNonLoopbackIPv4() string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, addr := range addrs {
+		ipnet, ok := addr.(*net.IPNet)
+		if !ok || ipnet.IP.IsLoopback() {
+			continue
+		}
+		if ip4 := ipnet.IP.To4(); ip4 != nil {
+			return ip4.String()
+		}
+	}
+	return ""
 }

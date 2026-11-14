@@ -319,10 +319,10 @@ type Options struct {
 	// Server configures transport security for server mode. It only applies
 	// to tcp:// listeners; unix sockets and Windows named pipes rely on OS
 	// permissions and stay plaintext.
-	Server *ServerOptions `json:"server,omitempty" jsonschema:"description=Transport security for server mode (tcp:// only): TLS 1.3 with Ed25519 mutual authentication"`
+	Server *ServerOptions `json:"server,omitempty" jsonschema:"description=Transport security for server mode (tcp:// only): TLS 1.3 with SPKI pinning and a bearer token"`
 }
 
-// ServerOptions controls TLS and client authentication for server mode.
+// ServerOptions controls TLS and token authentication for server mode.
 // Every field is optional; command-line flags win over these values.
 type ServerOptions struct {
 	// TLS is "auto" (default: on for tcp, off otherwise), "on", or "off".
@@ -333,17 +333,6 @@ type ServerOptions struct {
 	KeyFile  string `json:"key_file,omitempty" jsonschema:"description=Server private key file (PKCS#8 PEM or DER). Requires cert_file"`
 	// CertValidityDays is the self-signed certificate lifetime.
 	CertValidityDays int `json:"cert_validity_days,omitempty" jsonschema:"description=Lifetime of the self-signed server certificate in days,default=3650"`
-	// ClientAuth is "mtls" (default for tcp) or "none". "mtls" requires an
-	// Ed25519 client certificate whose SPKI fingerprint is whitelisted.
-	ClientAuth string `json:"client_auth,omitempty" jsonschema:"description=Client authentication mode: mtls requires a paired Ed25519 client certificate; none disables client authentication,enum=mtls,enum=none,default=mtls"`
-	// PinnedClients pre-approves fingerprints (merged with clients.json, so
-	// images can ship with known devices baked in).
-	PinnedClients []string `json:"pinned_clients,omitempty" jsonschema:"description=Client SPKI fingerprints to pre-approve (merged with clients.json),example=sha256:3q2-7wq0kKz0Yb6N..."`
-	// PairWindow opens a pairing window like `tigerAgent pair --window`.
-	PairWindow string `json:"pair_window,omitempty" jsonschema:"description=Pairing window duration at startup (e.g. 5m). Empty disables it,example=5m"`
-	// PairAutoApprove lets devices inside the pairing window pair without an
-	// explicit approval.
-	PairAutoApprove bool `json:"pair_auto_approve,omitempty" jsonschema:"description=Auto-approve unknown devices while the pairing window is open,default=false"`
 	// AllowPlaintextTCP permits a non-loopback tcp:// listener without TLS.
 	AllowPlaintextTCP bool `json:"allow_plaintext_tcp,omitempty" jsonschema:"description=Allow a plaintext tcp listener without TLS (dangerous),default=false"`
 }
@@ -683,8 +672,8 @@ type Config struct {
 	// AgentVisionModel selects the multimodal model used to describe images
 	// for text-only main models (the vision bridge). Format matches
 	// SelectedModel: {provider, model}. Unset defaults to the built-in
-	// tigerAgent/adm-models.
-	AgentVisionModel *SelectedModel `json:"agent_vision_model,omitempty" jsonschema:"description=The multimodal model used to recognize images for text-only main models,example={\"model\":\"adm-models\",\"provider\":\"tigerAgent\"}"`
+	// tigerAgent/agent-models.
+	AgentVisionModel *SelectedModel `json:"agent_vision_model,omitempty" jsonschema:"description=The multimodal model used to recognize images for text-only main models,example={\"model\":\"agent-models\",\"provider\":\"tigerAgent\"}"`
 
 	// RecentModels is the list of recently used models, stored in the data
 	// directory config.
@@ -710,6 +699,11 @@ type Config struct {
 	// page into tigerAgent.json's top-level agent_proxy field.
 	AgentProxy *AgentProxyConfig `json:"agent_proxy,omitempty"`
 
+	// WorkDirectories is the server-side work directory list. The desktop
+	// picker reads it through GET /v1/settings; every path is interpreted on
+	// the server host (a remote desktop cannot open its own folders).
+	WorkDirectories []WorkDirEntry `json:"work_directories,omitempty"`
+
 	Agents map[string]Agent `json:"-"`
 }
 
@@ -717,6 +711,14 @@ type Config struct {
 type AgentProxyConfig struct {
 	Enabled bool   `json:"enabled"`
 	URL     string `json:"url"`
+}
+
+// WorkDirEntry is one entry of the server-side work directory list
+// (top-level work_directories). It replaces the desktop-local agent_workdirs
+// list so that every path is resolved on the server host.
+type WorkDirEntry struct {
+	Path      string `json:"path"`
+	IsDefault bool   `json:"is_default,omitempty"`
 }
 
 // UnmarshalJSON decodes a Config, tolerating a malformed "recent_models"

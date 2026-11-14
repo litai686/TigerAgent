@@ -39,6 +39,9 @@ type MCPResourceContents struct {
 // SetConfigField sets a key/value pair in the config file for the
 // given scope.
 func (b *Backend) SetConfigField(workspaceID string, scope config.Scope, key string, value any) error {
+	if err := ensureConfigKeyAllowed(key); err != nil {
+		return err
+	}
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
@@ -53,6 +56,9 @@ func (b *Backend) SetConfigField(workspaceID string, scope config.Scope, key str
 // RemoveConfigField removes a key from the config file for the given
 // scope.
 func (b *Backend) RemoveConfigField(workspaceID string, scope config.Scope, key string) error {
+	if err := ensureConfigKeyAllowed(key); err != nil {
+		return err
+	}
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err

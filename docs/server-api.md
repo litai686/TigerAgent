@@ -73,9 +73,56 @@ tigerAgent server 支持三种传输方式（由 host 参数决定）：
 | Named Pipe | `npipe:////./pipe/tigerAgent.sock` | Windows | `npipe:////./pipe/tigerAgent.sock` |
 | TCP | `tcp://host:port` | 全平台 | 无 |
 
-GUI 客户端需根据运行平台选择合适的传输方式连接 server。
+GUI 客户端需根据运行平台选择合适的传输方式连接 server。TCP 传输默认启用 TLS 1.3，并要求客户端携带 Bearer token（见下一节）。
 
 ---
+
+## 认证与加密
+
+`tcp://` 监听默认启用 TLS 1.3：服务端使用自签 ECDSA P-256 证书，客户端通过 SPKI 指纹 pin 住服务端身份（防中间人）；浏览器也可直接访问 `/admin/`（自签证书需手动跳过告警）。客户端身份由服务端生成的随机 token 证明，每个请求需带：
+
+```
+Authorization: Bearer <token>
+```
+
+服务端启动时会在 stderr 打印一条连接串，包含地址、指纹与 token：
+
+```
+tigerAgent://192.168.1.20:18471?fp=sha256:…&token=…
+```
+
+可用 `tigerAgent --print-connection` 重新打印，`tigerAgent --rotate-token` 轮换全部 token（打印新连接串后退出，运行中的服务端 1 秒内重新加载）。
+
+未被 token 保护的匿名端点（不含用户数据）：
+
+| 端点 | 用途 |
+|------|------|
+| `GET /v1/health` | 存活探测 |
+| `GET /v1/version` | 版本与 `auth` 模式 |
+| `GET /v1/tls/info` | TLS 指纹、协议与 `auth` 模式 |
+
+其余 `/v1/*`（含 SSE `/v1/workspaces/{id}/events`）缺少或带错 token 时返回 `401 Unauthorized`，并附带 `WWW-Authenticate: Bearer`。
+
+`unix` / `npipe` 监听不启用 TLS 与 token，依靠文件系统 / 管道 ACL 保护。
+
+### token 管理
+
+token 保存在服务端 `<data-dir>/tls/tokens.json`（0600），可同时存在多个；删除某个 token 会立即断开使用它的连接，最后一个 token 不允许删除。管理方式有两种：
+
+1. 浏览器打开 `https://<服务端地址>/admin/`（内嵌管理界面），用**服务端指纹 + 任一有效 token** 登录，可生成/删除/查看 token、复制连接串、查看客户端活跃连接与最近使用地址。
+2. 命令行 `tigerAgent --print-connection`（打印第一个 token 的连接串）、`tigerAgent --rotate-token`（删除全部旧 token 并生成新的 default）。
+
+管理界面 API（除登录外均需要会话 cookie，写操作另需 `X-Requested-With: tigerAgent-admin` 头）：
+
+| 端点 | 说明 |
+|------|------|
+| `POST /admin/api/login` | 请求体 `{fingerprint, token}`，成功后下发 `HttpOnly; Secure; SameSite=Strict` cookie |
+| `POST /admin/api/logout` | 退出登录 |
+| `GET /admin/api/state` | 服务器信息 + token 列表（含连接串、最近使用、活跃连接） |
+| `POST /admin/api/tokens` | 请求体 `{name}`，生成新 token |
+| `DELETE /admin/api/tokens/{id}` | 删除 token 并断开其连接 |
+
+管理界面只在 TLS 下可用（登录返回 400）；指纹本身是公开信息（匿名 `GET /v1/tls/info`），不能单独作为密码。
 
 ## 通用错误处理
 
@@ -228,7 +275,9 @@ GET /v1/version
   "build_id": "构建ID",
   "go_version": "Go版本",
   "platform": "操作系统/架构",
-  "pid": 12345
+  "pid": 12345,
+  "tls_required": true,
+  "auth": "token"
 }
 ```
 
@@ -240,6 +289,8 @@ GET /v1/version
 | `go_version` | string | 编译用的 Go 版本 |
 | `platform` | string | 运行平台 (如 `linux/amd64`) |
 | `pid` | int | 服务器进程 PID（用于升级时定位进程） |
+| `tls_required` | bool | 是否强制 TLS |
+| `auth` | string | 认证模式：`token` / `none` |
 
 ---
 
@@ -278,6 +329,209 @@ POST /v1/control
 **响应**：`200 OK`（无响应体）
 
 **错误**：`400` - 未知命令
+
+---
+
+### 1.5 获取设置（脱敏）
+
+```
+GET /v1/settings
+```
+
+返回服务端全局设置的**脱敏**视图：桌面端据此渲染设置面板。`providers[].api_key` 只返回 `has_key` 与掩码 `api_key_masked`；`mcp[].env` / `mcp[].headers` 只返回值被置空的键集合；`hooks.*` 不返回。
+
+**响应** `200 OK`：
+
+```json
+{
+  "agent_proxy": { "enabled": true, "url": "http://10.0.0.5:7890" },
+  "agent_proxy_effective": true,
+  "agent_vision_model": { "provider": "tigerAgent", "model": "agent-models" },
+  "options": { "bash_allow_all": false, "project_memory_sync": true },
+  "providers": [
+    { "key": "mycloud", "name": "MyCloud", "base_url": "https://…/v1",
+      "has_key": true, "api_key_masked": "••••3f9c",
+      "models": [{ "id": "gpt-4o", "context_window": 128000, "supports_images": true, "can_reason": false }] }
+  ],
+  "mcp": [
+    { "name": "fs", "type": "stdio", "command": "npx", "args": ["-y", "…"],
+      "env": { "API_TOKEN": "" }, "env_keys": ["API_TOKEN"] }
+  ],
+  "work_directories": [ { "path": "/srv/proj/a", "is_default": true } ],
+  "server": { "version": "0.7.x", "platform": "linux/amd64", "os": "linux", "hostname": "gpu-box" }
+}
+```
+
+---
+
+### 1.6 更新设置（校验写入）
+
+```
+POST /v1/settings
+```
+
+部分更新：请求体只带要改的字段，服务端**校验后**一次写盘、一次全量重载，并返回新的脱敏视图。任一字段校验失败返回 `400` 且不写盘。
+
+```json
+{
+  "agent_proxy": { "enabled": true, "url": "socks5://10.0.0.5:1080" },
+  "agent_vision_model": { "provider": "mycloud", "model": "gpt-4o" },
+  "options": { "bash_allow_all": false, "project_memory_sync": true },
+  "providers": { "mycloud": { "base_url": "https://…/v1", "api_key": "", "models": [{ "id": "gpt-4o" }] } },
+  "remove_providers": ["oldcloud"],
+  "mcp": { "fs": { "type": "stdio", "command": "npx", "args": ["-y", "…"] } },
+  "remove_mcp": ["legacy"],
+  "work_directories": [ { "path": "/srv/proj/a", "is_default": true } ]
+}
+```
+
+校验规则：
+
+| 字段 | 规则 |
+|------|------|
+| `agent_proxy.url` | scheme ∈ {http, https, socks5, socks5h}；必须有 host；长度 ≤ 2048 |
+| `agent_vision_model` | provider/model 必须存在且声明 `supports_images=true`（内置 `tigerAgent/agent-models` 恒允许） |
+| `providers.*` | `base_url` 必填、`models` 非空、模型 id 非空；`api_key` 留空表示保留已存值 |
+| `mcp.*` | `type` ∈ {stdio, sse, http}；stdio 必须有 command，http/sse 必须有 url；`env`/`headers` 留空的值保留原值 |
+| `work_directories` | 每个路径必须在服务端存在且是目录；自动归一化绝对路径、去重、保证唯一默认项 |
+
+**错误**：`400` - 校验失败（`invalid settings` / `config key not allowed`）；`500` - 落盘或重载失败
+
+---
+
+### 1.7 测试代理连通性
+
+```
+POST /v1/settings/proxy/test
+```
+
+由**服务端**发起一次经代理的探测请求（桌面端自己的网络栈对服务端出站无意义）。
+
+**请求体**：
+
+```json
+{ "url": "http://10.0.0.5:7890", "target": "" }
+```
+
+`url` 缺省时使用已保存的代理；`target` 缺省为 `https://www.gstatic.com/generate_204`。
+
+**响应** `200 OK`：
+
+```json
+{ "ok": true, "latency_ms": 137, "via": "http://10.0.0.5:7890", "target": "https://www.gstatic.com/generate_204" }
+```
+
+失败时 `ok=false` 且带 `error`（仍为 200，便于 UI 展示原因）。
+
+---
+
+### 1.8 服务端硬件信息
+
+```
+GET /v1/system/info
+```
+
+返回**服务端主机**的硬件快照（桌面端底部状态栏数据源，客户端每 5s 轮询一次）：`hostname`、`os`、`arch`、`cpu_model`、`cpu_physical_cores`、`cpu_logical_cores`、`cpu_usage`、`total_ram`、`used_ram`、`disk_total`、`disk_used`、`disk_available`、`uptime_seconds`。
+
+- `cpu_usage` 为 0..1 的占比，来自 1s 后台采样（Linux 读 `/proc/stat`，Windows 读 `GetSystemTimes`）；其它平台恒为 0（未知）。
+- `disk_total` / `disk_used` / `disk_available` 为**服务端数据目录所在卷**的字节数（Windows `GetDiskFreeSpaceEx`，Unix `statfs`）；`disk_available` 是对当前用户可用的空间。
+- 显卡 / GPU 探测已移除（不再执行 `nvidia-smi`，响应中也没有 `has_gpu` / `gpus` / `total_vram` / `used_vram` / `warnings`）。
+- 采集失败不报错，缺失字段为 0/空。
+
+---
+
+### 1.9 服务端目录浏览 / 路径校验
+
+```
+GET /v1/fs/list?path=/srv
+POST /v1/fs/validate
+```
+
+`list` 返回 `{ "path": "...", "entries": [{ "name", "path", "is_dir", "size", "mtime" }] }`（目录在前，最多 2000 项）；`path` 为空时返回服务端用户主目录。
+
+`validate` 请求体 `{ "paths": ["/srv/proj/a"] }`，响应 `{ "results": [{ "path", "exists", "is_dir", "writable" }] }`。
+
+**安全边界**：只允许访问服务端用户主目录、服务端工作目录与已配置的工作目录（先 `EvalSymlinks` 再判前缀），越界返回 `403`；不提供读取文件内容的接口。
+
+---
+
+### 1.10 技能安装 / 卸载 / 列表
+
+技能安装在**服务端主机**上（桌面端只上传包或转发商店地址）。
+
+```
+POST /v1/skills/install          # 从 URL 下载并安装
+POST /v1/skills/install-zip      # 上传 zip；scope 为空 / validate_only=true 时只校验
+POST /v1/skills/uninstall        # 删除技能目录
+GET  /v1/skills/installed        # 扫描已安装技能
+```
+
+`install` 请求体：
+
+```json
+{ "url": "https://…/skill.zip", "name": "my-skill", "scope": "global", "workspace_id": "", "overwrite": false }
+```
+
+`install-zip` 请求体：
+
+```json
+{ "zip_base64": "…", "scope": "project", "workspace_id": "…", "overwrite": false, "validate_only": false }
+```
+
+`uninstall` 请求体：`{ "name": "my-skill", "scope": "global", "workspace_id": "" }`
+
+`GET /v1/skills/installed?workspace_id=…&scope=global|project` 返回：
+
+```json
+[ { "name": "my-skill", "path": "/home/u/.config/tigerAgent/skills/my-skill",
+    "source": "user", "description": "…", "user_invocable": true, "content_base64": "…" } ]
+```
+
+校验规则（技能包规范 §4.3 规则 1-6）：有效 zip、路径安全（拒绝 `../`/绝对路径/符号链接）、根级唯一顶层目录或根级 SKILL.md、frontmatter 含 `name`/`description`、名称 `^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$`、`name` ≤64 与 `description` ≤1024 字符、包体 ≤50MB。解压阶段另有两道上限：条目数 ≤2000、解压后总字节 ≤256MB——超出返回错误并清理暂存目录，**不会**把超大条目截断后当成功安装。失败返回 `400`，消息带 `[skill:invalid]` / `[skill:exists]` 前缀（桌面端据此分支：提示格式错误 / 询问是否覆盖）。
+
+安装位置：`scope=global` → `config.GlobalSkillsDirs()[0]`；`scope=project` → `<workspace>/.agents/skills`。安装成功后服务端会自动重新发现该 workspace 的技能。
+
+---
+
+### 1.11 服务端日志
+
+```
+GET /v1/logs                        # 列出日志文件
+GET /v1/logs/{name}?tail=1000       # 读取文本（tail=0 = 整个文件）
+GET /v1/logs/{name}?download=1      # 原样下载（附件）
+```
+
+远程部署下客户端与 service 不在同一台机器，桌面端无法直接打开 `tigerAgent.log`，只能通过这些接口取回内容（桌面端入口：设置 → 服务端日志 → 查看/下载）。
+
+**`GET /v1/logs`** 响应 `200 OK`：
+
+```json
+{
+  "dir": "/home/u/.cache/tigerAgent",
+  "files": [
+    { "name": "tigerAgent.log", "size": 184233, "modified": "2026-11-14T10:20:31+08:00" },
+    { "name": "tigerAgent-panic.log", "size": 0, "modified": "2026-11-14T09:00:00+08:00" }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `dir` | string | 服务端日志目录（`config.GlobalCacheDir()`，仅展示用，客户端不保证可访问） |
+| `files[].name` | string | 裸文件名，可直接作为下面的 `{name}` |
+| `files[].size` | int | 字节数 |
+| `files[].modified` | string | 修改时间（RFC3339，服务端本地时区） |
+
+排序：`tigerAgent.log` 固定第一，其次 `tigerAgent-panic.log`，其余按名称。
+
+**`GET /v1/logs/{name}`** 返回 `text/plain; charset=utf-8`：
+
+| 参数 | 说明 |
+|------|------|
+| `tail` | 返回最后 N 行；`0` 表示整个文件；缺省 1000；上限 20000 |
+| `download=1` | 加 `Content-Disposition: attachment; filename="<name>"`，且**缺省 `tail=0`**（下载默认整文件） |
+
+**安全边界**：`name` 只接受日志文件本身——必须是裸文件名（拒绝路径分隔符与 `..`），且以 `tigerAgent` 开头、以 `.log` 或 `.log.prev` 结尾；其它名字返回 `400`，允许但不存在的文件返回 `404`。正文非下载模式上限 4MB（超出时从末尾截取并对齐到行首），下载不限。日志每次进程启动被截断，读到的就是当前运行的内容。
 
 ---
 
@@ -448,6 +702,84 @@ GET /v1/workspaces/{id}/events?client_id={client_id}
 **响应** `200 OK`：`text/event-stream`
 
 详见 [SSE 事件流](#sse-事件流) 章节。
+
+---
+
+### 2.10 获取工作区 git 信息
+
+```
+GET /v1/workspaces/{id}/git-info
+```
+
+在**服务端所在主机**上探测工作区目录（撤销能力提示用）。工作目录在服务端，客户端本地
+跑 `git rev-parse` 只会得到「不是 git 仓库」，所以必须由服务端回答。
+
+**响应** `200 OK`（`proto.GitInfo`）：
+
+```json
+{
+  "path": "/srv/projects/demo",
+  "exists": true,
+  "git_installed": true,
+  "is_repo": true
+}
+```
+
+- `exists=false`：服务端找不到该目录（工作目录已被删除/移动），撤销只能回退对话记录。
+- `git_installed=false`：服务端没装 git（或不在 PATH）。
+- `is_repo=false`：装了 git，但该目录不是工作树。
+
+---
+
+### 2.11 读取项目记忆
+
+```
+GET /v1/workspaces/{id}/project-memory
+```
+
+读取跨会话项目记忆（`project_memory.json`，上下文压缩时沉淀的 durable 约束/决策）。
+数据来自服务端进程内的 `ProjectStore`，不是按 workspace `data_dir` 拼本地路径。
+
+**响应** `200 OK`（`[]proto.ProjectAnchor`）：
+
+```json
+[
+  {
+    "kind": "constraint",
+    "key": "constraint:不要改 internal/agent 的公共接口",
+    "value": "不要改 internal/agent 的公共接口",
+    "why": "外部插件依赖",
+    "updated_at": 1763000000
+  }
+]
+```
+
+**失败**：工作区不存在 → `404`；Agent 尚未初始化 → `500`（先建会话触发初始化）。
+
+---
+
+### 2.12 覆盖项目记忆
+
+```
+POST /v1/workspaces/{id}/project-memory
+```
+
+桌面端编辑器按「整表提交」写入。服务端只保留 `constraint` / `decision`、丢弃空
+`value`、同名 `key` 合并、超预算按 salience 裁剪，然后原子落盘（`.tmp` + rename）。
+注意 Agent 下一次压缩仍会把内存里的 anchors 合并回写，手工删除的条目可能被再次沉淀。
+
+**请求体**（`proto.ProjectMemoryRequest`）：
+
+```json
+{
+  "anchors": [
+    { "kind": "decision", "value": "日志统一写 tigerAgent.log", "why": "排查习惯" }
+  ]
+}
+```
+
+**响应** `200 OK`：规范化后的完整列表（`[]proto.ProjectAnchor`，含补全的 `key` 与
+`updated_at`）。
 
 ---
 
@@ -1041,6 +1373,85 @@ POST /v1/workspaces/{id}/lsps/stop
 停止工作区内所有 LSP 服务器。
 
 **响应**：`200 OK`（无响应体）
+
+---
+
+### 6.5 列出 LSP 安装目标
+
+```
+GET /v1/lsp/fix-targets
+```
+
+列出服务端认识的 LSP 及其安装方式（与工作区无关）。`command` 非空的条目表示服务端
+可以自动安装；其余条目只带 `hint` / `url`，表示需要手工安装（二进制发行版 / 系统包
+管理器 / 随 SDK 提供）。安装命令表固定在服务端（`internal/lsp/fix.go`），客户端只
+传服务器名，不能借该接口执行任意命令。
+
+**响应** `200 OK`（`[]proto.LSPFixTarget`）：
+
+```json
+[
+  {
+    "name": "gopls",
+    "command": "go install golang.org/x/tools/gopls@latest",
+    "requires": "Go (go)"
+  },
+  {
+    "name": "clangd",
+    "hint": "winget install LLVM.LLVM / brew install llvm / apt install clangd",
+    "url": "https://clangd.llvm.org/installation"
+  }
+]
+```
+
+---
+
+### 6.6 修复（安装 + 启动）LSP
+
+```
+POST /v1/workspaces/{id}/lsps/{lsp}/fix
+GET  /v1/workspaces/{id}/lsps/{lsp}/fix
+```
+
+`POST` 在**服务端所在主机**上调度一次安装作业（按候选包管理器顺序取第一个可用的，最长
+10 分钟、串行执行），装完复查二进制是否在 PATH 中，随后立即尝试启动该服务器（跳过文
+件类型与自动启动白名单判断，并清除上一次失败留下的 30s 冷却）。安装动辄数分钟，远超
+客户端 HTTP 超时，所以 `POST` **只调度并立刻返回**（`running: true`），同一服务器重复
+`POST` 不会重复装包；`GET` 返回作业当前状态，客户端轮询到 `running: false` 为止。客户
+端只发这两个请求，不执行任何安装命令。
+
+**路径参数**：
+
+| 参数 | 说明 |
+|------|------|
+| `lsp` | LSP 客户端名称（如 `gopls`），需在 6.5 的 `command` 非空列表中 |
+
+**响应** `200 OK`（`proto.LSPFixResult`）：
+
+```json
+{
+  "name": "gopls",
+  "running": true,
+  "state": 0
+}
+```
+
+作业结束后同一结构变为（`output` 为安装输出尾部，最多 3000 字符）：
+
+```json
+{
+  "name": "gopls",
+  "running": false,
+  "state": 2,
+  "output": "go: downloading golang.org/x/tools ..."
+}
+```
+
+`state` 与 6.1 的取值一致（`0` 未启动、`1` 启动中、`2` 已连接、`3` 错误、`4` 已停止、
+`5` 已禁用）。安装失败或启动失败时 `error` 非空，`state` 保持实际状态。
+
+**失败**：`lsp` 名不在安装表内 / 工作区不存在 → 立即返回 `500` / `404`；安装命令非 0
+退出、二进制不在 PATH、包管理器缺失都体现在作业的 `error` 里（不是 HTTP 错误）。
 
 ---
 
@@ -1702,4 +2113,10 @@ GUI 启动时应生成一个全局唯一的 `client_id` 并在整个生命周期
 | 59 | POST | `/v1/workspaces/{id}/mcp/refresh-resources` | 刷新 MCP Resources |
 | 60 | POST | `/v1/workspaces/{id}/mcp/docker/enable` | 启用 Docker MCP |
 | 61 | POST | `/v1/workspaces/{id}/mcp/docker/disable` | 禁用 Docker MCP |
-| 62 | GET | `/v1/docs/` | Swagger 文档 |
+| 62 | GET | `/v1/lsp/fix-targets` | LSP 安装目标 |
+| 63 | POST | `/v1/workspaces/{id}/lsps/{lsp}/fix` | 调度 LSP 安装 + 启动 |
+| 64 | GET | `/v1/workspaces/{id}/lsps/{lsp}/fix` | LSP 修复作业状态 |
+| 65 | GET | `/v1/workspaces/{id}/git-info` | 工作区 git 信息 |
+| 66 | GET | `/v1/workspaces/{id}/project-memory` | 读取项目记忆 |
+| 67 | POST | `/v1/workspaces/{id}/project-memory` | 覆盖项目记忆 |
+| 68 | GET | `/v1/docs/` | Swagger 文档 |

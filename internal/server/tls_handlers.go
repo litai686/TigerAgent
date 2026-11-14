@@ -19,16 +19,12 @@ func (c *controllerV1) handleGetTLSInfo(w http.ResponseWriter, _ *http.Request) 
 	info := proto.TLSInfo{
 		TLSRequired: c.server.TLSEnabled(),
 		Protocol:    "plaintext",
-		ClientAuth:  "none",
+		Auth:        c.server.AuthMode(),
 	}
 	if c.server.TLSEnabled() {
 		info.Fingerprint = c.server.TLSFingerprint()
 		info.ServerName = ServerSNI
 		info.Protocol = "tls1.3"
-		info.ClientAuth = c.server.ClientAuthMode()
-		if info.ClientAuth == "" {
-			info.ClientAuth = "mtls"
-		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(info)

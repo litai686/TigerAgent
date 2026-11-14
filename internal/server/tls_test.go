@@ -1,10 +1,18 @@
 package server
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,15 +30,17 @@ func newTestCertStore(t *testing.T) *CertStore {
 	return cs
 }
 
-func TestCertStoreGeneratesEd25519Identity(t *testing.T) {
+func TestCertStoreGeneratesECDSAP256Identity(t *testing.T) {
 	dir := t.TempDir()
 	cs, err := NewCertStore(dir, 30)
 	require.NoError(t, err)
 
 	leaf := cs.Leaf()
 	require.NotNil(t, leaf)
-	_, ok := leaf.PublicKey.(ed25519.PublicKey)
-	require.True(t, ok, "server certificate must use Ed25519")
+	pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	require.True(t, ok, "server certificate must use ECDSA")
+	require.Equal(t, elliptic.P256().Params().Name, pub.Curve.Params().Name)
+	require.Equal(t, x509.ECDSAWithSHA256, leaf.SignatureAlgorithm)
 
 	require.Equal(t, []string{ServerSNI, "localhost"}, leaf.DNSNames)
 	require.Contains(t, leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
@@ -77,7 +87,8 @@ func TestCertStoreFingerprintStableAcrossResign(t *testing.T) {
 	before := cs.Fingerprint()
 
 	// Re-sign with the same key: the SPKI pin must not change, otherwise
-	// every paired client would have to re-pair for a certificate renewal.
+	// every configured client would have to be re-pointed at a certificate
+	// renewal.
 	require.NoError(t, cs.RegenerateCert())
 	require.Equal(t, before, cs.Fingerprint())
 
@@ -130,61 +141,98 @@ func TestCertStoreRegenerateCertFailsWithoutKey(t *testing.T) {
 	require.Error(t, cs.RegenerateCert())
 }
 
-func TestSPKIFingerprintIgnoresCertificateBody(t *testing.T) {
-	keyPKCS8, certDER, err := NewDeviceIdentity("device-a")
-	require.NoError(t, err)
-	first, err := ClientCertificateFromDER(keyPKCS8, certDER)
-	require.NoError(t, err)
-
-	second, err := ClientCertificateFromDER(keyPKCS8, mustResign(t, keyPKCS8, certDER, "device-b"))
-	require.NoError(t, err)
-
-	require.Equal(t, SPKIFingerprint(first.Leaf), SPKIFingerprint(second.Leaf),
-		"re-signing with the same key must keep the SPKI pin")
-}
-
-func mustResign(t *testing.T, keyPKCS8, _ []byte, name string) []byte {
+// writeLegacyEd25519Identity lays down the key/certificate pair written by
+// releases that used Ed25519, so the migration path can be exercised.
+func writeLegacyEd25519Identity(t *testing.T, dir string) {
 	t.Helper()
-	priv, err := parsePrivateKey(keyPKCS8)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	der, err := GenerateDeviceCertificate(priv, name, 10)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: serverCertCN},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{ServerSNI, "localhost"},
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
 	require.NoError(t, err)
-	return der
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ServerKeyFile), keyDER, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ServerCertFile), der, 0o644))
 }
 
-func TestGenerateDeviceCertificateHasClientAuthEKU(t *testing.T) {
-	keyPKCS8, certDER, err := NewDeviceIdentity("macbook")
+func TestCertStoreReplacesLegacyEd25519Identity(t *testing.T) {
+	dir := t.TempDir()
+	writeLegacyEd25519Identity(t, dir)
+	legacyPin, err := FingerprintFromFile(filepath.Join(dir, ServerCertFile))
 	require.NoError(t, err)
-	require.NotEmpty(t, keyPKCS8)
 
-	leaf, err := parseCertificateBytes(certDER)
+	cs, err := NewCertStore(dir, 30)
 	require.NoError(t, err)
-	require.Equal(t, "macbook", leaf.Subject.CommonName)
-	require.Contains(t, leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth)
-	require.NotContains(t, leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
-	_, ok := leaf.PublicKey.(ed25519.PublicKey)
+	require.True(t, cs.LegacyIdentityReplaced(), "legacy Ed25519 material must be reported")
+	require.NotEqual(t, legacyPin, cs.Fingerprint(), "the new identity has a new pin")
+
+	pub, ok := cs.Leaf().PublicKey.(*ecdsa.PublicKey)
 	require.True(t, ok)
+	require.Equal(t, elliptic.P256().Params().Name, pub.Curve.Params().Name)
+
+	// The migrated files are stable: a restart keeps the pin and does not
+	// report another migration.
+	reloaded, err := NewCertStore(dir, 30)
+	require.NoError(t, err)
+	require.False(t, reloaded.LegacyIdentityReplaced())
+	require.Equal(t, cs.Fingerprint(), reloaded.Fingerprint())
 }
 
-func TestServerTLSConfigRequiresTLS13AndNoTickets(t *testing.T) {
-	cs := newTestCertStore(t)
-	clients, err := NewClientStore(t.TempDir())
+func TestCertStoreReplacesLegacyCertificateWithoutKey(t *testing.T) {
+	dir := t.TempDir()
+	writeLegacyEd25519Identity(t, dir)
+	require.NoError(t, os.Remove(filepath.Join(dir, ServerKeyFile)))
+
+	cs, err := NewCertStore(dir, 30)
+	require.NoError(t, err)
+	require.True(t, cs.LegacyIdentityReplaced())
+	require.True(t, isP256(cs.Leaf().PublicKey))
+}
+
+func TestServerTLSConfigLoadsECDSAP256Pair(t *testing.T) {
+	dir := t.TempDir()
+	_, err := NewCertStore(dir, 0)
 	require.NoError(t, err)
 
-	cfg, err := ServerTLSConfig(TLSOptions{CertStore: cs, ClientAuth: "mtls", Clients: clients})
+	cfg, err := ServerTLSConfig(TLSOptions{
+		CertFile: filepath.Join(dir, ServerCertFile),
+		KeyFile:  filepath.Join(dir, ServerKeyFile),
+	})
+	require.NoError(t, err)
+	require.Len(t, cfg.Certificates, 1)
+	require.NotNil(t, cfg.Certificates[0].Leaf)
+}
+
+func TestServerTLSConfigRejectsLegacyEd25519Pair(t *testing.T) {
+	dir := t.TempDir()
+	writeLegacyEd25519Identity(t, dir)
+
+	_, err := ServerTLSConfig(TLSOptions{
+		CertFile: filepath.Join(dir, ServerCertFile),
+		KeyFile:  filepath.Join(dir, ServerKeyFile),
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "ECDSA P-256")
+}
+
+func TestServerTLSConfigTLS13WithoutClientCerts(t *testing.T) {
+	cs := newTestCertStore(t)
+	cfg, err := ServerTLSConfig(TLSOptions{CertStore: cs})
 	require.NoError(t, err)
 	require.Equal(t, uint16(tls.VersionTLS13), cfg.MinVersion)
 	require.Equal(t, uint16(tls.VersionTLS13), cfg.MaxVersion)
-	require.True(t, cfg.SessionTicketsDisabled)
-	require.Equal(t, tls.RequireAnyClientCert, cfg.ClientAuth)
-	require.NotNil(t, cfg.VerifyPeerCertificate)
-}
-
-func TestServerTLSConfigClientAuthNone(t *testing.T) {
-	cs := newTestCertStore(t)
-	cfg, err := ServerTLSConfig(TLSOptions{CertStore: cs, ClientAuth: "none"})
-	require.NoError(t, err)
-	require.Equal(t, tls.NoClientCert, cfg.ClientAuth)
+	require.Equal(t, tls.NoClientCert, cfg.ClientAuth, "clients authenticate with a token, not a certificate")
 	require.Nil(t, cfg.VerifyPeerCertificate)
 	require.False(t, cfg.SessionTicketsDisabled)
 }
@@ -208,4 +256,182 @@ func TestParseFingerprint(t *testing.T) {
 
 	_, err = ParseFingerprint("   ")
 	require.Error(t, err)
+}
+
+func TestAuthStoreCreatesPersistsAndRotatesTokens(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewAuthStore(dir)
+	require.NoError(t, err)
+
+	first := store.FirstToken()
+	require.Len(t, first.Token, 43, "32 random bytes as base64url without padding")
+	decoded, err := base64.RawURLEncoding.DecodeString(first.Token)
+	require.NoError(t, err)
+	require.Len(t, decoded, 32)
+	require.Equal(t, "default", first.Name)
+	require.NotEmpty(t, first.ID)
+
+	// A restart must keep the same tokens, otherwise every client would have
+	// to be reconfigured on every restart.
+	reloaded, err := NewAuthStore(dir)
+	require.NoError(t, err)
+	require.Equal(t, first.Token, reloaded.FirstToken().Token)
+
+	if _, ok := store.Verify(first.Token); !ok {
+		t.Fatal("token must verify")
+	}
+	if _, ok := store.Verify(""); ok {
+		t.Fatal("empty token must not verify")
+	}
+	if _, ok := store.Verify(first.Token + "x"); ok {
+		t.Fatal("wrong token must not verify")
+	}
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(dir, TokensFile))
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+
+	rotated, err := store.Rotate()
+	require.NoError(t, err)
+	require.NotEqual(t, first.Token, rotated.Token)
+	if _, ok := store.Verify(first.Token); ok {
+		t.Fatal("rotation must invalidate the old token")
+	}
+	if _, ok := store.Verify(rotated.Token); !ok {
+		t.Fatal("rotated token must verify")
+	}
+}
+
+func TestAuthStoreAddAndDeleteTokens(t *testing.T) {
+	store, err := NewAuthStore(t.TempDir())
+	require.NoError(t, err)
+
+	created, err := store.Add("laptop")
+	require.NoError(t, err)
+	require.Equal(t, "laptop", created.Name)
+	require.Len(t, store.Tokens(), 2)
+
+	deleted, err := store.Delete(created.ID)
+	require.NoError(t, err)
+	require.Equal(t, created.ID, deleted.ID)
+	if _, ok := store.Verify(created.Token); ok {
+		t.Fatal("deleted token must not verify")
+	}
+
+	// The last token cannot be deleted: it would lock the admin UI out.
+	last := store.FirstToken()
+	_, err = store.Delete(last.ID)
+	require.Error(t, err)
+	if _, ok := store.Verify(last.Token); !ok {
+		t.Fatal("refused deletion must keep the token valid")
+	}
+}
+
+func TestAuthStoreMigratesLegacyTokenFile(t *testing.T) {
+	dir := t.TempDir()
+	legacy := "legacy-token-value"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, legacyTokenFile), []byte(legacy+"\n"), 0o600))
+
+	store, err := NewAuthStore(dir)
+	require.NoError(t, err)
+	rec, ok := store.Verify(legacy)
+	require.True(t, ok, "v0.8 token must keep working after the upgrade")
+	require.Equal(t, "default", rec.Name)
+	require.NoFileExists(t, filepath.Join(dir, legacyTokenFile))
+}
+
+func TestAuthStoreReloadsExternalRotation(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewAuthStore(dir)
+	require.NoError(t, err)
+	old := store.FirstToken().Token
+
+	// A second process (e.g. `tigerAgent --rotate-token`) rewrites the file
+	// behind the running server's back.
+	other, err := NewAuthStore(dir)
+	require.NoError(t, err)
+	rotated, err := other.Rotate()
+	require.NoError(t, err)
+
+	// Bypass the 1s stat throttle.
+	store.checkedAt = time.Time{}
+	store.mtime = time.Time{}
+
+	if _, ok := store.Verify(old); ok {
+		t.Fatal("external rotation must invalidate the old token")
+	}
+	if _, ok := store.Verify(rotated.Token); !ok {
+		t.Fatal("external rotation must take effect without a restart")
+	}
+}
+
+func TestAuthStoreTracksConnections(t *testing.T) {
+	store, err := NewAuthStore(t.TempDir())
+	require.NoError(t, err)
+	id := store.FirstToken().ID
+
+	require.Equal(t, 0, store.ActiveConnections(id))
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+
+	store.AttachConn(id, a)
+	store.AttachConn(id, b)
+	require.Equal(t, 2, store.ActiveConnections(id))
+	require.Equal(t, 2, store.TotalActiveConnections())
+
+	store.DetachConn(a)
+	require.Equal(t, 1, store.ActiveConnections(id))
+}
+
+func TestConnectionStringBundlesEverything(t *testing.T) {
+	got := ConnectionString("192.168.1.20:18471", "sha256:abc", "tok")
+	require.Equal(t, "tigerAgent://192.168.1.20:18471?fp=sha256:abc&token=tok", got)
+}
+
+func TestAuthHandler(t *testing.T) {
+	store, err := NewAuthStore(t.TempDir())
+	require.NoError(t, err)
+	token := store.FirstToken().Token
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	newServer := func(withAuth bool) http.Handler {
+		s := &Server{}
+		if withAuth {
+			s.EnableAuth(store)
+		}
+		return s.authHandler(next)
+	}
+
+	do := func(h http.Handler, path, header string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if header != "" {
+			req.Header.Set("Authorization", header)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Without a store every route stays open (unix sockets / named pipes).
+	require.Equal(t, http.StatusOK, do(newServer(false), "/v1/config", "").Code)
+
+	h := newServer(true)
+	require.Equal(t, http.StatusOK, do(h, "/v1/health", "").Code, "health stays public")
+	require.Equal(t, http.StatusOK, do(h, "/v1/version", "").Code, "version stays public")
+	require.Equal(t, http.StatusOK, do(h, "/v1/tls/info", "").Code, "tls info stays public")
+	require.Equal(t, http.StatusOK, do(h, "/admin/", "").Code, "admin UI handles its own session")
+
+	unauthorized := do(h, "/v1/config", "")
+	require.Equal(t, http.StatusUnauthorized, unauthorized.Code)
+	require.Contains(t, unauthorized.Header().Get("WWW-Authenticate"), "Bearer")
+	require.Equal(t, http.StatusUnauthorized, do(h, "/v1/config", "Bearer wrong").Code)
+	require.Equal(t, http.StatusUnauthorized, do(h, "/v1/config", token).Code, "scheme is required")
+	require.Equal(t, http.StatusOK, do(h, "/v1/config", "Bearer "+token).Code)
+	require.Equal(t, http.StatusOK, do(h, "/v1/config", "bearer "+token).Code)
 }

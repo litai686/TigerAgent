@@ -112,6 +112,12 @@ type Backend struct {
 	shutdownFn  ShutdownFunc
 	createGrace time.Duration
 	detachGrace time.Duration
+
+	// lspFixes holds install-and-start repairs keyed by
+	// "<workspaceID>\x00<lsp name>". Installing a language server can take
+	// minutes, so the HTTP request only schedules the work and callers poll
+	// the job instead of holding a request open past client timeouts.
+	lspFixes *csync.Map[string, *LSPFixJob]
 }
 
 // clientState tracks one client's claim on a workspace.
@@ -245,6 +251,7 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 		shutdownFn:  shutdownFn,
 		createGrace: DefaultCreateGrace,
 		detachGrace: durationFromEnv("TIGERAGENT_SERVER_DETACH_GRACE", DefaultDetachGrace),
+		lspFixes:    csync.NewMap[string, *LSPFixJob](),
 	}
 }
 
@@ -885,6 +892,13 @@ func (b *Backend) VersionInfo() proto.VersionInfo {
 		// lock must be released (process killed) for an upgrade to
 		// succeed while the server is live.
 		Pid: os.Getpid(),
+		Capabilities: []string{
+			"settings_v1",
+			"proxy_test",
+			"fs_list",
+			"system_info",
+			"skills_install",
+		},
 	}
 }
 

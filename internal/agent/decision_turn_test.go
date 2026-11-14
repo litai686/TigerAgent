@@ -89,9 +89,9 @@ func newDecisionTestAgent(t *testing.T, outputs ...string) (*sessionAgent, fakeE
 
 func boolResult(value bool) string {
 	if value {
-		return `<adm_decision_result>{"type":"bool","value":true,"reason":"ok"}</adm_decision_result>`
+		return `<agent_decision_result>{"type":"bool","value":true,"reason":"ok"}</agent_decision_result>`
 	}
-	return `<adm_decision_result>{"type":"bool","value":false,"reason":"ok"}</adm_decision_result>`
+	return `<agent_decision_result>{"type":"bool","value":false,"reason":"ok"}</agent_decision_result>`
 }
 
 func assistantTexts(t *testing.T, env fakeEnv, sessionID string) []string {
@@ -139,7 +139,7 @@ func TestDecisionTurn_ValidFirstAttemptEndsTurn(t *testing.T) {
 	require.Contains(t, systemText(reqs[0]), "base system prompt")
 	require.NotNil(t, reqs[0].ResponseFormat, "structured_output=auto must request a response schema")
 	require.Equal(t, "json_schema", reqs[0].ResponseFormat.Type)
-	require.Equal(t, "adm_decision_result", reqs[0].ResponseFormat.JSONSchema.Name)
+	require.Equal(t, "agent_decision_result", reqs[0].ResponseFormat.JSONSchema.Name)
 
 	// P2: the result is stored as a decision part, and the assistant text no
 	// longer carries the raw JSON block.
@@ -345,7 +345,7 @@ func TestDecisionTurn_RetriesWithoutResponseFormatOnRejection(t *testing.T) {
 
 // A decision turn must never reason: the server pins reasoning_effort=none on
 // every request, whatever the app-wide model configuration says. That
-// configuration is not the right owner — the TUI/WeChat clients never touch it
+// configuration is not the right owner — the TUI clients never touch it
 // and a user can flip the desktop toggle mid-session.
 func TestDecisionTurn_AlwaysDisablesReasoning(t *testing.T) {
 	t.Parallel()

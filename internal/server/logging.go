@@ -15,13 +15,13 @@ func (s *Server) loggingHandler(next http.Handler) http.Handler {
 
 		start := time.Now()
 		lrw := &loggingResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
-		client := clientFingerprint(r)
+		auth := authKind(r)
 		s.logger.Debug(
 			"HTTP request",
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.String("remote_addr", r.RemoteAddr),
-			slog.String("client", client),
+			slog.String("auth", auth),
 			slog.String("user_agent", r.UserAgent()),
 		)
 
@@ -35,10 +35,19 @@ func (s *Server) loggingHandler(next http.Handler) http.Handler {
 			slog.Int("status", lrw.statusCode),
 			slog.Duration("duration", duration),
 			slog.String("remote_addr", r.RemoteAddr),
-			slog.String("client", client),
+			slog.String("auth", auth),
 			slog.String("user_agent", r.UserAgent()),
 		)
 	})
+}
+
+// authKind labels a request in the access log without ever logging the
+// credential itself.
+func authKind(r *http.Request) string {
+	if bearerToken(r.Header.Get("Authorization")) != "" {
+		return "bearer"
+	}
+	return ""
 }
 
 type loggingResponseWriter struct {

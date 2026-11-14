@@ -3,12 +3,15 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 
 	tea "charm.land/bubbletea/v2"
 
 	mcptools "github.com/tigerAgent/tigerAgent/internal/agent/tools/mcp"
 	"github.com/tigerAgent/tigerAgent/internal/app"
 	"github.com/tigerAgent/tigerAgent/internal/config"
+	"github.com/tigerAgent/tigerAgent/internal/lsp"
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
 )
 
@@ -99,6 +102,114 @@ func (b *Backend) LSPStopAll(ctx context.Context, workspaceID string) error {
 
 	ws.LSPManager.StopAll(ctx)
 	return nil
+}
+
+// LSPFixTargets returns the language servers the server can install itself,
+// plus manual-install hints for the rest.
+func (b *Backend) LSPFixTargets() []lsp.FixTarget {
+	return lsp.FixTargets()
+}
+
+// LSPFixResult is the state of one install-and-start repair.
+type LSPFixResult struct {
+	Name    string
+	Running bool
+	Output  string
+	State   lsp.ServerState
+	Error   string
+}
+
+// LSPFixJob tracks one repair. Installs live outside the request because npm
+// and cargo regularly take minutes, longer than any client HTTP timeout.
+type LSPFixJob struct {
+	mu     sync.Mutex
+	result LSPFixResult
+}
+
+func (j *LSPFixJob) snapshot() LSPFixResult {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.result
+}
+
+func lspFixKey(workspaceID, name string) string {
+	return workspaceID + "\x00" + name
+}
+
+// LSPFixStart schedules an install-and-start repair for the named language
+// server and returns immediately with the job state. Calling it again while
+// the same repair runs returns the running job instead of starting a second
+// package manager. Callers poll LSPFixStatus for the outcome.
+func (b *Backend) LSPFixStart(workspaceID, name string) (LSPFixResult, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return LSPFixResult{}, err
+	}
+	if ws.App == nil {
+		return LSPFixResult{}, errors.New("workspace has no application instance")
+	}
+	if !lsp.IsFixable(name) {
+		return LSPFixResult{}, fmt.Errorf("该语言服务器不支持自动安装: %s", name)
+	}
+
+	key := lspFixKey(workspaceID, name)
+	job, ok := b.lspFixes.Get(key)
+	if !ok {
+		job = &LSPFixJob{}
+		b.lspFixes.Set(key, job)
+	}
+
+	job.mu.Lock()
+	if job.result.Running {
+		snapshot := job.result
+		job.mu.Unlock()
+		return snapshot, nil
+	}
+	job.result = LSPFixResult{Name: name, Running: true, State: lsp.StateUnstarted}
+	job.mu.Unlock()
+
+	go b.runLSPFix(ws, job, name)
+	return job.snapshot(), nil
+}
+
+// LSPFixStatus returns the current state of the named repair. The second
+// return value is false when no repair was ever requested for that server.
+func (b *Backend) LSPFixStatus(workspaceID, name string) (LSPFixResult, bool) {
+	job, ok := b.lspFixes.Get(lspFixKey(workspaceID, name))
+	if !ok {
+		return LSPFixResult{Name: name}, false
+	}
+	return job.snapshot(), true
+}
+
+// runLSPFix installs the binary on the server host and starts the server. The
+// workspace context is used so closing the workspace abandons the repair.
+func (b *Backend) runLSPFix(ws *Workspace, job *LSPFixJob, name string) {
+	var proxyURL string
+	if cfg := ws.Cfg.Config(); cfg != nil && cfg.AgentProxy != nil && cfg.AgentProxy.Enabled {
+		proxyURL = cfg.AgentProxy.URL
+	}
+
+	output, fixErr := lsp.Fix(ws.ctx, name, proxyURL)
+
+	result := LSPFixResult{Name: name, Running: false, Output: output}
+	if fixErr != nil {
+		result.Error = fixErr.Error()
+	} else {
+		// A forced start ignores the auto-start allowlist: the user asked for
+		// this server explicitly.
+		ws.LSPManager.StartNamed(ws.ctx, name)
+		if info, ok := ws.App.GetLSPState(name); ok {
+			result.State = info.State
+			if info.Error != nil {
+				result.Error = info.Error.Error()
+			}
+		}
+	}
+
+	job.mu.Lock()
+	job.result = result
+	job.mu.Unlock()
 }
 
 // MCPGetStates returns the current state of all MCP clients.

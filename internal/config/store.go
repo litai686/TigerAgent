@@ -402,10 +402,25 @@ func (s *ConfigStore) OverridePreferredModel(model SelectedModel) {
 //
 // The write is protected by an in-process mutex and a cross-process flock.
 func (s *ConfigStore) RemoveConfigField(scope Scope, key string) error {
+	return s.RemoveConfigFields(scope, []string{key})
+}
+
+// RemoveConfigFields removes several keys from the config file in a single
+// atomic write, then reloads once. Callers that apply a batch of settings
+// (e.g. POST /v1/settings removing providers and MCP servers together) use
+// this to avoid one reload per key.
+func (s *ConfigStore) RemoveConfigFields(scope Scope, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
 	err := s.atomicWrite(scope, func(data []byte) ([]byte, error) {
-		v, sErr := sjson.Delete(string(data), key)
-		if sErr != nil {
-			return nil, fmt.Errorf("failed to delete config field %s: %w", key, sErr)
+		v := string(data)
+		for _, key := range keys {
+			nv, sErr := sjson.Delete(v, key)
+			if sErr != nil {
+				return nil, fmt.Errorf("failed to delete config field %s: %w", key, sErr)
+			}
+			v = nv
 		}
 		return []byte(v), nil
 	})

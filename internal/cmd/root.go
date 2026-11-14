@@ -38,17 +38,15 @@ func init() {
 	// Transport security for tcp:// listeners. unix/npipe stay plaintext and
 	// rely on OS permissions.
 	rootCmd.Flags().String("tls", "", "TLS mode for the listener: auto|on|off (auto = on for tcp, off for unix/npipe)")
-	rootCmd.Flags().String("tls-cert", "", "Server certificate file (PEM or DER); requires --tls-key")
-	rootCmd.Flags().String("tls-key", "", "Server private key file (PKCS#8 PEM or DER); requires --tls-cert")
-	rootCmd.Flags().String("tls-client-auth", "", "Client authentication: mtls|none (default mtls for tcp)")
+	rootCmd.Flags().String("tls-cert", "", "Server certificate file (PEM or DER; the key must be ECDSA P-256); requires --tls-key")
+	rootCmd.Flags().String("tls-key", "", "Server private key file (PKCS#8 PEM or DER; ECDSA P-256); requires --tls-cert")
 	rootCmd.Flags().Int("tls-cert-days", 0, "Self-signed certificate lifetime in days (default 3650)")
 	rootCmd.Flags().Bool("allow-plaintext-tcp", false, "Allow a plaintext tcp listener without TLS (dangerous)")
 	rootCmd.Flags().Bool("tls-regenerate", false, "Regenerate the server key pair (changes the fingerprint)")
 	rootCmd.Flags().Bool("tls-regenerate-cert", false, "Re-sign the server certificate with the same key (fingerprint unchanged)")
 	rootCmd.Flags().Bool("print-fingerprint", false, "Print the server fingerprint and exit")
-	rootCmd.Flags().StringSlice("pinned-clients", nil, "Pre-approve client fingerprints (comma separated)")
-	rootCmd.Flags().String("pair-window", "", "Open a pairing window at startup, e.g. 5m")
-	rootCmd.Flags().Bool("pair-auto-approve", false, "Auto-approve devices during the startup pairing window")
+	rootCmd.Flags().Bool("print-connection", false, "Print the client connection string (address + fingerprint + token) and exit")
+	rootCmd.Flags().Bool("rotate-token", false, "Rotate all bearer tokens, print the new connection string and exit")
 
 	rootCmd.AddCommand(
 		dirsCmd,
@@ -58,9 +56,6 @@ func init() {
 		statsCmd,
 		sessionCmd,
 		evalCmd,
-		clientsCmd,
-		pairCmd,
-		deviceCmd,
 	)
 }
 

@@ -150,19 +150,35 @@ func (s *Manager) Start(ctx context.Context, path string) {
 	var wg sync.WaitGroup
 	for name, server := range s.manager.GetServers() {
 		wg.Go(func() {
-			s.startServer(ctx, name, path, server)
+			s.startServer(ctx, name, path, server, false)
 		})
 	}
 	wg.Wait()
 }
 
+// StartNamed starts the named LSP server right away, bypassing the file-type
+// matching, the auto-start allowlist and the Options.AutoLSP switch. It backs
+// user-initiated flows (repair: install the binary, then start it) where the
+// caller already knows which server to start, so the file-triggered path
+// cannot express the intent. Reports false for unknown servers.
+func (s *Manager) StartNamed(ctx context.Context, name string) bool {
+	server, ok := s.manager.GetServer(name)
+	if !ok {
+		return false
+	}
+	// The server was just installed: drop the cooldown recorded by the failed
+	// attempt that triggered the repair, otherwise the start is skipped.
+	s.clearUnavailable(name)
+	s.startServer(ctx, name, "", server, true)
+	return true
+}
+
 // autoStartAllowlist contains the bundled LSP servers common enough to
 // auto-start for a matching file without an explicit user configuration. It
-// mirrors the servers the desktop app offers to install for the user (see
-// LSP_FIX_TABLE in src-tauri/src/pages/agent.rs). Every other bundled server
-// only starts after the user opts in with an "lsp" entry in tigerAgent.json,
-// so niche or not-installed servers are no longer probed - and reported on
-// the LSP panel - on every file event.
+// mirrors the servers the fix panel can install (see fixTable in fix.go).
+// Every other bundled server only starts after the user opts in with an "lsp"
+// entry in tigerAgent.json, so niche or not-installed servers are no longer
+// probed - and reported on the LSP panel - on every file event.
 var autoStartAllowlist = map[string]bool{
 	"rust_analyzer": true,
 	"gopls":         true,
@@ -216,12 +232,12 @@ var skipAutoStartCommands = map[string]bool{
 	"tflint":  true,
 }
 
-func (s *Manager) startServer(ctx context.Context, name, filepath string, server *powernapconfig.ServerConfig) {
+func (s *Manager) startServer(ctx context.Context, name, filepath string, server *powernapconfig.ServerConfig, force bool) {
 	var (
 		isUserConfigured = s.isUserConfigured(name)
 		autoLSP          = s.cfg.Config().Options.AutoLSP
 	)
-	if !isUserConfigured && autoLSP != nil && !*autoLSP {
+	if !force && !isUserConfigured && autoLSP != nil && !*autoLSP {
 		slog.Debug("Auto-start LSP disabled", "name", name)
 		return
 	}
@@ -240,12 +256,16 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 		}
 	}
 
-	if isUserConfigured {
-		if !handles(server, filepath, s.cfg.WorkingDir()) {
+	if !force {
+		// A forced start comes from an explicit user action (repair) and has no
+		// file path, so the file-type and allowlist gates do not apply.
+		if isUserConfigured {
+			if !handles(server, filepath, s.cfg.WorkingDir()) {
+				return
+			}
+		} else if !s.canAutoStart(name, filepath, s.cfg.WorkingDir(), server) {
 			return
 		}
-	} else if !s.canAutoStart(name, filepath, s.cfg.WorkingDir(), server) {
-		return
 	}
 
 	// Check again in case another goroutine started it in the meantime.

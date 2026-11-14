@@ -119,6 +119,12 @@
         },
         "agent_proxy": {
           "$ref": "#/$defs/AgentProxyConfig"
+        },
+        "work_directories": {
+          "items": {
+            "$ref": "#/$defs/WorkDirEntry"
+          },
+          "type": "array"
         }
       },
       "additionalProperties": false,
@@ -595,7 +601,7 @@
         },
         "server": {
           "$ref": "#/$defs/ServerOptions",
-          "description": "Transport security for server mode (tcp:// only): TLS 1.3 with Ed25519 mutual authentication"
+          "description": "Transport security for server mode (tcp:// only): TLS 1.3 with SPKI pinning and a bearer token"
         }
       },
       "additionalProperties": false,
@@ -824,37 +830,6 @@
           "description": "Lifetime of the self-signed server certificate in days",
           "default": 3650
         },
-        "client_auth": {
-          "type": "string",
-          "enum": [
-            "mtls",
-            "none"
-          ],
-          "description": "Client authentication mode: mtls requires a paired Ed25519 client certificate; none disables client authentication",
-          "default": "mtls"
-        },
-        "pinned_clients": {
-          "items": {
-            "type": "string",
-            "examples": [
-              "sha256:3q2-7wq0kKz0Yb6N..."
-            ]
-          },
-          "type": "array",
-          "description": "Client SPKI fingerprints to pre-approve (merged with clients.json)"
-        },
-        "pair_window": {
-          "type": "string",
-          "description": "Pairing window duration at startup (e.g. 5m). Empty disables it",
-          "examples": [
-            "5m"
-          ]
-        },
-        "pair_auto_approve": {
-          "type": "boolean",
-          "description": "Auto-approve unknown devices while the pairing window is open",
-          "default": false
-        },
         "allow_plaintext_tcp": {
           "type": "boolean",
           "description": "Allow a plaintext tcp listener without TLS (dangerous)",
@@ -999,6 +974,21 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "WorkDirEntry": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "is_default": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "path"
+      ]
     }
   }
 }

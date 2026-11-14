@@ -19,8 +19,8 @@ import (
 // ResultTag is the transport wrapper the model must emit. The tag is only a
 // locating convention: semantics are enforced by Parse.
 const (
-	ResultOpenTag  = "<adm_decision_result>"
-	ResultCloseTag = "</adm_decision_result>"
+	ResultOpenTag  = "<agent_decision_result>"
+	ResultCloseTag = "</agent_decision_result>"
 )
 
 // Mode enumerates the supported decision modes.

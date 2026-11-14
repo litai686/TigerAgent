@@ -203,3 +203,27 @@ func TestAnchorStoreCompactToBudgetReturnsEvicted(t *testing.T) {
 	}
 	require.Equal(t, 3, s.Len()+len(evicted), "kept+evicted must partition the set")
 }
+
+func TestProjectStoreReplaceFiltersAndPersists(t *testing.T) {
+	dir := t.TempDir()
+	p := NewProjectStore(dir)
+	p.Sync([]Anchor{{Kind: KindConstraint, Value: "keep me"}})
+
+	require.NoError(t, p.Replace([]Anchor{
+		{Kind: KindConstraint, Value: "new constraint"},
+		{Kind: KindDecision, Value: "new decision", Why: "because"},
+		{Kind: KindFact, Value: "session scoped, dropped"},
+		{Kind: KindConstraint, Value: "   "},
+	}))
+
+	got := p.Anchors()
+	require.Len(t, got, 2, "only durable kinds with values survive")
+
+	fresh := NewProjectStore(dir)
+	values := make([]string, 0, 2)
+	for _, a := range fresh.Anchors() {
+		values = append(values, a.Value)
+	}
+	require.ElementsMatch(t, []string{"new constraint", "new decision"}, values, "replacement is persisted")
+	require.NotContains(t, strings.Join(values, ","), "keep me", "replace drops anchors that are gone from the list")
+}

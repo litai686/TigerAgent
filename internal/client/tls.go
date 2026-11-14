@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,30 +24,31 @@ var (
 	// ErrNoServerCert means the server completed the handshake without a
 	// certificate.
 	ErrNoServerCert = errors.New("server presented no certificate")
-	// ErrClientNotPaired means the server rejected our client certificate: the
-	// device is not in clients.json (or was revoked). The user must approve
-	// this device's fingerprint on the server.
-	ErrClientNotPaired = errors.New("client certificate not paired")
+	// ErrUnauthorized means the server rejected the request because the
+	// bearer token is missing or wrong (HTTP 401).
+	ErrUnauthorized = errors.New("unauthorized: missing or invalid token")
 	// ErrServerRequiresTLS means we reached a TLS server with a plaintext
 	// request (or an old client).
 	ErrServerRequiresTLS = errors.New("server requires TLS")
 )
 
-// TLSConfig describes how to authenticate to a tcp:// server: pin the
-// server's SPKI and present this device's Ed25519 client certificate.
+// TLSConfig describes how to connect to a tcp:// server: pin the server's
+// SPKI and present the bearer token the server printed in its connection
+// string. TLS provides confidentiality, integrity and replay protection; the
+// token only proves who is calling.
 type TLSConfig struct {
-	// Pin is the server SPKI fingerprint ("sha256:..."), obtained out of band
-	// (`tigerAgent --print-fingerprint`, `pair --qr`, or the server log).
+	// Pin is the server SPKI fingerprint ("sha256:..."), taken from the
+	// connection string (`tigerAgent --print-connection`) or the server log.
 	Pin string
-	// DeviceKeyPKCS8 and DeviceCertDER are this device's identity.
-	DeviceKeyPKCS8 []byte
-	DeviceCertDER  []byte
+	// Token is the bearer credential from the same connection string. Empty
+	// means the server does not enforce authentication.
+	Token string
 	// ServerName is the SNI to send. Defaults to server.ServerSNI.
 	ServerName string
 }
 
-// EnableTLS switches the client to TLS 1.3 with Ed25519 mutual
-// authentication. It must be called before the first request.
+// EnableTLS switches the client to TLS 1.3 with SPKI pinning and installs the
+// bearer token. It must be called before the first request.
 func (c *Client) EnableTLS(cfg TLSConfig) error {
 	if strings.TrimSpace(cfg.Pin) == "" {
 		return errors.New("tls: server fingerprint is required")
@@ -58,25 +57,18 @@ func (c *Client) EnableTLS(cfg TLSConfig) error {
 	if err != nil {
 		return fmt.Errorf("tls: %w", err)
 	}
-	if len(cfg.DeviceKeyPKCS8) == 0 || len(cfg.DeviceCertDER) == 0 {
-		return errors.New("tls: device key and certificate are required")
-	}
-	cert, err := server.ClientCertificateFromDER(cfg.DeviceKeyPKCS8, cfg.DeviceCertDER)
-	if err != nil {
-		return fmt.Errorf("tls: load device certificate: %w", err)
-	}
 	sni := cfg.ServerName
 	if sni == "" {
 		sni = server.ServerSNI
 	}
 
 	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		MaxVersion:   tls.VersionTLS13,
-		ServerName:   sni,
-		Certificates: []tls.Certificate{cert},
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS13,
+		ServerName: sni,
 		// Self-signed servers are not in the system trust store; identity is
-		// established by the SPKI pin below.
+		// established by the SPKI pin below. This is server-only
+		// authentication: clients authenticate with the bearer token.
 		InsecureSkipVerify: true, //nolint:gosec // pin check in VerifyConnection
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
@@ -115,12 +107,18 @@ func (c *Client) EnableTLS(cfg TLSConfig) error {
 	tr.DialContext = dialTLS
 	tr.DialTLSContext = dialTLS
 	c.h.Transport = tr
+	c.token = strings.TrimSpace(cfg.Token)
 	return nil
 }
 
+// SetToken installs the bearer token without changing the transport. TLS
+// deployments normally pass Token to EnableTLS instead; this exists for
+// plaintext tcp/unix callers.
+func (c *Client) SetToken(token string) {
+	c.token = strings.TrimSpace(token)
+}
+
 // classifyTLSError maps Go TLS errors onto the sentinels callers act on.
-// The server returns a generic "bad certificate" alert for every client
-// rejection reason, so the only safe interpretation is "not paired (yet)".
 func classifyTLSError(err error) error {
 	if err == nil {
 		return nil
@@ -132,83 +130,10 @@ func classifyTLSError(err error) error {
 	switch {
 	case strings.Contains(msg, "fingerprint mismatch"):
 		return fmt.Errorf("%w: %v", ErrFingerprintMismatch, err)
-	case strings.Contains(msg, "bad certificate"):
-		return fmt.Errorf("%w: %v", ErrClientNotPaired, err)
 	case strings.Contains(msg, "protocol version"):
 		return fmt.Errorf("server does not support TLS 1.3: %w", err)
 	case strings.Contains(msg, "first record does not look like a tls handshake"):
 		return fmt.Errorf("%w: %v", ErrServerRequiresTLS, err)
 	}
 	return err
-}
-
-// Device is this client's long-lived identity: an Ed25519 key plus a
-// self-signed clientAuth certificate. The fingerprint is what an operator
-// approves on the server.
-type Device struct {
-	KeyPKCS8    []byte
-	CertDER     []byte
-	Fingerprint string
-}
-
-// DevicePaths returns the files backing a device identity in dir.
-func DevicePaths(dir string) (keyPath, certPath string) {
-	return filepath.Join(dir, "device.key"), filepath.Join(dir, "device.crt")
-}
-
-// LoadOrCreateDevice loads the identity in dir, creating it when missing and
-// repairing a missing certificate from an intact key (the fingerprint, and
-// therefore the pairing, survives).
-func LoadOrCreateDevice(dir, name string) (*Device, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("create device dir: %w", err)
-	}
-	keyPath, certPath := DevicePaths(dir)
-	keyPKCS8, keyErr := os.ReadFile(keyPath)
-	certDER, certErr := os.ReadFile(certPath)
-
-	if keyErr == nil {
-		dev, err := deviceFromKey(keyPKCS8, certDER, certErr == nil, name)
-		if err == nil {
-			if certErr != nil {
-				if writeErr := os.WriteFile(certPath, dev.CertDER, 0o644); writeErr != nil {
-					return nil, fmt.Errorf("write device certificate: %w", writeErr)
-				}
-			}
-			return dev, nil
-		}
-		// Corrupt key: fall through and mint a new identity.
-	}
-
-	keyPKCS8, certDER, err := server.NewDeviceIdentity(name)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(keyPath, keyPKCS8, 0o600); err != nil {
-		return nil, fmt.Errorf("write device key: %w", err)
-	}
-	_ = os.Chmod(keyPath, 0o600)
-	if err := os.WriteFile(certPath, certDER, 0o644); err != nil {
-		return nil, fmt.Errorf("write device certificate: %w", err)
-	}
-	return deviceFromKey(keyPKCS8, certDER, true, name)
-}
-
-func deviceFromKey(keyPKCS8, certDER []byte, haveCert bool, name string) (*Device, error) {
-	if !haveCert {
-		cert, err := server.GenerateDeviceCertFromKeyPKCS8(keyPKCS8, name)
-		if err != nil {
-			return nil, err
-		}
-		certDER = cert
-	}
-	tlsCert, err := server.ClientCertificateFromDER(keyPKCS8, certDER)
-	if err != nil {
-		return nil, err
-	}
-	return &Device{
-		KeyPKCS8:    keyPKCS8,
-		CertDER:     certDER,
-		Fingerprint: server.SPKIFingerprint(tlsCert.Leaf),
-	}, nil
 }

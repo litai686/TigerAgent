@@ -24,6 +24,10 @@ const docTemplate = `{
     "paths": {
         "/clients/{client_id}": {
             "delete": {
+                "tags": [
+                    "system"
+                ],
+                "summary": "Retire a client",
                 "parameters": [
                     {
                         "type": "string",
@@ -43,11 +47,7 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                },
-                "summary": "Retire a client",
-                "tags": [
-                    "system"
-                ]
+                }
             }
         },
         "/config": {
@@ -80,7 +80,7 @@ const docTemplate = `{
                 "summary": "Send server control command",
                 "parameters": [
                     {
-                        "description": "Control command (e.g. shutdown)",
+                        "description": "Control command (e.g. shutdown, shutdown_if_idle)",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -98,6 +98,84 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/proto.Error"
                         }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/fs/list": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "fs"
+                ],
+                "summary": "List server directory",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Directory to list (defaults to the user home directory)",
+                        "name": "path",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/fs/validate": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "fs"
+                ],
+                "summary": "Validate server paths",
+                "parameters": [
+                    {
+                        "description": "Paths to validate",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "type": "object"
+                            }
+                        }
                     }
                 }
             }
@@ -111,6 +189,367 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "OK"
+                    }
+                }
+            }
+        },
+        "/logs": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "List server log files",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.LogFileList"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/logs/{name}": {
+            "get": {
+                "description": "Tail (default 1000 lines, ` + "`" + `tail=0` + "`" + ` = whole file) or download one of the server's log files.",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "Read a server log file",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Log file name (from GET /logs)",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Lines to return; 0 = whole file",
+                        "name": "tail",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Send as attachment (Content-Disposition)",
+                        "name": "download",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/lsp/fix-targets": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "lsp"
+                ],
+                "summary": "List LSP repair targets",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/proto.LSPFixTarget"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/settings": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "settings"
+                ],
+                "summary": "Get settings",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/backend.SettingsView"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "settings"
+                ],
+                "summary": "Update settings",
+                "parameters": [
+                    {
+                        "description": "Settings patch",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/backend.SettingsPatch"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/backend.SettingsView"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/settings/proxy/test": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "settings"
+                ],
+                "summary": "Test proxy connectivity",
+                "parameters": [
+                    {
+                        "description": "Proxy test request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/backend.ProxyTestResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/skills/install": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "skills"
+                ],
+                "summary": "Install a skill from a URL",
+                "parameters": [
+                    {
+                        "description": "Install request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/server.skillInstallResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/skills/install-zip": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "skills"
+                ],
+                "summary": "Install or validate an uploaded skill package",
+                "parameters": [
+                    {
+                        "description": "Upload request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/server.skillInstallResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/skills/installed": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "skills"
+                ],
+                "summary": "List installed skills",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/skills/uninstall": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "skills"
+                ],
+                "summary": "Uninstall a skill",
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/system/info": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "Get server hardware info",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/sysinfo.Info"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/tls/info": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "Get TLS transport info",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.TLSInfo"
+                        }
                     }
                 }
             }
@@ -729,6 +1168,9 @@ const docTemplate = `{
         },
         "/workspaces/{id}/agent/sessions/{sid}/undo": {
             "post": {
+                "consumes": [
+                    "application/json"
+                ],
                 "tags": [
                     "agent"
                 ],
@@ -747,11 +1189,25 @@ const docTemplate = `{
                         "name": "sid",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "description": "Turn anchor",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/proto.UndoRequest"
+                        }
                     }
                 ],
                 "responses": {
                     "200": {
                         "description": "OK"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
                     },
                     "404": {
                         "description": "Not Found",
@@ -1300,6 +1756,40 @@ const docTemplate = `{
                 }
             }
         },
+        "/workspaces/{id}/git-info": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "Get workspace git info",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.GitInfo"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/workspaces/{id}/lsps": {
             "get": {
                 "produces": [
@@ -1459,6 +1949,92 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/lsps/{lsp}/fix": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "lsp"
+                ],
+                "summary": "Get LSP repair status",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "LSP client name",
+                        "name": "lsp",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.LSPFixResult"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "lsp"
+                ],
+                "summary": "Repair (install + start) an LSP server",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "LSP client name",
+                        "name": "lsp",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.LSPFixResult"
                         }
                     },
                     "404": {
@@ -2025,6 +2601,108 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "OK"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/project-memory": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Get project memory",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/proto.ProjectAnchor"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Replace project memory",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Full anchor list",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.ProjectMemoryRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/proto.ProjectAnchor"
+                            }
+                        }
                     },
                     "400": {
                         "description": "Bad Request",
@@ -2749,9 +3427,303 @@ const docTemplate = `{
                     }
                 }
             }
+        },
+        "/workspaces/{id}/skills/reload": {
+            "post": {
+                "tags": [
+                    "skills"
+                ],
+                "summary": "Reload skills",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
         }
     },
     "definitions": {
+        "backend.ProxyTestResult": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "latency_ms": {
+                    "type": "integer"
+                },
+                "ok": {
+                    "type": "boolean"
+                },
+                "target": {
+                    "type": "string"
+                },
+                "via": {
+                    "type": "string"
+                }
+            }
+        },
+        "backend.SettingsMCPView": {
+            "type": "object",
+            "properties": {
+                "args": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "command": {
+                    "type": "string"
+                },
+                "disabled": {
+                    "type": "boolean"
+                },
+                "env": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "env_keys": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "header_keys": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "headers": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "timeout": {
+                    "type": "integer"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
+        "backend.SettingsModelView": {
+            "type": "object",
+            "properties": {
+                "can_reason": {
+                    "type": "boolean"
+                },
+                "context_window": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "supports_images": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "backend.SettingsOptionsPatch": {
+            "type": "object",
+            "properties": {
+                "bash_allow_all": {
+                    "type": "boolean"
+                },
+                "project_memory_sync": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "backend.SettingsOptionsView": {
+            "type": "object",
+            "properties": {
+                "bash_allow_all": {
+                    "type": "boolean"
+                },
+                "project_memory_sync": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "backend.SettingsPatch": {
+            "type": "object",
+            "properties": {
+                "agent_proxy": {
+                    "$ref": "#/definitions/config.AgentProxyConfig"
+                },
+                "agent_vision_model": {
+                    "$ref": "#/definitions/config.SelectedModel"
+                },
+                "mcp": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/config.MCPConfig"
+                    }
+                },
+                "options": {
+                    "$ref": "#/definitions/backend.SettingsOptionsPatch"
+                },
+                "providers": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/config.ProviderConfig"
+                    }
+                },
+                "remove_mcp": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "remove_providers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "work_directories": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.WorkDirEntry"
+                    }
+                }
+            }
+        },
+        "backend.SettingsProviderView": {
+            "type": "object",
+            "properties": {
+                "api_key_masked": {
+                    "type": "string"
+                },
+                "base_url": {
+                    "type": "string"
+                },
+                "disabled": {
+                    "type": "boolean"
+                },
+                "has_key": {
+                    "type": "boolean"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "models": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/backend.SettingsModelView"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "backend.SettingsServerView": {
+            "type": "object",
+            "properties": {
+                "commit": {
+                    "type": "string"
+                },
+                "hostname": {
+                    "type": "string"
+                },
+                "os": {
+                    "type": "string"
+                },
+                "platform": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "backend.SettingsView": {
+            "type": "object",
+            "properties": {
+                "agent_proxy": {
+                    "$ref": "#/definitions/config.AgentProxyConfig"
+                },
+                "agent_proxy_effective": {
+                    "type": "boolean"
+                },
+                "agent_vision_model": {
+                    "$ref": "#/definitions/config.SelectedModel"
+                },
+                "mcp": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/backend.SettingsMCPView"
+                    }
+                },
+                "options": {
+                    "$ref": "#/definitions/backend.SettingsOptionsView"
+                },
+                "providers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/backend.SettingsProviderView"
+                    }
+                },
+                "server": {
+                    "$ref": "#/definitions/backend.SettingsServerView"
+                },
+                "work_directories": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.WorkDirEntry"
+                    }
+                }
+            }
+        },
+        "config.AgentProxyConfig": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
         "config.Attribution": {
             "type": "object",
             "properties": {
@@ -2928,7 +3900,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "context_window": {
-                    "description": "ContextWindow is the total token window (prompt + completion).",
+                    "description": "The three fields below are the pre-unification spellings. They exist as\nreal fields for one release so the generated JSON schema stays valid for\na config written by a desktop build that still dual-writes them. They are\nnever written back: they stay empty unless the input carried them.",
                     "type": "integer"
                 },
                 "cost_per_1m_in": {
@@ -2945,8 +3917,11 @@ const docTemplate = `{
                 "cost_per_1m_out_cached": {
                     "type": "number"
                 },
+                "ctx_size": {
+                    "description": "ContextWindow is the total token window (prompt + completion). The\nconfig key is ctx_size; the older context_window is still accepted.",
+                    "type": "integer"
+                },
                 "default_max_tokens": {
-                    "description": "DefaultMaxTokens caps a single response when the user does not set one.",
                     "type": "integer"
                 },
                 "default_reasoning_effort": {
@@ -2956,6 +3931,9 @@ const docTemplate = `{
                 "id": {
                     "description": "ID is the model identifier sent to the provider API. Required.",
                     "type": "string"
+                },
+                "max_output_tokens": {
+                    "type": "integer"
                 },
                 "name": {
                     "description": "Name is a human-readable label for UI display.",
@@ -2968,6 +3946,14 @@ const docTemplate = `{
                             "$ref": "#/definitions/config.ModelInfoOptions"
                         }
                     ]
+                },
+                "output_tokens": {
+                    "description": "DefaultMaxTokens is the model's output-token budget (config key\noutput_tokens; the older default_max_tokens is still accepted). Zero\nmeans \"derive it\": the room left in the window once the compaction\nthreshold (options.max_summarize_tokens) is respected. The value is\ninformational — requests never carry max_tokens, so it cannot bound what\nthe provider generates (it is surfaced in the step log).",
+                    "type": "integer"
+                },
+                "provider_max_output_tokens": {
+                    "description": "MaxOutputTokens is the hard ceiling on a single response's length for\nthis model, as enforced by the provider. It is metadata, not a user\nsetting: requests never derive max_tokens from it, DefaultMaxTokens is\nonly clamped to it so a misconfigured value is not rejected by the API;\nwhen both are unset the parameter is omitted and the provider's own\ndefault applies. Both provider_max_output_tokens and the older\nmax_output_tokens are accepted.",
+                    "type": "integer"
                 },
                 "reasoning_levels": {
                     "description": "ReasoningLevels enumerates the reasoning levels the model accepts.",
@@ -3019,6 +4005,106 @@ const docTemplate = `{
                 }
             }
         },
+        "config.Protocol": {
+            "type": "string",
+            "enum": [
+                "openai",
+                "openai-compat",
+                "anthropic",
+                "google",
+                "google-vertex",
+                "bedrock",
+                "openrouter",
+                "vercel",
+                "azure"
+            ],
+            "x-enum-varnames": [
+                "ProtocolOpenAI",
+                "ProtocolOpenAICompat",
+                "ProtocolAnthropic",
+                "ProtocolGoogle",
+                "ProtocolGoogleVertex",
+                "ProtocolBedrock",
+                "ProtocolOpenRouter",
+                "ProtocolVercel",
+                "ProtocolAzure"
+            ]
+        },
+        "config.ProviderConfig": {
+            "type": "object",
+            "properties": {
+                "api_key": {
+                    "description": "The provider's API key.",
+                    "type": "string"
+                },
+                "base_url": {
+                    "description": "The provider's API endpoint.",
+                    "type": "string"
+                },
+                "default_large_model": {
+                    "type": "string"
+                },
+                "default_small_model": {
+                    "description": "DefaultSmallModelID / DefaultLargeModelID are optional per-provider\ndefaults used when the user selects one model but has not pinned the\nother. They replace the vendor-catalog defaults that previously lived\nin catwalk.",
+                    "type": "string"
+                },
+                "disable": {
+                    "description": "Marks the provider as disabled.",
+                    "type": "boolean"
+                },
+                "discover_models": {
+                    "description": "AutoDiscoverModels controls model discovery via /v1/models endpoint.\nWhen Models is empty and this is nil or true, tigerAgent auto-discovers\nmodels. When true and Models is non-empty, discovered models are\nmerged in (user-specified models take precedence). When false,\nonly explicitly listed models are used.",
+                    "type": "boolean"
+                },
+                "extra_body": {
+                    "description": "ExtraBody is merged verbatim into OpenAI-compatible request\nbodies. String values are NOT shell-expanded: this is a plain\nJSON passthrough so that arbitrary provider-extension fields\n(numbers, nested objects, booleans) round-trip without a\nrecursive walker guessing at intent. If you need an env-var-\ndriven value at request time, put it in extra_headers, or in\nthe provider's top-level api_key / base_url, all of which do\nexpand.",
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "extra_headers": {
+                    "description": "Extra headers to send with each request to the provider. Values\nrun through shell expansion at config-load time, so $VAR and\n$(cmd) work the same way they do in MCP headers. A header whose\nvalue resolves to the empty string (unset bare $VAR under\nlenient nounset, $(echo), or literal \"\") is omitted from the\noutgoing request rather than sent as \"Header:\".",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "flat_rate": {
+                    "description": "Skip cost accumulation for this provider when using subscription or flat rate billing.",
+                    "type": "boolean"
+                },
+                "id": {
+                    "description": "The provider's id.",
+                    "type": "string"
+                },
+                "models": {
+                    "description": "The provider models",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.ModelInfo"
+                    }
+                },
+                "name": {
+                    "description": "The provider's name, used for display purposes.",
+                    "type": "string"
+                },
+                "provider_options": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "system_prompt_prefix": {
+                    "description": "Custom system prompt prefix.",
+                    "type": "string"
+                },
+                "type": {
+                    "description": "The provider type, e.g. \"openai\", \"anthropic\", etc. if empty it defaults to openai-compat.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.Protocol"
+                        }
+                    ]
+                }
+            }
+        },
         "config.SelectedModel": {
             "type": "object",
             "properties": {
@@ -3052,11 +4138,38 @@ const docTemplate = `{
                     "description": "Used by anthropic models that can reason to indicate if the model should think.",
                     "type": "boolean"
                 },
+                "thinking": {
+                    "$ref": "#/definitions/config.ThinkingConfig"
+                },
                 "top_k": {
                     "type": "integer"
                 },
                 "top_p": {
                     "type": "number"
+                }
+            }
+        },
+        "config.ServerOptions": {
+            "type": "object",
+            "properties": {
+                "allow_plaintext_tcp": {
+                    "description": "AllowPlaintextTCP permits a non-loopback tcp:// listener without TLS.",
+                    "type": "boolean"
+                },
+                "cert_file": {
+                    "description": "CertFile and KeyFile replace the self-signed certificate; both are\nrequired together.",
+                    "type": "string"
+                },
+                "cert_validity_days": {
+                    "description": "CertValidityDays is the self-signed certificate lifetime.",
+                    "type": "integer"
+                },
+                "key_file": {
+                    "type": "string"
+                },
+                "tls": {
+                    "description": "TLS is \"auto\" (default: on for tcp, off otherwise), \"on\", or \"off\".",
+                    "type": "string"
                 }
             }
         },
@@ -3084,9 +4197,31 @@ const docTemplate = `{
                 }
             }
         },
+        "config.ThinkingConfig": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/config.ThinkingType"
+                }
+            }
+        },
+        "config.ThinkingType": {
+            "type": "string",
+            "enum": [
+                "enabled",
+                "disabled"
+            ],
+            "x-enum-varnames": [
+                "ThinkingEnabled",
+                "ThinkingDisabled"
+            ]
+        },
         "config.ToolGlob": {
             "type": "object",
             "properties": {
+                "max_results": {
+                    "type": "integer"
+                },
                 "timeout": {
                     "$ref": "#/definitions/time.Duration"
                 }
@@ -3095,6 +4230,9 @@ const docTemplate = `{
         "config.ToolGrep": {
             "type": "object",
             "properties": {
+                "max_results": {
+                    "type": "integer"
+                },
                 "timeout": {
                     "$ref": "#/definitions/time.Duration"
                 }
@@ -3138,6 +4276,17 @@ const docTemplate = `{
                 "TrailerStyleAssistedBy"
             ]
         },
+        "config.WorkDirEntry": {
+            "type": "object",
+            "properties": {
+                "is_default": {
+                    "type": "boolean"
+                },
+                "path": {
+                    "type": "string"
+                }
+            }
+        },
         "csync.Map-string-config_ProviderConfig": {
             "type": "object"
         },
@@ -3146,6 +4295,22 @@ const docTemplate = `{
             "properties": {
                 "$schema": {
                     "type": "string"
+                },
+                "agent_proxy": {
+                    "description": "AgentProxy is the HTTP proxy configuration for tigerAgent's outbound\nLLM requests and agent HTTP tools. Written by the desktop settings\npage into tigerAgent.json's top-level agent_proxy field.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.AgentProxyConfig"
+                        }
+                    ]
+                },
+                "agent_vision_model": {
+                    "description": "AgentVisionModel selects the multimodal model used to describe images\nfor text-only main models (the vision bridge). Format matches\nSelectedModel: {provider, model}. Unset defaults to the built-in\ntigerAgent/agent-models.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.SelectedModel"
+                        }
+                    ]
                 },
                 "hooks": {
                     "type": "object",
@@ -3193,6 +4358,13 @@ const docTemplate = `{
                 },
                 "tools": {
                     "$ref": "#/definitions/config.Tools"
+                },
+                "work_directories": {
+                    "description": "WorkDirectories is the server-side work directory list. The desktop\npicker reads it through GET /v1/settings; every path is interpreted on\nthe server host (a remote desktop cannot open its own folders).",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.WorkDirEntry"
+                    }
                 }
             }
         },
@@ -3203,6 +4375,10 @@ const docTemplate = `{
                     "$ref": "#/definitions/config.Attribution"
                 },
                 "auto_lsp": {
+                    "type": "boolean"
+                },
+                "bash_allow_all": {
+                    "description": "BashAllowAll disables the bash command deny-list (sudo, apt, systemctl,\ncurl, ...), so the agent can run privileged and package-manager commands.\nOff by default: the deny-list is the last guard rail against a model\nrunning privileged or destructive commands unattended.",
                     "type": "boolean"
                 },
                 "context_paths": {
@@ -3246,6 +4422,14 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "fact_block": {
+                    "description": "FactBlock pins a deterministic [Session Facts] block onto each summary:\nfiles modified/created, commits, and the archived-entry range (#N) that\nrecall can fetch. Code-extracted, never model-written, so a path or\ncommit hash can no longer come back paraphrased. Default true.",
+                    "type": "boolean"
+                },
+                "fact_block_read": {
+                    "description": "FactBlockRead also lists the files the session read. Off by default:\nlowest-signal category and the longest list.",
+                    "type": "boolean"
+                },
                 "global_context_paths": {
                     "type": "array",
                     "items": {
@@ -3258,11 +4442,31 @@ const docTemplate = `{
                 "max_narrative_stop_retries": {
                     "type": "integer"
                 },
+                "max_summarize_tokens": {
+                    "description": "MaxSummarizeTokens is the compaction threshold, counted in committed\ntokens (system prompt + tool schemas + history + recall): the agent\ncompacts first, then sends. Zero derives it from the model's window the\nway it always did (62% at or below 64k, 70% above). A value above the\nwindow's own derived guard is clamped to it, so it can only make\ncompaction earlier.",
+                    "type": "integer"
+                },
                 "notification_style": {
                     "type": "string"
                 },
                 "progress": {
                     "type": "boolean"
+                },
+                "project_memory_sync": {
+                    "description": "ProjectMemorySync controls whether each compaction syncs its durable\nanchors (constraints/decisions) into the cross-session project memory.\nOn by default: surviving session boundaries is the whole point of that\ntier. Turning it off keeps existing entries injected into every turn\nbut stops a compaction from adding new ones.",
+                    "type": "boolean"
+                },
+                "project_tree_depth": {
+                    "description": "ProjectTreeDepth bounds the directory depth of the \u003cproject_structure\u003e\nfile-tree snapshot injected into every system prompt. It is a fixed\nper-request cost that grows with the repository, so the snapshot stays\nshallow by default (2 levels): the ls / glob / grep tools cover\nanything deeper. 0 uses the default; values are clamped to 1-8.",
+                    "type": "integer"
+                },
+                "server": {
+                    "description": "Server configures transport security for server mode. It only applies\nto tcp:// listeners; unix sockets and Windows named pipes rely on OS\npermissions and stay plaintext.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.ServerOptions"
+                        }
+                    ]
                 },
                 "skills_paths": {
                     "type": "array",
@@ -3272,6 +4476,10 @@ const docTemplate = `{
                 },
                 "tui": {
                     "$ref": "#/definitions/config.TUIOptions"
+                },
+                "undo_checkpoints": {
+                    "description": "UndoCheckpoints is how many per-turn undo snapshots a session keeps.\nCross-turn undo restores the checkpoint of the turn being rolled back, so\nthis window is the file-level undo reach: turns older than it can only be\nrolled back at the conversation level (messages deleted, files kept).\nEach checkpoint is one full-working-tree commit, so a larger window grows\n.git faster. 0 uses the built-in default (10); values above 100 clamp.",
+                    "type": "integer"
                 }
             }
         },
@@ -3339,6 +4547,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/proto.Attachment"
                     }
+                },
+                "decision": {
+                    "$ref": "#/definitions/proto.DecisionSpec"
                 },
                 "prompt": {
                     "type": "string"
@@ -3494,6 +4705,23 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.DecisionSpec": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "description": "Mode is one of auto, choice, bool, score.",
+                    "type": "string"
+                },
+                "structured_output": {
+                    "description": "StructuredOutput is \"auto\" (default) or \"off\".",
+                    "type": "string"
+                },
+                "tool_policy": {
+                    "description": "ToolPolicy is currently limited to \"none\" (a decision turn is an\nanswer, not an execution).",
+                    "type": "string"
+                }
+            }
+        },
         "proto.Error": {
             "type": "object",
             "properties": {
@@ -3539,6 +4767,23 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.GitInfo": {
+            "type": "object",
+            "properties": {
+                "exists": {
+                    "type": "boolean"
+                },
+                "git_installed": {
+                    "type": "boolean"
+                },
+                "is_repo": {
+                    "type": "boolean"
+                },
+                "path": {
+                    "type": "string"
+                }
+            }
+        },
         "proto.LSPClientInfo": {
             "type": "object",
             "properties": {
@@ -3560,11 +4805,83 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.LSPFixResult": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "output": {
+                    "type": "string"
+                },
+                "running": {
+                    "type": "boolean"
+                },
+                "state": {
+                    "$ref": "#/definitions/lsp.ServerState"
+                }
+            }
+        },
+        "proto.LSPFixTarget": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string"
+                },
+                "hint": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "requires": {
+                    "type": "string"
+                },
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
         "proto.LSPStartRequest": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string"
+                }
+            }
+        },
+        "proto.LogFileInfo": {
+            "type": "object",
+            "properties": {
+                "modified": {
+                    "description": "Modified is the modification time in RFC3339 (server local tz).",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "Name is the file name only (no directory); usable as the {name}\npath parameter of GET /v1/logs/{name}.",
+                    "type": "string"
+                },
+                "size": {
+                    "description": "Size is the file size in bytes at list time.",
+                    "type": "integer"
+                }
+            }
+        },
+        "proto.LogFileList": {
+            "type": "object",
+            "properties": {
+                "dir": {
+                    "description": "Dir is the server-side directory holding these files (diagnostic\nonly: clients must not assume it is reachable from their host).",
+                    "type": "string"
+                },
+                "files": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.LogFileInfo"
+                    }
                 }
             }
         },
@@ -3763,11 +5080,49 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.ProjectAnchor": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string"
+                },
+                "kind": {
+                    "description": "\"constraint\" | \"decision\"",
+                    "type": "string"
+                },
+                "salience": {
+                    "type": "number"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "integer"
+                },
+                "value": {
+                    "type": "string"
+                },
+                "why": {
+                    "type": "string"
+                }
+            }
+        },
         "proto.ProjectInitPromptResponse": {
             "type": "object",
             "properties": {
                 "prompt": {
                     "type": "string"
+                }
+            }
+        },
+        "proto.ProjectMemoryRequest": {
+            "type": "object",
+            "properties": {
+                "anchors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.ProjectAnchor"
+                    }
                 }
             }
         },
@@ -3952,6 +5307,27 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.TLSInfo": {
+            "type": "object",
+            "properties": {
+                "auth": {
+                    "description": "Auth is \"token\" (Authorization: Bearer required) or \"none\".",
+                    "type": "string"
+                },
+                "fingerprint": {
+                    "type": "string"
+                },
+                "protocol": {
+                    "type": "string"
+                },
+                "server_name": {
+                    "type": "string"
+                },
+                "tls_required": {
+                    "type": "boolean"
+                }
+            }
+        },
         "proto.Todo": {
             "type": "object",
             "properties": {
@@ -3966,13 +5342,32 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.UndoRequest": {
+            "type": "object",
+            "properties": {
+                "anchor": {
+                    "type": "string"
+                }
+            }
+        },
         "proto.VersionInfo": {
             "type": "object",
             "properties": {
                 "build_id": {
                     "type": "string"
                 },
-                "commit": {
+                "capabilities": {
+                    "description": "Capabilities lists the optional server features a client may rely on.\nDesktops gate the \"settings are stored on the server\" UI on these so an\nold server degrades to a clear message instead of a silent 404.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "auth": {
+                    "description": "Auth is \"token\" (Authorization: Bearer required) or \"none\".",
+                    "type": "string"
+                },
+                "build_id": {
                     "type": "string"
                 },
                 "go_version": {
@@ -3984,6 +5379,10 @@ const docTemplate = `{
                 },
                 "platform": {
                     "type": "string"
+                },
+                "tls_required": {
+                    "description": "TLSRequired reports that this server serves TLS on its transport and\nrejects plaintext. False for unix/npipe servers and for explicit\n--tls=off deployments.",
+                    "type": "boolean"
                 },
                 "version": {
                     "type": "string"
@@ -4029,6 +5428,64 @@ const docTemplate = `{
                 },
                 "yolo": {
                     "type": "boolean"
+                }
+            }
+        },
+        "server.skillInstallResponse": {
+            "type": "object",
+            "properties": {
+                "dir": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "ok": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "sysinfo.Info": {
+            "type": "object",
+            "properties": {
+                "arch": {
+                    "type": "string"
+                },
+                "cpu_logical_cores": {
+                    "type": "integer"
+                },
+                "cpu_model": {
+                    "type": "string"
+                },
+                "cpu_physical_cores": {
+                    "type": "integer"
+                },
+                "cpu_usage": {
+                    "type": "number"
+                },
+                "disk_available": {
+                    "type": "integer"
+                },
+                "disk_total": {
+                    "type": "integer"
+                },
+                "disk_used": {
+                    "type": "integer"
+                },
+                "hostname": {
+                    "type": "string"
+                },
+                "os": {
+                    "type": "string"
+                },
+                "total_ram": {
+                    "type": "integer"
+                },
+                "uptime_seconds": {
+                    "type": "integer"
+                },
+                "used_ram": {
+                    "type": "integer"
                 }
             }
         },
@@ -4082,7 +5539,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/v1",
 	Schemes:          []string{},
 	Title:            "tigerAgent API",
-	Description:      "tigerAgent is a terminal-based AI coding assistant. This API is served over a Unix socket (or Windows named pipe) and provides programmatic access to workspaces, sessions, agents, LSP, MCP, and more.",
+	Description:      "tigerAgent is an AI coding assistant server. This API is served over a Unix socket (or Windows named pipe) and provides programmatic access to workspaces, sessions, agents, LSP, MCP, and more.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

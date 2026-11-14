@@ -94,6 +94,18 @@ type Coordinator interface {
 	Close()
 }
 
+// ProjectMemoryStore exposes the cross-session project memory tier ("Rail
+// 0.5") to the API layer. It is a separate interface on purpose: the desktop
+// project-memory editor is the only caller, and test doubles of Coordinator do
+// not need to model memory.
+type ProjectMemoryStore interface {
+	// ProjectMemory returns the anchors a later compaction would merge into.
+	ProjectMemory() []railctx.Anchor
+	// SetProjectMemory replaces them and persists the result. Only durable
+	// kinds (constraint / decision) survive.
+	SetProjectMemory([]railctx.Anchor) error
+}
+
 // Undo errors.
 var (
 	// ErrUndoUnavailable means the coordinator has no snapshotter wired.
@@ -1272,6 +1284,19 @@ func (c *coordinator) PurgeUndoData(sessionID string) {
 		return
 	}
 	c.snapshotter.PurgeSession(sessionID)
+}
+
+// ProjectMemory returns the cross-session anchors held in memory. The store is
+// the same instance every compaction merges into, so reading it here never
+// races with a stale file copy.
+func (c *coordinator) ProjectMemory() []railctx.Anchor {
+	return c.projectStore.Anchors()
+}
+
+// SetProjectMemory replaces the cross-session anchors and persists them (the
+// desktop project-memory editor).
+func (c *coordinator) SetProjectMemory(anchors []railctx.Anchor) error {
+	return c.projectStore.Replace(anchors)
 }
 
 // GenerateTitle generates a session title using the current agent.

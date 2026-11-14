@@ -65,9 +65,9 @@ func TestSystemPromptCoversContract(t *testing.T) {
 func TestParseChoice(t *testing.T) {
 	t.Parallel()
 
-	res, err := Parse(`prose <adm_decision_result>{"type":"choice","selected":"approve","reason":"ok",` +
+	res, err := Parse(`prose <agent_decision_result>{"type":"choice","selected":"approve","reason":"ok",` +
 		`"candidates":[{"value":"approve","label":"批准"},{"value":"reject","label":"拒绝","rationale":"risky"}]}` +
-		`</adm_decision_result> trailing`)
+		`</agent_decision_result> trailing`)
 	require.NoError(t, err)
 	require.Equal(t, KindChoice, res.Kind)
 	require.Equal(t, "approve", res.Selected)
@@ -80,28 +80,28 @@ func TestParseChoice(t *testing.T) {
 func TestParseBool(t *testing.T) {
 	t.Parallel()
 
-	res, err := Parse(`<adm_decision_result>{"type":"bool","value":true,"reason":"robot"}</adm_decision_result>`)
+	res, err := Parse(`<agent_decision_result>{"type":"bool","value":true,"reason":"robot"}</agent_decision_result>`)
 	require.NoError(t, err)
 	require.Equal(t, KindBool, res.Kind)
 	require.True(t, res.Value)
 
-	res, err = Parse("<adm_decision_result>```json\n{\"type\":\"bool\",\"value\":\"FALSE\"}\n```</adm_decision_result>")
+	res, err = Parse("<agent_decision_result>```json\n{\"type\":\"bool\",\"value\":\"FALSE\"}\n```</agent_decision_result>")
 	require.NoError(t, err)
 	require.False(t, res.Value)
 
-	_, err = Parse(`<adm_decision_result>{"type":"bool","reason":"no value"}</adm_decision_result>`)
+	_, err = Parse(`<agent_decision_result>{"type":"bool","reason":"no value"}</agent_decision_result>`)
 	require.ErrorContains(t, err, "true or false")
 }
 
 func TestParseScoreClampsAndValidates(t *testing.T) {
 	t.Parallel()
 
-	res, err := Parse(`<adm_decision_result>{"type":"score","score":12,"min":0,"max":10,"level":"high"}</adm_decision_result>`)
+	res, err := Parse(`<agent_decision_result>{"type":"score","score":12,"min":0,"max":10,"level":"high"}</agent_decision_result>`)
 	require.NoError(t, err)
 	require.Equal(t, KindScore, res.Kind)
 	require.Equal(t, 10.0, res.Score)
 
-	_, err = Parse(`<adm_decision_result>{"type":"score","score":1,"min":5,"max":5}</adm_decision_result>`)
+	_, err = Parse(`<agent_decision_result>{"type":"score","score":1,"min":5,"max":5}</agent_decision_result>`)
 	require.ErrorContains(t, err, "max > min")
 }
 
@@ -109,8 +109,8 @@ func TestParseLastBlockWins(t *testing.T) {
 	t.Parallel()
 
 	// A model that repeats the block: the final one is authoritative.
-	res, err := Parse(`<adm_decision_result>{"type":"bool","value":false}</adm_decision_result>` +
-		`<adm_decision_result>{"type":"bool","value":true}</adm_decision_result>`)
+	res, err := Parse(`<agent_decision_result>{"type":"bool","value":false}</agent_decision_result>` +
+		`<agent_decision_result>{"type":"bool","value":true}</agent_decision_result>`)
 	require.NoError(t, err)
 	require.True(t, res.Value)
 }
@@ -121,12 +121,12 @@ func TestParseRejectsMalformed(t *testing.T) {
 	cases := map[string]string{
 		"empty text":        "",
 		"missing block":     "just prose",
-		"unterminated tag":  "<adm_decision_result>{\"type\":\"bool\",\"value\":true}",
-		"invalid json":      "<adm_decision_result>{not json}</adm_decision_result>",
-		"missing type":      "<adm_decision_result>{\"value\":true}</adm_decision_result>",
-		"unknown type":      "<adm_decision_result>{\"type\":\"noul\",\"reason\":\"x\"}</adm_decision_result>",
-		"choice no target":  "<adm_decision_result>{\"type\":\"choice\",\"candidates\":[]}</adm_decision_result>",
-		"empty result body": "<adm_decision_result>   </adm_decision_result>",
+		"unterminated tag":  "<agent_decision_result>{\"type\":\"bool\",\"value\":true}",
+		"invalid json":      "<agent_decision_result>{not json}</agent_decision_result>",
+		"missing type":      "<agent_decision_result>{\"value\":true}</agent_decision_result>",
+		"unknown type":      "<agent_decision_result>{\"type\":\"noul\",\"reason\":\"x\"}</agent_decision_result>",
+		"choice no target":  "<agent_decision_result>{\"type\":\"choice\",\"candidates\":[]}</agent_decision_result>",
+		"empty result body": "<agent_decision_result>   </agent_decision_result>",
 	}
 	for name, text := range cases {
 		_, err := Parse(text)
@@ -157,8 +157,8 @@ func TestStripResult(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]string{
-		`<adm_decision_result>{"type":"bool","value":true}</adm_decision_result>`:        "",
-		`开场白 <adm_decision_result>{"type":"bool","value":true}</adm_decision_result> 收尾`: "开场白\n收尾",
+		`<agent_decision_result>{"type":"bool","value":true}</agent_decision_result>`:        "",
+		`开场白 <agent_decision_result>{"type":"bool","value":true}</agent_decision_result> 收尾`: "开场白\n收尾",
 		`{"type":"bool","value":true}`: "",
 		`普通回答`:                         "普通回答",
 		``:                             "",

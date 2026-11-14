@@ -148,7 +148,7 @@ func (a *sessionAgent) runDecisionTurn(
 			// A decision turn must answer with exactly one JSON block and no
 			// surrounding prose, so reasoning is disabled here rather than left to
 			// the caller's model configuration: that configuration is app-wide
-			// state the TUI/WeChat clients never touch, and a user can re-enable
+			// state the TUI clients never touch, and a user can re-enable
 			// it mid-session. llm.Stream probes the alternative spelling
 			// (thinking.disabled) and caches whichever the provider accepts.
 			ReasoningEffort: "none",
@@ -158,7 +158,7 @@ func (a *sessionAgent) runDecisionTurn(
 		// without it by the llm client (cached per base URL + model), leaving
 		// the prompt contract as the fallback.
 		if structuredOutput {
-			req.ResponseFormat = llm.JSONSchemaResponseFormat("adm_decision_result", json.RawMessage(decision.JSONSchema(spec)))
+			req.ResponseFormat = llm.JSONSchemaResponseFormat("agent_decision_result", json.RawMessage(decision.JSONSchema(spec)))
 		}
 		applyOpenCodeSessionHeader(req, client, call.SessionID)
 

@@ -64,7 +64,8 @@ func newPublishingWorkspace(t *testing.T) (*Backend, *Workspace, <-chan pubsub.E
 func TestSetConfigField_PublishesConfigChanged(t *testing.T) {
 	b, ws, evc := newPublishingWorkspace(t)
 
-	require.NoError(t, b.SetConfigField(ws.ID, config.ScopeGlobal, "options.debug", true))
+	// Whitelisted key: the HTTP-facing setter now rejects arbitrary paths.
+	require.NoError(t, b.SetConfigField(ws.ID, config.ScopeGlobal, "options.bash_allow_all", true))
 	awaitConfigChanged(t, evc, ws.ID)
 }
 
@@ -73,10 +74,12 @@ func TestRemoveConfigField_PublishesConfigChanged(t *testing.T) {
 
 	// Seed a field we can then remove. Setting also publishes, so
 	// drain the resulting event before testing remove.
-	require.NoError(t, b.SetConfigField(ws.ID, config.ScopeGlobal, "options.debug", true))
+	// "options.bash_allow_all" is on the remote-write whitelist; arbitrary
+	// keys (e.g. options.debug) are rejected by design.
+	require.NoError(t, b.SetConfigField(ws.ID, config.ScopeGlobal, "options.bash_allow_all", true))
 	awaitConfigChanged(t, evc, ws.ID)
 
-	require.NoError(t, b.RemoveConfigField(ws.ID, config.ScopeGlobal, "options.debug"))
+	require.NoError(t, b.RemoveConfigField(ws.ID, config.ScopeGlobal, "options.bash_allow_all"))
 	awaitConfigChanged(t, evc, ws.ID)
 }
 

@@ -38,7 +38,7 @@ func TestDecisionPartReplaysIntoContext(t *testing.T) {
 	require.Contains(t, text.Text, "robot")
 	require.NotContains(t, text.Text, "decision result (")
 	require.NotContains(t, text.Text, `"value"`)
-	require.NotContains(t, text.Text, "<adm_decision_result>")
+	require.NotContains(t, text.Text, "<agent_decision_result>")
 }
 
 // Score bounds must be printed as plain numbers: an earlier implementation
@@ -136,7 +136,7 @@ func TestSetDecisionResultReplacesTextAndKeepsFinishLast(t *testing.T) {
 		Role:      Assistant,
 		Parts: []ContentPart{
 			ReasoningContent{Thinking: "hmm"},
-			TextContent{Text: `<adm_decision_result>{"type":"bool","value":true}</adm_decision_result>`},
+			TextContent{Text: `<agent_decision_result>{"type":"bool","value":true}</agent_decision_result>`},
 			Finish{Reason: FinishReasonEndTurn},
 		},
 	}
@@ -177,7 +177,7 @@ func TestSetDecisionResultKeepsSurroundingProse(t *testing.T) {
 		SessionID: "s1",
 		Role:      Assistant,
 		Parts: []ContentPart{
-			TextContent{Text: `开场白 <adm_decision_result>{"type":"bool","value":false}</adm_decision_result>`},
+			TextContent{Text: `开场白 <agent_decision_result>{"type":"bool","value":false}</agent_decision_result>`},
 		},
 	}
 	msg.SetDecisionResult(DecisionContent{Kind: "bool", Value: &value}, "开场白")

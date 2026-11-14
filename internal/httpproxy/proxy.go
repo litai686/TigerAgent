@@ -7,12 +7,16 @@
 package httpproxy
 
 import (
+	"context"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // state is the current proxy configuration. nil = no proxy configured.
@@ -78,4 +82,48 @@ func isLocalTarget(u *url.URL) bool {
 		return false // 域名（如 api.openai.com）走代理
 	}
 	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
+// Snapshot reports the proxy state currently applied to outbound requests.
+// effective is false when the proxy is disabled or its URL cannot be parsed,
+// which lets GET /v1/settings distinguish "configured" from "in effect".
+func Snapshot() (enabled bool, rawURL string, effective bool) {
+	s := state.Load()
+	if s == nil {
+		return false, "", false
+	}
+	return s.enabled, s.url, s.enabled && s.parsed != nil
+}
+
+// Probe dials targetURL through candidateURL and reports how long the
+// request took. It never touches the process-wide proxy state: the caller
+// uses it to validate a proxy address before saving it (POST
+// /v1/settings/proxy/test).
+func Probe(ctx context.Context, candidateURL, targetURL string, timeout time.Duration) (time.Duration, error) {
+	proxyURL, err := url.Parse(candidateURL)
+	if err != nil {
+		return 0, fmt.Errorf("代理地址解析失败: %w", err)
+	}
+	if proxyURL.Host == "" || proxyURL.Scheme == "" {
+		return 0, fmt.Errorf("代理地址缺少协议或主机: %s", candidateURL)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = http.ProxyURL(proxyURL)
+	client := &http.Client{Transport: transport, Timeout: timeout}
+
+	start := time.Now()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode >= 400 {
+		return 0, fmt.Errorf("代理可达但目标返回 HTTP %d", resp.StatusCode)
+	}
+	return time.Since(start), nil
 }

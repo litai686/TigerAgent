@@ -19,7 +19,7 @@ import (
 //   - 图片附件统一以 base64 传输（content 必带、file_path 可选）：本函数先
 //     补齐落盘：路径不可用 → 写入 <data_dir>/attachments/<sessionID>/，回填
 //     FilePath；路径可用 → 直接复用，不重复写盘。路径随 user 消息持久化
-//     （历史轮次仍可见）；文本附件保持路径模式（前端落盘传 path）。
+//     （历史轮次仍可见）。文本附件同样带 base64：远程服务端读不到客户端的本地路径，由本函数落盘到 session 附件目录后按路径注入引导。
 //   - 主模型 supports_images=true：当轮图片 base64 内联给模型（wire-only，
 //     不落库），后续轮次上下文不含 base64；
 //   - 主模型 supports_images=false：服务端进程内直接调用多模态模型识别图片

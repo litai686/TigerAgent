@@ -15,17 +15,21 @@ type VersionInfo struct {
 	// rejects plaintext. False for unix/npipe servers and for explicit
 	// --tls=off deployments.
 	TLSRequired bool `json:"tls_required"`
-	// ClientAuth is "mtls" (Ed25519 client certificate required) or "none".
-	ClientAuth string `json:"client_auth"`
+	// Auth is "token" (Authorization: Bearer required) or "none".
+	Auth string `json:"auth"`
+	// Capabilities lists the optional server features a client may rely on.
+	// Desktops gate the "settings are stored on the server" UI on these so an
+	// old server degrades to a clear message instead of a silent 404.
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // TLSInfo is the payload of GET /v1/tls/info. It only carries public
 // information: the server's SPKI pin is not a secret (clients pin it), and
-// the endpoint exists so a paired client can verify what it is talking to.
+// the endpoint exists so a client can verify what it is talking to.
 type TLSInfo struct {
 	TLSRequired bool   `json:"tls_required"`
 	Fingerprint string `json:"fingerprint,omitempty"`
-	ClientAuth  string `json:"client_auth"`
+	Auth        string `json:"auth"`
 	ServerName  string `json:"server_name,omitempty"`
 	Protocol    string `json:"protocol"`
 }

@@ -45,10 +45,30 @@ func runServer(cmd *cobra.Command) error {
 		return fmt.Errorf("invalid server host: %v", err)
 	}
 
-	// --print-fingerprint only needs the certificate identity, not the
-	// backend, so handle it before touching the database.
+	// --print-fingerprint / --print-connection / --rotate-token only need the
+	// certificate and token files, not the backend, so handle them before
+	// touching the database.
+	if rotate, flagErr := cmd.Flags().GetBool("rotate-token"); flagErr == nil && rotate {
+		store, err := server.NewAuthStore(tlsDir())
+		if err != nil {
+			return err
+		}
+		if _, err := store.Rotate(); err != nil {
+			return err
+		}
+		if hostURL.Scheme == "tcp" {
+			// A running server reloads tokens.json within a second, so the
+			// rotation takes effect without a restart.
+			return printConnection(cmd, hostURL)
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), "token rotated")
+		return nil
+	}
 	if printFP, flagErr := cmd.Flags().GetBool("print-fingerprint"); flagErr == nil && printFP {
 		return printFingerprint(cmd)
+	}
+	if printConn, flagErr := cmd.Flags().GetBool("print-connection"); flagErr == nil && printConn {
+		return printConnection(cmd, hostURL)
 	}
 
 	logFile := config.GlobalLogPath()
@@ -70,13 +90,31 @@ func runServer(cmd *cobra.Command) error {
 		srv.EnableTLS(*setup)
 		slog.Info("TLS enabled",
 			"fingerprint", setup.Fingerprint,
-			"client_auth", setup.ClientAuth,
 			"dir", tlsDir(),
 		)
-		fmt.Fprintf(os.Stderr, "Server fingerprint: %s\n", setup.Fingerprint)
-		fmt.Fprintf(os.Stderr, "Pair a device: tigerAgent pair --approve %s --name <device>\n", setup.Fingerprint)
 	} else if hostURL.Scheme == "tcp" {
-		slog.Warn("Serving plaintext on TCP: no encryption and no client authentication", "addr", host)
+		slog.Warn("Serving plaintext on TCP: traffic and the bearer token are not encrypted", "addr", host)
+	}
+	// Every tcp:// listener requires a bearer token; unix sockets and named
+	// pipes rely on OS permissions. The connection string bundles address,
+	// fingerprint and token so a client only has to paste one line.
+	if hostURL.Scheme == "tcp" {
+		authStore, err := server.NewAuthStore(tlsDir())
+		if err != nil {
+			return err
+		}
+		srv.EnableAuth(authStore)
+		token := authStore.FirstToken()
+		if setup != nil {
+			addr := advertiseAddr(hostURL)
+			fmt.Fprintf(os.Stderr, "Client connection string (paste into the app):\n%s\n",
+				server.ConnectionString(addr, setup.Fingerprint, token.Token))
+			fmt.Fprintf(os.Stderr, "\nAdmin UI:   https://%s/admin/\n", addr)
+			fmt.Fprintf(os.Stderr, "Admin login fingerprint: %s\n", setup.Fingerprint)
+			fmt.Fprintf(os.Stderr, "Admin login token:       %s\n", token.Token)
+		} else {
+			fmt.Fprintf(os.Stderr, "Bearer token (plaintext TCP, client connection strings need TLS): %s\n", token.Token)
+		}
 	}
 	slog.Info("Starting tigerAgent server...", "addr", host)
 

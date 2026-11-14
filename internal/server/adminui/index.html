@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tigerAgent 管理</title>
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<main class="shell">
+
+  <section id="login-view" class="card login" hidden>
+    <h1>tigerAgent 管理</h1>
+    <p class="muted">登录需要两个凭据：服务端指纹用于确认你连的是正确的服务端，token 用于身份认证。<br>
+      两者都能在服务端启动日志里找到（`Client connection string` 一行），或执行 <code>tigerAgent --print-connection</code>。</p>
+    <form id="login-form" autocomplete="off">
+      <label>服务端指纹
+        <input id="login-fingerprint" placeholder="sha256:..." spellcheck="false" required>
+      </label>
+      <label>token（连接串里 token= 后面的部分）
+        <input id="login-token" placeholder="base64url token" spellcheck="false" required>
+      </label>
+      <div id="login-error" class="error" hidden></div>
+      <button id="login-btn" type="submit" class="primary">登录</button>
+    </form>
+    <p class="muted small">管理界面仅在 TLS 下可用；指纹本身是公开信息（<code>/v1/tls/info</code> 匿名返回），所以不能单独作为密码。</p>
+  </section>
+
+  <section id="dashboard-view" hidden>
+    <header class="topbar">
+      <div>
+        <h1>tigerAgent 管理</h1>
+        <p class="muted small" id="server-line">—</p>
+      </div>
+      <div class="topbar-actions">
+        <button id="refresh-btn" type="button">刷新</button>
+        <button id="logout-btn" type="button" class="ghost">退出登录</button>
+      </div>
+    </header>
+
+    <section class="grid">
+      <div class="card stat">
+        <div class="stat-label">服务端地址</div>
+        <div class="stat-value mono" id="stat-addr">—</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-label">版本 / 运行时长</div>
+        <div class="stat-value" id="stat-version">—</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-label">客户端活跃连接</div>
+        <div class="stat-value" id="stat-connections">—</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-label">服务端指纹</div>
+        <div class="stat-value mono clip" id="stat-fingerprint">—</div>
+        <button type="button" class="small" data-copy-target="stat-fingerprint">复制指纹</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">生成 token</div>
+      <p class="muted small">生成后把「连接串」发给客户端粘贴；每个 token 可以单独删除，删除后使用它的连接会立即断开。</p>
+      <form id="create-form" class="inline">
+        <input id="create-name" placeholder="名称（可选，例如 laptop、ci）" maxlength="40">
+        <button type="submit" class="primary">生成</button>
+      </form>
+      <div id="create-result" class="created" hidden>
+        <div class="created-label">新 token（请立即复制）</div>
+        <div class="created-row">
+          <input id="created-token" class="mono" readonly>
+          <button type="button" class="small" data-copy-target="created-token">复制 token</button>
+        </div>
+        <div class="created-row">
+          <input id="created-connection" class="mono" readonly>
+          <button type="button" class="small" data-copy-target="created-connection">复制连接串</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">token 与客户端连接</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>token</th>
+              <th>创建时间</th>
+              <th>最近使用</th>
+              <th>活跃连接</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="token-rows"></tbody>
+        </table>
+      </div>
+      <p class="muted small">「最近使用」由服务端按分钟记录；「活跃连接」是当前仍保持连接的 HTTP/SSE 连接数。</p>
+    </section>
+  </section>
+
+  <div id="toast" class="toast" hidden></div>
+</main>
+<script src="admin.js"></script>
+</body>
+</html>

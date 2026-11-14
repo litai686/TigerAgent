@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tigerAgent/tigerAgent/internal/backend"
+	railctx "github.com/tigerAgent/tigerAgent/internal/context"
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 	"github.com/tigerAgent/tigerAgent/internal/session"
 )
@@ -43,14 +44,7 @@ func (c *controllerV1) handleGetHealth(w http.ResponseWriter, _ *http.Request) {
 func (c *controllerV1) handleGetVersion(w http.ResponseWriter, _ *http.Request) {
 	info := c.backend.VersionInfo()
 	info.TLSRequired = c.server.TLSEnabled()
-	if c.server.TLSEnabled() {
-		info.ClientAuth = c.server.ClientAuthMode()
-		if info.ClientAuth == "" {
-			info.ClientAuth = "mtls"
-		}
-	} else {
-		info.ClientAuth = "none"
-	}
+	info.Auth = c.server.AuthMode()
 	jsonEncode(w, info)
 }
 
@@ -422,6 +416,194 @@ func (c *controllerV1) handleGetWorkspaceLSPDiagnostics(w http.ResponseWriter, r
 		return
 	}
 	jsonEncode(w, diagnostics)
+}
+
+// handleGetLSPFixTargets lists the language servers the server can install
+// itself, plus manual-install hints for the ones it cannot. Keeping the table
+// server-side means the client only ever displays it.
+//
+//	@Summary		List LSP repair targets
+//	@Tags			lsp
+//	@Produce		json
+//	@Success		200	{array}	proto.LSPFixTarget
+//	@Router			/lsp/fix-targets [get]
+func (c *controllerV1) handleGetLSPFixTargets(w http.ResponseWriter, _ *http.Request) {
+	targets := c.backend.LSPFixTargets()
+	out := make([]proto.LSPFixTarget, 0, len(targets))
+	for _, t := range targets {
+		out = append(out, proto.LSPFixTarget{
+			Name:     t.Name,
+			Command:  t.Command,
+			Requires: t.Requires,
+			Hint:     t.Hint,
+			URL:      t.URL,
+		})
+	}
+	jsonEncode(w, out)
+}
+
+// handlePostWorkspaceLSPFix schedules an install-and-start repair for a
+// language server on the host running the server process. Installing takes
+// minutes (npm/cargo), far past any client HTTP timeout, so the request only
+// schedules the job and returns its state; the caller polls
+// handleGetWorkspaceLSPFix.
+//
+//	@Summary		Repair (install + start) an LSP server
+//	@Tags			lsp
+//	@Produce		json
+//	@Param			id	path		string	true	"Workspace ID"
+//	@Param			lsp	path		string	true	"LSP client name"
+//	@Success		200	{object}	proto.LSPFixResult
+//	@Failure		404	{object}	proto.Error
+//	@Failure		500	{object}	proto.Error
+//	@Router			/workspaces/{id}/lsps/{lsp}/fix [post]
+func (c *controllerV1) handlePostWorkspaceLSPFix(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	name := r.PathValue("lsp")
+	result, err := c.backend.LSPFixStart(id, name)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, lspFixResultToProto(result))
+}
+
+// handleGetWorkspaceLSPFix returns the state of a repair job.
+//
+//	@Summary		Get LSP repair status
+//	@Tags			lsp
+//	@Produce		json
+//	@Param			id	path		string	true	"Workspace ID"
+//	@Param			lsp	path		string	true	"LSP client name"
+//	@Success		200	{object}	proto.LSPFixResult
+//	@Failure		404	{object}	proto.Error
+//	@Router			/workspaces/{id}/lsps/{lsp}/fix [get]
+func (c *controllerV1) handleGetWorkspaceLSPFix(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	name := r.PathValue("lsp")
+	result, _ := c.backend.LSPFixStatus(id, name)
+	jsonEncode(w, lspFixResultToProto(result))
+}
+
+func lspFixResultToProto(result backend.LSPFixResult) proto.LSPFixResult {
+	return proto.LSPFixResult{
+		Name:    result.Name,
+		Running: result.Running,
+		State:   result.State,
+		Output:  result.Output,
+		Error:   result.Error,
+	}
+}
+
+// handleGetWorkspaceProjectMemory returns the workspace's cross-session
+// project memory (durable constraints/decisions).
+//
+//	@Summary		Get project memory
+//	@Tags			agent
+//	@Produce		json
+//	@Param			id	path		string	true	"Workspace ID"
+//	@Success		200	{array}		proto.ProjectAnchor
+//	@Failure		404	{object}	proto.Error
+//	@Failure		500	{object}	proto.Error
+//	@Router			/workspaces/{id}/project-memory [get]
+func (c *controllerV1) handleGetWorkspaceProjectMemory(w http.ResponseWriter, r *http.Request) {
+	anchors, err := c.backend.GetProjectMemory(r.PathValue("id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, projectAnchorsToProto(anchors))
+}
+
+// handlePostWorkspaceProjectMemory replaces the workspace's project memory with
+// the submitted list. The desktop editor sends the whole list, so the handler
+// returns the stored result (canonical keys/updated_at).
+//
+//	@Summary		Replace project memory
+//	@Tags			agent
+//	@Accept			json
+//	@Produce		json
+//	@Param			id		path	string						true	"Workspace ID"
+//	@Param			request	body	proto.ProjectMemoryRequest	true	"Full anchor list"
+//	@Success		200		{array}	proto.ProjectAnchor
+//	@Failure		400		{object}	proto.Error
+//	@Failure		404		{object}	proto.Error
+//	@Failure		500		{object}	proto.Error
+//	@Router			/workspaces/{id}/project-memory [post]
+func (c *controllerV1) handlePostWorkspaceProjectMemory(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	var req proto.ProjectMemoryRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+
+	anchors := make([]railctx.Anchor, 0, len(req.Anchors))
+	for _, a := range req.Anchors {
+		anchors = append(anchors, railctx.Anchor{
+			Kind:      railctx.Kind(a.Kind),
+			Key:       a.Key,
+			Value:     a.Value,
+			Why:       a.Why,
+			Source:    a.Source,
+			Salience:  a.Salience,
+			UpdatedAt: a.UpdatedAt,
+		})
+	}
+	if err := c.backend.SetProjectMemory(id, anchors); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	stored, err := c.backend.GetProjectMemory(id)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, projectAnchorsToProto(stored))
+}
+
+func projectAnchorsToProto(anchors []railctx.Anchor) []proto.ProjectAnchor {
+	out := make([]proto.ProjectAnchor, 0, len(anchors))
+	for _, a := range anchors {
+		out = append(out, proto.ProjectAnchor{
+			Kind:      string(a.Kind),
+			Key:       a.Key,
+			Value:     a.Value,
+			Why:       a.Why,
+			Source:    a.Source,
+			Salience:  a.Salience,
+			UpdatedAt: a.UpdatedAt,
+		})
+	}
+	return out
+}
+
+// handleGetWorkspaceGitInfo probes the workspace directory on the server host.
+// The undo dialog needs it to explain whether file rollback can work; running
+// `git rev-parse` on the desktop would answer about the wrong machine whenever
+// the server is remote.
+//
+//	@Summary		Get workspace git info
+//	@Tags			system
+//	@Produce		json
+//	@Param			id	path		string	true	"Workspace ID"
+//	@Success		200	{object}	proto.GitInfo
+//	@Failure		404	{object}	proto.Error
+//	@Router			/workspaces/{id}/git-info [get]
+func (c *controllerV1) handleGetWorkspaceGitInfo(w http.ResponseWriter, r *http.Request) {
+	info, err := c.backend.GitInfo(r.Context(), r.PathValue("id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.GitInfo{
+		Path:         info.Path,
+		Exists:       info.Exists,
+		GitInstalled: info.GitInstalled,
+		IsRepo:       info.IsRepo,
+	})
 }
 
 // handleGetWorkspaceSessions lists sessions for a workspace.
@@ -1184,6 +1366,10 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	case errors.Is(err, backend.ErrUnknownCommand):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrInvalidClientID):
+		status = http.StatusBadRequest
+	case errors.Is(err, backend.ErrSettingsInvalid),
+		errors.Is(err, backend.ErrConfigKeyNotAllowed),
+		errors.Is(err, backend.ErrSettingsNotSupported):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrClientNotAttached):
 		// 409, not 404: the workspace exists, the caller just has no live

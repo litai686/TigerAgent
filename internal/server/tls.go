@@ -1,7 +1,8 @@
 package server
 
 import (
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -22,10 +23,9 @@ import (
 
 // TLS material layout inside the store directory:
 //
-//	server.key     Ed25519 private key, PKCS#8 DER, 0600
+//	server.key     ECDSA P-256 private key, PKCS#8 DER, 0600
 //	server.crt     self-signed certificate, DER, 0644
-//	clients.json   paired client public keys (see clientauth.go)
-//	pending.json   unpaired fingerprints seen recently (see clientauth.go)
+//	token          bearer token for client authentication (see auth.go)
 const (
 	// DefaultTLSDirName is the directory (under the global workspace dir)
 	// holding TLS material.
@@ -42,20 +42,20 @@ const (
 	serverCertCN = "tigerAgent"
 )
 
-// Client certificate rejection reasons. They surface in the TLS alert the
-// client sees ("bad certificate") and in the server log, where the message
-// carries the detail.
-var (
-	// ErrNoClientCert means the peer completed the handshake without a
-	// client certificate.
-	ErrNoClientCert = errors.New("client certificate required")
-	// ErrClientKeyNotEd25519 means the certificate holds a non-Ed25519 key.
-	ErrClientKeyNotEd25519 = errors.New("client certificate key is not ed25519")
-	// ErrClientCertMissingEKU means the certificate lacks clientAuth EKU.
-	ErrClientCertMissingEKU = errors.New("client certificate missing clientAuth extended key usage")
-	// ErrClientNotPaired means the fingerprint is not in clients.json.
-	ErrClientNotPaired = errors.New("client certificate not paired")
-)
+// errNotP256 rejects key material that is not an ECDSA P-256 key. P-256 is
+// the most widely supported TLS 1.3 signature algorithm (including browsers,
+// which reject Ed25519 certificates).
+var errNotP256 = errors.New("key is not ECDSA P-256")
+
+// isP256 reports whether pub is an ECDSA key on the NIST P-256 curve.
+func isP256(pub any) bool {
+	key, ok := pub.(*ecdsa.PublicKey)
+	if !ok || key.Curve == nil {
+		return false
+	}
+	params := key.Curve.Params()
+	return params != nil && params.Name == elliptic.P256().Params().Name
+}
 
 // SPKIFingerprint returns the pin for a certificate:
 //
@@ -103,12 +103,16 @@ func parseCertificateBytes(raw []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-// CertStore owns the server's Ed25519 identity: key, self-signed
+// CertStore owns the server's ECDSA P-256 identity: key, self-signed
 // certificate, and the resulting SPKI pin. It is safe for concurrent use.
 type CertStore struct {
 	dir          string
 	validityDays int
 	now          func() time.Time
+
+	// legacyReplaced records that a pre-ECDSA (Ed25519) identity was found
+	// on disk and replaced with a fresh key pair during loadOrCreate.
+	legacyReplaced bool
 
 	mu          sync.RWMutex
 	cert        tls.Certificate
@@ -157,6 +161,11 @@ func (cs *CertStore) Leaf() *x509.Certificate {
 	return cs.leaf
 }
 
+// LegacyIdentityReplaced reports whether an Ed25519 identity left over from
+// an older release was replaced by a fresh ECDSA P-256 identity on load. The
+// SPKI pin changes in that case, so every client must re-pair.
+func (cs *CertStore) LegacyIdentityReplaced() bool { return cs.legacyReplaced }
+
 // ExpiresAt reports the certificate NotAfter.
 func (cs *CertStore) ExpiresAt() time.Time {
 	cs.mu.RLock()
@@ -189,10 +198,22 @@ func (cs *CertStore) loadOrCreate() error {
 		fallthrough
 	case keyErr == nil:
 		if err := cs.resign(keyDER); err != nil {
+			if errors.Is(err, errNotP256) {
+				// Legacy Ed25519 identity from an older release: it cannot be
+				// reused, so mint a new ECDSA P-256 identity (new pin).
+				cs.legacyReplaced = true
+			}
 			return cs.generate()
 		}
 		return nil
 	default:
+		if certErr == nil {
+			// Key gone but a legacy Ed25519 certificate remains: still a
+			// one-time algorithm migration, worth warning about.
+			if parsed, parseErr := parseCertificateBytes(certDER); parseErr == nil && !isP256(parsed.PublicKey) {
+				cs.legacyReplaced = true
+			}
+		}
 		return cs.generate()
 	}
 }
@@ -202,8 +223,8 @@ func (cs *CertStore) load(keyDER, certDER []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := parsed.PublicKey.(ed25519.PublicKey); !ok {
-		return fmt.Errorf("%w: server certificate key", ErrClientKeyNotEd25519)
+	if !isP256(parsed.PublicKey) {
+		return fmt.Errorf("%w: server certificate key", errNotP256)
 	}
 	key, err := parsePrivateKey(keyDER)
 	if err != nil {
@@ -223,7 +244,7 @@ func (cs *CertStore) set(cert tls.Certificate, leaf *x509.Certificate) {
 
 // generate mints a brand new key and certificate.
 func (cs *CertStore) generate() error {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
 	}
@@ -256,10 +277,10 @@ func (cs *CertStore) resign(keyDER []byte) error {
 	return cs.resignKey(priv)
 }
 
-func (cs *CertStore) resignKey(priv ed25519.PrivateKey) error {
-	pub, ok := priv.Public().(ed25519.PublicKey)
-	if !ok {
-		return fmt.Errorf("%w: server private key", ErrClientKeyNotEd25519)
+func (cs *CertStore) resignKey(priv *ecdsa.PrivateKey) error {
+	pub, ok := priv.Public().(*ecdsa.PublicKey)
+	if !ok || !isP256(pub) {
+		return fmt.Errorf("%w: server private key", errNotP256)
 	}
 	der, err := cs.createCertificate(pub, priv)
 	if err != nil {
@@ -276,7 +297,7 @@ func (cs *CertStore) resignKey(priv ed25519.PrivateKey) error {
 	return nil
 }
 
-func (cs *CertStore) createCertificate(pub ed25519.PublicKey, priv ed25519.PrivateKey) ([]byte, error) {
+func (cs *CertStore) createCertificate(pub *ecdsa.PublicKey, priv *ecdsa.PrivateKey) ([]byte, error) {
 	serial, err := randomSerial()
 	if err != nil {
 		return nil, err
@@ -296,7 +317,7 @@ func (cs *CertStore) createCertificate(pub ed25519.PublicKey, priv ed25519.Priva
 	return x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
 }
 
-func (cs *CertStore) writeKey(priv ed25519.PrivateKey) error {
+func (cs *CertStore) writeKey(priv *ecdsa.PrivateKey) error {
 	der, err := x509.MarshalPKCS8PrivateKey(priv)
 	if err != nil {
 		return err
@@ -318,51 +339,18 @@ type TLSOptions struct {
 	// required together.
 	CertFile string
 	KeyFile  string
-	// ClientAuth is "mtls" (default when empty) or "none".
-	ClientAuth string
-	// Clients is the paired-device whitelist. Required for "mtls".
-	Clients *ClientStore
-	// PairWindowAutoApprove lets an active pairing window accept unknown
-	// devices instead of rejecting them (see ClientStore.OpenWindow).
-	PairWindowAutoApprove bool
 }
 
-// ServerTLSConfig builds the server-side tls.Config: TLS 1.3 only, Ed25519
-// certificate, optional Ed25519 client-certificate authentication with the
-// paired-device whitelist as trust anchor.
+// ServerTLSConfig builds the server-side tls.Config: TLS 1.3 only with the
+// server's ECDSA P-256 certificate. Clients authenticate the server by pinning
+// the SPKI fingerprint; the client itself is authenticated by the bearer token
+// in internal/server/auth.go, so no client certificate is requested here.
 func ServerTLSConfig(opts TLSOptions) (*tls.Config, error) {
 	cert, err := resolveServerCertificate(opts)
 	if err != nil {
 		return nil, err
 	}
-	cfg := baseTLSConfig(cert)
-	mode := opts.ClientAuth
-	if mode == "" {
-		mode = "mtls"
-	}
-	if mode == "none" {
-		return cfg, nil
-	}
-	if opts.Clients == nil {
-		return nil, errors.New("client authentication requires a client store")
-	}
-	// Session resumption skips VerifyPeerCertificate, so a revoked device
-	// could keep reconnecting with an old ticket. Revocation must be
-	// immediate, at the cost of one full 1-RTT handshake per connection.
-	cfg.SessionTicketsDisabled = true
-	cfg.ClientAuth = tls.RequireAnyClientCert
-	cfg.VerifyPeerCertificate = clientVerifier(opts.Clients, "")
-	// The verifier needs the peer address to honour a private-only pairing
-	// window, but VerifyPeerCertificate has no connection handle. Hand each
-	// connection its own config carrying the address captured here.
-	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		per := baseTLSConfig(cert)
-		per.SessionTicketsDisabled = true
-		per.ClientAuth = tls.RequireAnyClientCert
-		per.VerifyPeerCertificate = clientVerifier(opts.Clients, peerAddr(hello))
-		return per, nil
-	}
-	return cfg, nil
+	return baseTLSConfig(cert), nil
 }
 
 // baseTLSConfig builds the identity/protocol part of the server config. It is
@@ -377,45 +365,8 @@ func baseTLSConfig(cert tls.Certificate) *tls.Config {
 	}
 }
 
-// peerAddr returns hello's remote address, or "" when it cannot be determined.
-func peerAddr(hello *tls.ClientHelloInfo) string {
-	if hello == nil || hello.Conn == nil || hello.Conn.RemoteAddr() == nil {
-		return ""
-	}
-	return hello.Conn.RemoteAddr().String()
-}
-
-// clientVerifier returns the VerifyPeerCertificate callback for a single
-// connection, bound to its peer address.
-func clientVerifier(clients *ClientStore, remoteAddr string) func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-		if len(rawCerts) == 0 {
-			return ErrNoClientCert
-		}
-		cert, err := x509.ParseCertificate(rawCerts[0])
-		if err != nil {
-			return fmt.Errorf("parse client certificate: %w", err)
-		}
-		if _, ok := cert.PublicKey.(ed25519.PublicKey); !ok {
-			return ErrClientKeyNotEd25519
-		}
-		if !hasClientAuthEKU(cert) {
-			return ErrClientCertMissingEKU
-		}
-		fp := SPKIFingerprint(cert)
-		if clients.IsPaired(fp) {
-			return nil
-		}
-		if clients.tryPairWindow(fp, remoteAddr) {
-			return nil
-		}
-		// Remember who tried, so `tigerAgent clients` can show a pending
-		// fingerprint the operator can approve.
-		clients.RecordPending(fp, remoteAddr)
-		return fmt.Errorf("%w: %s", ErrClientNotPaired, fp)
-	}
-}
-
+// resolveServerCertificate picks the server identity from a file pair or the
+// self-signed store.
 func resolveServerCertificate(opts TLSOptions) (tls.Certificate, error) {
 	if opts.CertFile != "" || opts.KeyFile != "" {
 		if opts.CertFile == "" || opts.KeyFile == "" {
@@ -442,8 +393,9 @@ func loadCertificatePair(certFile, keyFile string) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("load tls key pair: %w", err)
 	}
-	if _, ok := cert.PrivateKey.(ed25519.PrivateKey); !ok {
-		return tls.Certificate{}, fmt.Errorf("%w: server private key", ErrClientKeyNotEd25519)
+	priv, ok := cert.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok || !isP256(priv.Public()) {
+		return tls.Certificate{}, fmt.Errorf("%w: server private key", errNotP256)
 	}
 	if len(cert.Certificate) > 0 {
 		if leaf, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
@@ -461,7 +413,7 @@ func normalizePEM(raw []byte, blockType string) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: raw})
 }
 
-func parsePrivateKey(keyDER []byte) (ed25519.PrivateKey, error) {
+func parsePrivateKey(keyDER []byte) (*ecdsa.PrivateKey, error) {
 	raw := keyDER
 	if block, _ := pem.Decode(raw); block != nil {
 		raw = block.Bytes
@@ -470,20 +422,11 @@ func parsePrivateKey(keyDER []byte) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse server key: %w", err)
 	}
-	priv, ok := key.(ed25519.PrivateKey)
-	if !ok {
-		return nil, fmt.Errorf("%w: server private key", ErrClientKeyNotEd25519)
+	priv, ok := key.(*ecdsa.PrivateKey)
+	if !ok || !isP256(priv.Public()) {
+		return nil, fmt.Errorf("%w: server private key", errNotP256)
 	}
 	return priv, nil
-}
-
-func hasClientAuthEKU(cert *x509.Certificate) bool {
-	for _, eku := range cert.ExtKeyUsage {
-		if eku == x509.ExtKeyUsageClientAuth {
-			return true
-		}
-	}
-	return false
 }
 
 func randomSerial() (*big.Int, error) {
@@ -493,83 +436,6 @@ func randomSerial() (*big.Int, error) {
 		return nil, fmt.Errorf("generate serial number: %w", err)
 	}
 	return serial, nil
-}
-
-// GenerateDeviceCertificate mints a self-signed clientAuth certificate for the
-// given Ed25519 key. Clients generate their own identity; the server only
-// needs it in tests and for `pair --export-client`.
-func GenerateDeviceCertificate(priv ed25519.PrivateKey, commonName string, validityDays int) ([]byte, error) {
-	pub, ok := priv.Public().(ed25519.PublicKey)
-	if !ok {
-		return nil, fmt.Errorf("%w: device private key", ErrClientKeyNotEd25519)
-	}
-	if validityDays <= 0 {
-		validityDays = DefaultCertValidityDays
-	}
-	if commonName == "" {
-		commonName = "tigerAgent-client"
-	}
-	serial, err := randomSerial()
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now()
-	tmpl := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: commonName},
-		NotBefore:             now.Add(-5 * time.Minute),
-		NotAfter:              now.AddDate(0, 0, validityDays),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		BasicConstraintsValid: true,
-	}
-	return x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
-}
-
-// GenerateDeviceCertFromKeyPKCS8 re-signs a clientAuth certificate for an
-// existing PKCS#8 Ed25519 key, keeping the device fingerprint stable.
-func GenerateDeviceCertFromKeyPKCS8(keyPKCS8 []byte, commonName string) ([]byte, error) {
-	priv, err := parsePrivateKey(keyPKCS8)
-	if err != nil {
-		return nil, err
-	}
-	return GenerateDeviceCertificate(priv, commonName, DefaultCertValidityDays)
-}
-
-// NewDeviceIdentity creates an Ed25519 key pair and matching clientAuth
-// certificate. Returned key is PKCS#8 DER.
-func NewDeviceIdentity(commonName string) (keyPKCS8 []byte, certDER []byte, err error) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, err
-	}
-	keyPKCS8, err = x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return nil, nil, err
-	}
-	certDER, err = GenerateDeviceCertificate(priv, commonName, DefaultCertValidityDays)
-	if err != nil {
-		return nil, nil, err
-	}
-	return keyPKCS8, certDER, nil
-}
-
-// ClientCertificateFromDER builds a tls.Certificate from a PKCS#8 key and a
-// DER (or PEM) client certificate.
-func ClientCertificateFromDER(keyPKCS8, certDER []byte) (tls.Certificate, error) {
-	priv, err := parsePrivateKey(keyPKCS8)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	der := certDER
-	if block, _ := pem.Decode(der); block != nil {
-		der = block.Bytes
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("parse client certificate: %w", err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv, Leaf: leaf}, nil
 }
 
 // ParseFingerprint normalizes an operator-provided fingerprint: it accepts

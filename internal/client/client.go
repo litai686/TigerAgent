@@ -30,6 +30,7 @@ type Client struct {
 	network  string
 	addr     string
 	clientID string
+	token    string
 }
 
 // DefaultClient creates a new [Client] connected to the default server address.
@@ -312,6 +313,11 @@ func (c *Client) buildReq(ctx context.Context, method, url string, body io.Reade
 
 	if body != nil && r.Header.Get("Content-Type") == "" {
 		r.Header.Set("Content-Type", "text/plain")
+	}
+
+	// Bearer authentication: TLS already protects the header in transit.
+	if c.token != "" {
+		r.Header.Set("Authorization", "Bearer "+c.token)
 	}
 
 	return r, nil

@@ -347,3 +347,53 @@ func (i *LSPClientInfo) UnmarshalJSON(data []byte) error {
 	}
 	return nil
 }
+
+// LSPFixTarget describes one language server known to the LSP fix panel:
+// Command/Requires when the server can install it itself, otherwise a manual
+// install Hint plus a documentation URL.
+type LSPFixTarget struct {
+	Name     string `json:"name"`
+	Command  string `json:"command,omitempty"`
+	Requires string `json:"requires,omitempty"`
+	Hint     string `json:"hint,omitempty"`
+	URL      string `json:"url,omitempty"`
+}
+
+// LSPFixResult reports the state of an install-and-start repair. Installs run
+// asynchronously on the server (they can take minutes), so Running=true means
+// the caller should poll again; a finished job reports State (and Error when
+// the install or the start failed).
+type LSPFixResult struct {
+	Name    string          `json:"name"`
+	Running bool            `json:"running"`
+	State   lsp.ServerState `json:"state"`
+	Output  string          `json:"output,omitempty"`
+	Error   string          `json:"error,omitempty"`
+}
+
+// ProjectAnchor is one cross-session project-memory entry: a durable
+// constraint or decision that outlives a single session.
+type ProjectAnchor struct {
+	Kind      string  `json:"kind"` // "constraint" | "decision"
+	Key       string  `json:"key"`
+	Value     string  `json:"value"`
+	Why       string  `json:"why,omitempty"`
+	Source    string  `json:"source,omitempty"`
+	Salience  float64 `json:"salience,omitempty"`
+	UpdatedAt int64   `json:"updated_at,omitempty"`
+}
+
+// ProjectMemoryRequest carries the complete edited anchor list; the server
+// replaces its project memory with it.
+type ProjectMemoryRequest struct {
+	Anchors []ProjectAnchor `json:"anchors"`
+}
+
+// GitInfo reports whether a workspace directory exists and is a git work tree,
+// as seen from the server host (the desktop may be on another machine).
+type GitInfo struct {
+	Path         string `json:"path"`
+	Exists       bool   `json:"exists"`
+	GitInstalled bool   `json:"git_installed"`
+	IsRepo       bool   `json:"is_repo"`
+}

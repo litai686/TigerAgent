@@ -137,7 +137,7 @@ func TestDownscale_WebPToPNG(t *testing.T) {
 }
 
 func TestResolveModel_DefaultBuiltin(t *testing.T) {
-	// 无配置 → 内置 tigerAgent/adm-models：走图片后端池（联网刷新前用 fallback 池兜底）
+	// 无配置 → 内置 tigerAgent/agent-models：走图片后端池（联网刷新前用 fallback 池兜底）
 	_, _, _, err := resolveModel(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("default builtin resolve failed: %v", err)

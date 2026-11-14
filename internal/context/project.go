@@ -91,6 +91,44 @@ func (p *ProjectStore) Sync(anchors []Anchor) error {
 	// to downgrade into, and the session-level Rail 3 archive already keeps
 	// the full originating text recallable.
 	p.store.CompactToBudget(projectAnchorBudget)
+	return p.persistLocked()
+}
+
+// Anchors returns a snapshot of the stored project anchors. Nil-safe.
+func (p *ProjectStore) Anchors() []Anchor {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.store.All()
+}
+
+// Replace overwrites the project memory with anchors and persists the result.
+// It backs the desktop editor, so it applies the same rules as Sync: only
+// durable kinds are kept, empties are dropped, duplicates merge by key, and
+// the list is trimmed to the project budget. Nil-safe.
+func (p *ProjectStore) Replace(anchors []Anchor) error {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	next := NewAnchorStore()
+	for _, a := range anchors {
+		if !projectDurable(a.Kind) || strings.TrimSpace(a.Value) == "" {
+			continue
+		}
+		next.Upsert(a)
+	}
+	next.CompactToBudget(projectAnchorBudget)
+	p.store = next
+	return p.persistLocked()
+}
+
+// persistLocked writes the current store atomically (temp + rename). Callers
+// must hold p.mu.
+func (p *ProjectStore) persistLocked() error {
 	data, err := p.store.ToJSON()
 	if err != nil {
 		return err

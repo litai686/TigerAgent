@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	httpswagger "github.com/swaggo/http-swagger/v2"
 	"github.com/tigerAgent/tigerAgent/internal/backend"
@@ -107,20 +108,21 @@ type Server struct {
 
 	// TLS state. Nil tlsCfg means plaintext (unix/npipe, or an explicit
 	// --tls=off deployment).
-	tlsCfg      *tls.Config
-	tlsPin      string
-	clientAuth  string
-	clientStore *ClientStore
+	tlsCfg *tls.Config
+	tlsPin string
 
-	// connMu guards conns, the per-connection fingerprint registry used
-	// to drop live connections when a device is revoked.
-	connMu sync.Mutex
-	conns  map[net.Conn]*connTrack
+	// authStore holds the bearer token. Nil means requests are anonymous,
+	// which is only acceptable for unix sockets and named pipes.
+	authStore *AuthStore
 
-	// watchMu guards watchOff, which is written by ListenAndServe and
-	// cleared by Close/Shutdown.
-	watchMu  sync.Mutex
-	watchOff context.CancelFunc
+	// startedAt feeds the uptime shown by the admin UI.
+	startedAt time.Time
+
+	// adminMu guards the admin UI session table and the per-IP login
+	// failure log. It is independent from authStore's lock.
+	adminMu       sync.Mutex
+	adminSessions map[string]adminSession
+	adminFails    map[string][]time.Time
 }
 
 // SetLogger sets the logger for the server.
@@ -149,6 +151,7 @@ func NewServer(cfg *config.ConfigStore, network, address string) *Server {
 	s := new(Server)
 	s.Addr = address
 	s.network = network
+	s.startedAt = time.Now()
 
 	// The backend is created with a shutdown callback that triggers
 	// a graceful server shutdown (e.g. when the last workspace is
@@ -177,13 +180,8 @@ type TLSSetup struct {
 	// Config is the ready-to-use server TLS configuration.
 	Config *tls.Config
 	// Fingerprint is the server SPKI pin, printed at startup and served
-	// by /v1/tls/info.
+	// by /v1/tls/info. Clients pin it; it is not a secret.
 	Fingerprint string
-	// ClientAuth is "mtls" or "none".
-	ClientAuth string
-	// Clients is the paired-device whitelist (nil when ClientAuth is
-	// "none"). It is used to drop live connections on revocation.
-	Clients *ClientStore
 }
 
 // EnableTLS makes ListenAndServe serve TLS with the given setup. It must be
@@ -191,8 +189,6 @@ type TLSSetup struct {
 func (s *Server) EnableTLS(setup TLSSetup) {
 	s.tlsCfg = setup.Config
 	s.tlsPin = setup.Fingerprint
-	s.clientAuth = setup.ClientAuth
-	s.clientStore = setup.Clients
 }
 
 // TLSEnabled reports whether the server will serve TLS.
@@ -200,12 +196,6 @@ func (s *Server) TLSEnabled() bool { return s.tlsCfg != nil }
 
 // TLSFingerprint returns the server SPKI pin ("" when TLS is disabled).
 func (s *Server) TLSFingerprint() string { return s.tlsPin }
-
-// ClientAuthMode returns "mtls", "none", or "" when TLS is disabled.
-func (s *Server) ClientAuthMode() string { return s.clientAuth }
-
-// ClientStore returns the paired-device store, if any.
-func (s *Server) ClientStore() *ClientStore { return s.clientStore }
 
 func (s *Server) installHandler() {
 	var p http.Protocols
@@ -218,6 +208,19 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("GET /v1/version", c.handleGetVersion)
 	mux.HandleFunc("GET /v1/tls/info", c.handleGetTLSInfo)
 	mux.HandleFunc("GET /v1/config", c.handleGetConfig)
+	mux.HandleFunc("GET /v1/settings", c.handleGetSettings)
+	mux.HandleFunc("POST /v1/settings", c.handlePostSettings)
+	mux.HandleFunc("POST /v1/settings/proxy/test", c.handlePostSettingsProxyTest)
+	mux.HandleFunc("GET /v1/system/info", c.handleGetSystemInfo)
+	mux.HandleFunc("GET /v1/logs", c.handleGetLogs)
+	mux.HandleFunc("GET /v1/logs/{name}", c.handleGetLogFile)
+	mux.HandleFunc("GET /v1/lsp/fix-targets", c.handleGetLSPFixTargets)
+	mux.HandleFunc("GET /v1/fs/list", c.handleGetFSList)
+	mux.HandleFunc("POST /v1/fs/validate", c.handlePostFSValidate)
+	mux.HandleFunc("GET /v1/skills/installed", c.handleGetSkillsInstalled)
+	mux.HandleFunc("POST /v1/skills/install", c.handlePostSkillsInstall)
+	mux.HandleFunc("POST /v1/skills/install-zip", c.handlePostSkillsInstallZip)
+	mux.HandleFunc("POST /v1/skills/uninstall", c.handlePostSkillsUninstall)
 	mux.HandleFunc("POST /v1/control", c.handlePostControl)
 	mux.HandleFunc("DELETE /v1/clients/{client_id}", c.handleDeleteClient)
 	mux.HandleFunc("GET /v1/workspaces", c.handleGetWorkspaces)
@@ -242,6 +245,8 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("GET /v1/workspaces/{id}/filetracker/lastread", c.handleGetWorkspaceFileTrackerLastRead)
 	mux.HandleFunc("GET /v1/workspaces/{id}/lsps", c.handleGetWorkspaceLSPs)
 	mux.HandleFunc("GET /v1/workspaces/{id}/lsps/{lsp}/diagnostics", c.handleGetWorkspaceLSPDiagnostics)
+	mux.HandleFunc("POST /v1/workspaces/{id}/lsps/{lsp}/fix", c.handlePostWorkspaceLSPFix)
+	mux.HandleFunc("GET /v1/workspaces/{id}/lsps/{lsp}/fix", c.handleGetWorkspaceLSPFix)
 	mux.HandleFunc("POST /v1/workspaces/{id}/lsps/start", c.handlePostWorkspaceLSPStart)
 	mux.HandleFunc("POST /v1/workspaces/{id}/lsps/stop", c.handlePostWorkspaceLSPStopAll)
 	mux.HandleFunc("GET /v1/workspaces/{id}/permissions/skip", c.handleGetWorkspacePermissionsSkip)
@@ -267,6 +272,9 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("GET /v1/workspaces/{id}/project/needs-init", c.handleGetWorkspaceProjectNeedsInit)
 	mux.HandleFunc("POST /v1/workspaces/{id}/project/init", c.handlePostWorkspaceProjectInit)
 	mux.HandleFunc("GET /v1/workspaces/{id}/project/init-prompt", c.handleGetWorkspaceProjectInitPrompt)
+	mux.HandleFunc("GET /v1/workspaces/{id}/project-memory", c.handleGetWorkspaceProjectMemory)
+	mux.HandleFunc("POST /v1/workspaces/{id}/project-memory", c.handlePostWorkspaceProjectMemory)
+	mux.HandleFunc("GET /v1/workspaces/{id}/git-info", c.handleGetWorkspaceGitInfo)
 	mux.HandleFunc("GET /v1/workspaces/{id}/skills", c.handleGetWorkspaceSkills)
 	mux.HandleFunc("POST /v1/workspaces/{id}/skills/reload", c.handlePostWorkspaceSkillsReload)
 	mux.HandleFunc("POST /v1/workspaces/{id}/skills/read", c.handlePostWorkspaceSkillRead)
@@ -279,9 +287,18 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("POST /v1/workspaces/{id}/mcp/docker/enable", c.handlePostWorkspaceMCPEnableDocker)
 	mux.HandleFunc("POST /v1/workspaces/{id}/mcp/docker/disable", c.handlePostWorkspaceMCPDisableDocker)
 	mux.Handle("/v1/docs/", httpswagger.WrapHandler)
+	// Admin UI: static assets are public, /admin/api/* authenticates with a
+	// cookie session (see admin.go).
+	mux.HandleFunc("GET /admin", s.handleAdminIndex)
+	mux.Handle("GET /admin/", http.StripPrefix("/admin/", s.adminAssets()))
+	mux.HandleFunc("POST /admin/api/login", s.handleAdminLogin)
+	mux.HandleFunc("POST /admin/api/logout", s.handleAdminLogout)
+	mux.HandleFunc("GET /admin/api/state", s.handleAdminState)
+	mux.HandleFunc("POST /admin/api/tokens", s.handleAdminCreateToken)
+	mux.HandleFunc("DELETE /admin/api/tokens/{id}", s.handleAdminDeleteToken)
 	s.h = &http.Server{
 		Protocols:   &p,
-		Handler:     s.recoverHandler(s.loggingHandler(s.identityHandler(bodyLimitHandler(mux)))),
+		Handler:     s.recoverHandler(s.loggingHandler(s.authHandler(bodyLimitHandler(mux)))),
 		ConnContext: s.connContext,
 		ConnState:   s.connState,
 	}
@@ -338,7 +355,6 @@ func (s *Server) ListenAndServe() error {
 		s.logger.Warn("Removed stale socket before binding", "address", s.Addr)
 	}
 	if s.tlsCfg != nil {
-		s.startRevocationWatcher()
 		s.h.TLSConfig = s.tlsCfg
 		// ServeTLS with empty file arguments uses TLSConfig.Certificates, and
 		// keeps net/http's ALPN/h2 plumbing intact (a manual tls.NewListener
@@ -361,7 +377,6 @@ func (s *Server) closeListener() {
 // Close force closes all listeners and connections.
 func (s *Server) Close() error {
 	defer func() { s.closeListener() }()
-	defer s.stopRevocationWatcher()
 	return s.h.Close()
 }
 
@@ -369,7 +384,6 @@ func (s *Server) Close() error {
 // connections.
 func (s *Server) Shutdown(ctx context.Context) error {
 	defer func() { s.closeListener() }()
-	defer s.stopRevocationWatcher()
 	return s.h.Shutdown(ctx)
 }
 
