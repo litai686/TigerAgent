@@ -1,0 +1,211 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/tigerAgent/tigerAgent/internal/proto"
+)
+
+func getWorkspaceJSON[T any](t *testing.T, h *e2eHarness, path string) (int, T) {
+	t.Helper()
+	var out T
+	resp, err := h.httpSrv.Client().Get(h.httpSrv.URL + path)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	if resp.StatusCode == http.StatusOK {
+		require.NoError(t, json.Unmarshal(body, &out), "body: %s", string(body))
+	}
+	return resp.StatusCode, out
+}
+
+func writeTestFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+	require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
+}
+
+func TestWorkspaceFilesList(t *testing.T) {
+	h := newE2EHarness(t)
+	root := h.workspace.Path
+	writeTestFile(t, root, "b.txt", "b")
+	writeTestFile(t, root, "A.txt", "a")
+	writeTestFile(t, root, "src/deep/c.txt", "c")
+	writeTestFile(t, root, ".hidden", "h")
+	writeTestFile(t, root, ".git/config", "[core]")
+
+	code, listing := getWorkspaceJSON[proto.DirListing](t, h, "/v1/workspaces/"+h.workspace.ID+"/files")
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "", listing.Path)
+	names := make([]string, 0, len(listing.Entries))
+	for _, entry := range listing.Entries {
+		names = append(names, entry.Name)
+	}
+	// Directories first, then case-insensitive names; ".git" never appears.
+	require.Equal(t, []string{"src", ".hidden", "A.txt", "b.txt"}, names)
+	require.True(t, listing.Entries[0].IsDir)
+	require.True(t, listing.Entries[1].Hidden)
+	require.False(t, listing.Entries[2].Hidden)
+
+	code, listing = getWorkspaceJSON[proto.DirListing](t, h, "/v1/workspaces/"+h.workspace.ID+"/files?path="+url.QueryEscape("src"))
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "src", listing.Path)
+	require.Len(t, listing.Entries, 1)
+	require.Equal(t, "src/deep", listing.Entries[0].Path)
+	require.True(t, listing.Entries[0].IsDir)
+}
+
+func TestWorkspaceFilesPathSafety(t *testing.T) {
+	h := newE2EHarness(t)
+	base := "/v1/workspaces/" + h.workspace.ID + "/files"
+	cases := []struct {
+		name string
+		path string
+		want int
+	}{
+		{"parent traversal", "../", http.StatusForbidden},
+		{"nested traversal", "src/../../etc", http.StatusForbidden},
+		{"git internal", ".git/config", http.StatusForbidden},
+		{"nested git internal", "src/.git/config", http.StatusForbidden},
+		{"absolute", filepath.ToSlash(h.workspace.Path) + "/x", http.StatusForbidden},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, struct {
+			name string
+			path string
+			want int
+		}{"drive relative", "C:foo", http.StatusForbidden})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _ := getWorkspaceJSON[proto.DirListing](t, h, base+"?path="+url.QueryEscape(tc.path))
+			require.Equal(t, tc.want, code)
+		})
+	}
+	// The content endpoint applies the same rules.
+	code, _ := getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path="+url.QueryEscape(".git/config"))
+	require.Equal(t, http.StatusForbidden, code)
+}
+
+func TestWorkspaceFilesSymlinkEscapesWorkspace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	h := newE2EHarness(t)
+	outside := t.TempDir()
+	writeTestFile(t, outside, "secret.txt", "secret")
+	require.NoError(t, os.Symlink(outside, filepath.Join(h.workspace.Path, "escape")))
+	writeTestFile(t, h.workspace.Path, "inside/target.txt", "ok")
+	require.NoError(t, os.Symlink(filepath.Join(h.workspace.Path, "inside"), filepath.Join(h.workspace.Path, "alias")))
+
+	code, listing := getWorkspaceJSON[proto.DirListing](t, h, "/v1/workspaces/"+h.workspace.ID+"/files")
+	require.Equal(t, http.StatusOK, code)
+	byName := map[string]proto.DirEntry{}
+	for _, entry := range listing.Entries {
+		byName[entry.Name] = entry
+	}
+	require.True(t, byName["escape"].Symlink)
+	require.True(t, byName["escape"].External)
+	require.False(t, byName["escape"].IsDir)
+	require.False(t, byName["alias"].External)
+	require.True(t, byName["alias"].IsDir)
+
+	code, _ = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path="+url.QueryEscape("escape/secret.txt"))
+	require.Equal(t, http.StatusForbidden, code)
+}
+
+func TestWorkspaceFilesContent(t *testing.T) {
+	h := newE2EHarness(t)
+	root := h.workspace.Path
+	writeTestFile(t, root, "readme.md", "# hello\n中文\n")
+	writeTestFile(t, root, "bom.txt", "\xEF\xBB\xBFbom")
+	writeTestFile(t, root, "empty.txt", "")
+	writeTestFile(t, root, "bin.dat", "abc\xff\xfedef")
+	long := strings.Repeat("a", 5000) + "中"
+	writeTestFile(t, root, "long.txt", long)
+	writeTestFile(t, root, "cut.txt", strings.Repeat("b", 4095)+"中o")
+
+	code, content := getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path=readme.md")
+	require.Equal(t, http.StatusOK, code)
+	require.False(t, content.Binary)
+	require.Equal(t, "utf-8", content.Encoding)
+	require.Equal(t, 2, content.LineCount)
+	require.Equal(t, "# hello\n中文\n", content.Content)
+	require.False(t, content.Truncated)
+
+	_, content = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path=bom.txt")
+	require.Equal(t, "utf-8-bom", content.Encoding)
+	require.Equal(t, "\xEF\xBB\xBFbom", content.Content)
+
+	_, content = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path=empty.txt")
+	require.False(t, content.Binary)
+	require.Equal(t, 0, content.LineCount)
+	require.Equal(t, "", content.Content)
+
+	_, content = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path=bin.dat")
+	require.True(t, content.Binary)
+	require.Equal(t, "", content.Content)
+	require.Equal(t, "", content.Encoding)
+
+	_, content = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path=long.txt&max_bytes=4096")
+	require.True(t, content.Truncated)
+	require.Equal(t, 4096, len(content.Content))
+	require.True(t, json.Valid([]byte(`"`+content.Content+`"`)), "content must be valid UTF-8")
+
+	_, content = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path=cut.txt&max_bytes=4096")
+	require.True(t, content.Truncated)
+	require.Equal(t, 4095, len(content.Content), "cut inside a multi-byte rune must back off to the boundary")
+
+	code, _ = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path=missing.txt")
+	require.Equal(t, http.StatusNotFound, code)
+	code, _ = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path=readme.md&max_bytes=abc")
+	require.Equal(t, http.StatusBadRequest, code)
+	code, _ = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content")
+	require.Equal(t, http.StatusBadRequest, code)
+	code, _ = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/"+h.workspace.ID+"/files/content?path=.")
+	require.Equal(t, http.StatusBadRequest, code)
+}
+
+func TestWorkspaceFilesUnknownWorkspace(t *testing.T) {
+	h := newE2EHarness(t)
+	code, _ := getWorkspaceJSON[proto.DirListing](t, h, "/v1/workspaces/does-not-exist/files")
+	require.Equal(t, http.StatusNotFound, code)
+	code, _ = getWorkspaceJSON[proto.FileContent](t, h, "/v1/workspaces/does-not-exist/files/content?path=a.txt")
+	require.Equal(t, http.StatusNotFound, code)
+}
+
+func TestWorkspaceFilesDirectoryNotReadable(t *testing.T) {
+	h := newE2EHarness(t)
+	code, _ := getWorkspaceJSON[proto.DirListing](t, h, "/v1/workspaces/"+h.workspace.ID+"/files?path=nope")
+	require.Equal(t, http.StatusBadRequest, code)
+}
+
+func postGitExec(t *testing.T, h *e2eHarness, body proto.GitExecRequest) (int, proto.GitExecResult, string) {
+	t.Helper()
+	payload, err := json.Marshal(body)
+	require.NoError(t, err)
+	resp, err := h.httpSrv.Client().Post(
+		h.httpSrv.URL+"/v1/workspaces/"+h.workspace.ID+"/git/exec",
+		"application/json", bytes.NewReader(payload))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	var result proto.GitExecResult
+	if resp.StatusCode == http.StatusOK {
+		require.NoError(t, json.Unmarshal(raw, &result), "body: %s", string(raw))
+	}
+	return resp.StatusCode, result, string(raw)
+}

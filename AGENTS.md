@@ -55,7 +55,7 @@
 | [`docs/tcp-tls-ecdsa.md`](docs/tcp-tls-ecdsa.md) | TCP + TLS（ECDSA P-256）传输方案；客户端连接、管理界面与安全约束 |
 | [`docs/desktop-server-settings.md`](docs/desktop-server-settings.md) | 桌面端纯 UI 化：配置（代理 / vision / provider / MCP / 工作目录）全部落到服务端的设计与实施状态；改 `pages/agent.rs`、`pages/settings.rs`、`internal/backend/settings.go`、`internal/server/settings.go` 前读 |
 | [`docs/hooks/README.md`](docs/hooks/README.md) | hooks 机制（`PreToolUse` 等）、示例与扩展规划（`FUTURE.md`）；关联 `internal/hooks/` |
-| [`docs/project-management-plan.md`](docs/project-management-plan.md) | 桌面端「项目管理」标签页方案（项目列表 / 文件树 / 预览 / Git 状态与差异 / Git 常用命令面板）及所需服务端接口（只读查询 + 受控 Git 执行），**待审核，未落地** |
+| [`docs/project-management-plan.md`](docs/project-management-plan.md) | 桌面端「项目管理」标签页与服务端文件/Git 接口（workspace 相对路径、status/diff、受控 Git 命令目录/执行、capability）；改 `internal/server/workspace_*.go`、`internal/backend/git_commands.go`、`desktop/src/views/projects*` 前读 |
 
 ## 桌面端
 

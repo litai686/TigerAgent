@@ -118,6 +118,14 @@ type Backend struct {
 	// minutes, so the HTTP request only schedules the work and callers poll
 	// the job instead of holding a request open past client timeouts.
 	lspFixes *csync.Map[string, *LSPFixJob]
+
+	// gitCmdMu guards gitCmdLocks, the per-directory write mutexes used by
+	// the Git command panel (keyed by resolved workspace root so a re-created
+	// workspace shares the same lock). Read-only commands do not take them; a
+	// write command that cannot TryLock returns 409 instead of queueing, so a
+	// second click cannot interleave index writes.
+	gitCmdMu    sync.Mutex
+	gitCmdLocks map[string]*sync.Mutex
 }
 
 // clientState tracks one client's claim on a workspace.
@@ -252,6 +260,7 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 		createGrace: DefaultCreateGrace,
 		detachGrace: durationFromEnv("TIGERAGENT_SERVER_DETACH_GRACE", DefaultDetachGrace),
 		lspFixes:    csync.NewMap[string, *LSPFixJob](),
+		gitCmdLocks: make(map[string]*sync.Mutex),
 	}
 }
 
@@ -898,6 +907,9 @@ func (b *Backend) VersionInfo() proto.VersionInfo {
 			"fs_list",
 			"system_info",
 			"skills_install",
+			"workspace_files",
+			"workspace_git",
+			"workspace_git_exec",
 		},
 	}
 }

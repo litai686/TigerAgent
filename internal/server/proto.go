@@ -1371,6 +1371,13 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		errors.Is(err, backend.ErrConfigKeyNotAllowed),
 		errors.Is(err, backend.ErrSettingsNotSupported):
 		status = http.StatusBadRequest
+	case errors.Is(err, backend.ErrGitCommandUnknown),
+		errors.Is(err, backend.ErrGitCommandParam):
+		status = http.StatusBadRequest
+	case errors.Is(err, backend.ErrGitCommandBusy):
+		status = http.StatusConflict
+	case errors.Is(err, backend.ErrPathOutsideWorkspace):
+		status = http.StatusForbidden
 	case errors.Is(err, backend.ErrClientNotAttached):
 		// 409, not 404: the workspace exists, the caller just has no live
 		// stream yet. A 404 here is indistinguishable from "workspace
