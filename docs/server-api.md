@@ -376,6 +376,8 @@ POST /v1/settings
 
 部分更新：请求体只带要改的字段，服务端**校验后**一次写盘、一次全量重载，并返回新的脱敏视图。任一字段校验失败返回 `400` 且不写盘。
 
+写入成功后，服务端还会**重载每个存活 workspace 的配置快照**（每个 workspace 的 `ConfigStore` 是独立实例，不会自动感知后端全局 store 的写入），因此新增/修改/删除的 provider 会立刻出现在 `GET /v1/workspaces/{id}/providers` 并可用于模型构建，**无需重启 Agent 服务**。
+
 ```json
 {
   "agent_proxy": { "enabled": true, "url": "socks5://10.0.0.5:1080" },

@@ -138,6 +138,55 @@ func TestApplySettingsKeepsProviderKeyWhenOmitted(t *testing.T) {
 	require.NotContains(t, found.APIKeyMasked, "secret", "mask must not leak the key")
 }
 
+// TestApplySettingsReloadsLiveWorkspaceConfig is a regression test for the
+// desktop complaint that a newly added cloud model only becomes usable after
+// restarting the Agent. Each workspace owns its own ConfigStore snapshot, so a
+// patch that only went through the backend-level store stayed invisible to
+// GET /workspaces/{id}/providers (and to agent model building) until the
+// workspace was recreated.
+func TestApplySettingsReloadsLiveWorkspaceConfig(t *testing.T) {
+	b := newSettingsBackend(t)
+	// 第二个 workspace 让重载走并发分支（真实服务端即可同时托管多个 workspace）。
+	_, _, err := b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), uuid.New().String()))
+	require.NoError(t, err)
+
+	var workspaces []*Workspace
+	for _, ws := range b.workspaces.Seq2() {
+		workspaces = append(workspaces, ws)
+	}
+	require.Len(t, workspaces, 2, "test backend must have two live workspaces")
+
+	for _, ws := range workspaces {
+		_, ok := ws.Cfg.Config().Providers.Get("cloud")
+		require.False(t, ok, "provider must not exist before the patch")
+	}
+
+	provider := config.ProviderConfig{
+		Name:    "Cloud",
+		BaseURL: "https://example.invalid/v1",
+		APIKey:  "sk-test",
+		Models:  []config.ModelInfo{{ID: "cloud-model"}},
+	}
+	_, err = b.ApplySettings(SettingsPatch{
+		Providers: map[string]config.ProviderConfig{"cloud": provider},
+	})
+	require.NoError(t, err)
+
+	for _, ws := range workspaces {
+		reloaded, ok := ws.Cfg.Config().Providers.Get("cloud")
+		require.True(t, ok, "live workspace must see the new provider without restart")
+		require.Len(t, reloaded.Models, 1)
+		require.Equal(t, "cloud-model", reloaded.Models[0].ID)
+	}
+
+	_, err = b.ApplySettings(SettingsPatch{RemoveProviders: []string{"cloud"}})
+	require.NoError(t, err)
+	for _, ws := range workspaces {
+		_, ok := ws.Cfg.Config().Providers.Get("cloud")
+		require.False(t, ok, "removed provider must disappear from the live workspace too")
+	}
+}
+
 func TestApplySettingsRemovesProviderAndRecentModels(t *testing.T) {
 	b := newSettingsBackend(t)
 

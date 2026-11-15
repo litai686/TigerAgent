@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tigerAgent/tigerAgent/internal/config"
@@ -375,8 +377,59 @@ func (b *Backend) ApplySettings(patch SettingsPatch) (SettingsView, error) {
 			return SettingsView{}, err
 		}
 	}
+
+	// 每个 workspace 持有独立的 ConfigStore 快照（CreateWorkspace 时各读一次盘），
+	// 写入 b.cfg 不会刷新它们，只能在各 store 自己的写方法后 autoReload。不显式
+	// 重载的话，新增/修改的 provider 在运行中的 workspace 里始终不可见
+	// （/providers 快照与 agent 模型构建读的都是 ws.Cfg），桌面端只能提示
+	// 「重启 Agent 后生效」。这里一次性刷新所有存活 workspace。
+	b.reloadLiveWorkspaceConfigs()
+
 	b.publishAllConfigChanged()
 	return b.SettingsView(), nil
+}
+
+// reloadLiveWorkspaceConfigs re-reads the global config file in every live
+// workspace. Workspaces own independent ConfigStore snapshots and nothing
+// propagates writes between stores, so a settings patch that only went through
+// b.cfg stays invisible to running workspaces (GET /providers, agent model
+// building) until they reload.
+//
+// The reloads run concurrently: each one may spend up to the provider model
+// discovery timeout, and a serial loop pushed the response past the desktop
+// client's 15s request timeout on multi-workspace servers. ConfigStore itself
+// guards the process-global TIGERAGENT_* env window (PushPopTigerAgentEnv) so
+// overlapping reloads restore the original environment exactly once.
+//
+// Failures are logged instead of returned: the patch is already on disk, and
+// one workspace with an unreadable config must not fail the whole settings
+// response.
+func (b *Backend) reloadLiveWorkspaceConfigs() {
+	if b.workspaces == nil {
+		return
+	}
+	type workspaceStore struct {
+		id    string
+		store *config.ConfigStore
+	}
+	var targets []workspaceStore
+	for id, ws := range b.workspaces.Seq2() {
+		if ws == nil || ws.Cfg == nil {
+			continue
+		}
+		targets = append(targets, workspaceStore{id: id, store: ws.Cfg})
+	}
+	var wg sync.WaitGroup
+	wg.Add(len(targets))
+	for _, target := range targets {
+		go func(target workspaceStore) {
+			defer wg.Done()
+			if err := target.store.ReloadFromDisk(context.Background()); err != nil {
+				slog.Warn("settings: failed to reload workspace config", "workspace", target.id, "error", err)
+			}
+		}(target)
+	}
+	wg.Wait()
 }
 
 // ProbeProxy verifies that rawURL can reach the public internet from the

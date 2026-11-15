@@ -158,32 +158,65 @@ func mustMarshalConfig(cfg *Config) []byte {
 	return data
 }
 
+// tigerAgentEnvWindow tracks the shared lifetime of PushPopTigerAgentEnv.
+// The override is process-global (os.Setenv), so overlapping windows — e.g. two
+// ConfigStores reloading concurrently after a settings patch — must share one
+// backup/restore pair. Capturing backups per call would let the second window
+// record the first window's temporary values as "original" and make them
+// permanent when it restores.
+var (
+	tigerAgentEnvMu      sync.Mutex
+	tigerAgentEnvDepth   int
+	tigerAgentEnvBackups map[string]string
+)
+
+// PushPopTigerAgentEnv copies TIGERAGENT_-prefixed variables to their bare
+// names and returns a function that ends the window. The first caller captures
+// the original values; nested or concurrent callers extend the window, and the
+// originals are restored when the last one returns.
 func PushPopTigerAgentEnv() func() {
-	var found []string
-	for _, ev := range os.Environ() {
-		if strings.HasPrefix(ev, "TIGERAGENT_") {
-			pair := strings.SplitN(ev, "=", 2)
-			if len(pair) != 2 {
-				continue
+	tigerAgentEnvMu.Lock()
+	defer tigerAgentEnvMu.Unlock()
+
+	if tigerAgentEnvDepth == 0 {
+		var found []string
+		for _, ev := range os.Environ() {
+			if strings.HasPrefix(ev, "TIGERAGENT_") {
+				pair := strings.SplitN(ev, "=", 2)
+				if len(pair) != 2 {
+					continue
+				}
+				found = append(found, strings.TrimPrefix(pair[0], "TIGERAGENT_"))
 			}
-			found = append(found, strings.TrimPrefix(pair[0], "TIGERAGENT_"))
 		}
+		backups := make(map[string]string)
+		for _, ev := range found {
+			backups[ev] = os.Getenv(ev)
+		}
+		for _, ev := range found {
+			os.Setenv(ev, os.Getenv("TIGERAGENT_"+ev))
+		}
+		tigerAgentEnvBackups = backups
 	}
-	backups := make(map[string]string)
-	for _, ev := range found {
-		backups[ev] = os.Getenv(ev)
-	}
+	tigerAgentEnvDepth++
 
-	for _, ev := range found {
-		os.Setenv(ev, os.Getenv("TIGERAGENT_"+ev))
-	}
-
-	restore := func() {
-		for k, v := range backups {
+	restored := false
+	return func() {
+		tigerAgentEnvMu.Lock()
+		defer tigerAgentEnvMu.Unlock()
+		if restored {
+			return
+		}
+		restored = true
+		tigerAgentEnvDepth--
+		if tigerAgentEnvDepth > 0 {
+			return
+		}
+		for k, v := range tigerAgentEnvBackups {
 			os.Setenv(k, v)
 		}
+		tigerAgentEnvBackups = nil
 	}
-	return restore
 }
 
 func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env env.Env, resolver VariableResolver) error {
