@@ -218,7 +218,7 @@ cd desktop && pnpm typecheck
 | `desktop-macos` | `macos-latest` | `Tiger_<版本>_aarch64_desktop.dmg`（自签名） |
 | `desktop-linux` | `ubuntu-22.04` | `Tiger_<版本>_amd64_desktop.deb`、`Tiger_<版本>_amd64_desktop.AppImage` |
 
-产物名统一带类型标记：服务端 `_server`、客户端 `_desktop`，避免同一 Release 里两类包混淆。
+产物名统一带类型标记：服务端 `_server`、客户端 `_desktop`，避免同一 Release 里两类包混淆。`publish` 只上传带这两个后缀的产物，并在发布前清空该标签 Release 的既有资产，同一标签重跑不会残留旧文件。
 
 服务端压缩包包一层同名目录，内含二进制、`LICENSE.md`、`README.md`、`completions/`、`manpages/`。
 

@@ -363,10 +363,41 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          find artifacts -type f -exec cp {} release/ \;
+          # 只收带 _server / _desktop 后缀的产物：旧命名（或无后缀）的文件一律不发布，
+          # 避免同一个 Release 里出现 tigerAgent_x_Darwin_arm64 与 ..._server 两份
+          find artifacts -type f \( \
+            -name '*_server.zip' -o -name '*_server.tar.gz' -o \
+            -name '*_desktop.exe' -o -name '*_desktop.dmg' -o \
+            -name '*_desktop.deb' -o -name '*_desktop.AppImage' \
+            \) -exec cp {} release/ \;
           cd release
-          sha256sum -- * > checksums.txt
+          shopt -s nullglob
+          files=(*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "未匹配到带 _server / _desktop 后缀的产物" >&2
+            exit 1
+          fi
+          sha256sum -- "${files[@]}" > checksums.txt
           ls -l
+
+      # 同一标签重跑时 Release 已存在，action-gh-release 只覆盖同名文件、
+      # 不会删除上一轮的旧资产（旧命名就是这么残留下来的），所以发布前清空。
+      - name: 清理 Release 旧资产
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "Release ${GITHUB_REF_NAME} 不存在，跳过清理"
+            exit 0
+          fi
+          gh release view "${GITHUB_REF_NAME}" --json assets --jq '.assets[].name' |
+            while IFS= read -r name; do
+              [ -n "${name}" ] || continue
+              echo "删除旧资产: ${name}"
+              gh release delete-asset "${GITHUB_REF_NAME}" "${name}" --yes
+            done
 
       - name: 发布 GitHub Release
         uses: softprops/action-gh-release@v2

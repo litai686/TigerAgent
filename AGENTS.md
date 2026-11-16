@@ -26,6 +26,7 @@
 | `.agents/skills/` | 仓库级 skill（`shell-builtins`、`builtin-skills` 等） |
 | `scripts/` | Go 侧脚本：`eval.sh` / `eval.ps1`、`run-labeler.sh` |
 | `build.sh` / `build.ps1` | Go 二进制构建脚本 |
+| `sync-release.sh` | 发布镜像：把源仓库（默认 `litai686/TigerAgent`）最近一次 Release 的标题 / 说明 / 全部附件推到目标仓库（默认 `litai686/tiger`）并设为 latest，可重跑；见 [`desktop/doc/build-and-release.md`](desktop/doc/build-and-release.md#发布镜像到公开仓库) |
 
 ## 硬规则（违反会返工）
 
