@@ -1,8 +1,10 @@
 package llmagent
 
 import (
+	"math"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -118,6 +120,8 @@ func generateSchemaRecursive(t reflect.Type, visited map[reflect.Type]bool) Sche
 				}
 			}
 
+			applyNumericBounds(&fieldSchema, field.Tag)
+
 			schema.Properties[fieldName] = &fieldSchema
 
 			if required {
@@ -130,6 +134,35 @@ func generateSchemaRecursive(t reflect.Type, visited map[reflect.Type]bool) Sche
 		return Schema{Type: "object"}
 	default:
 		return Schema{Type: "object"}
+	}
+}
+
+// applyNumericBounds copies the numeric bounds declared as struct tags onto the
+// generated schema. Tools use these tags to make a range machine-readable
+// instead of leaving it only in the description, where weaker models miss it.
+// Invalid values are ignored on purpose: a typo in a tag must never break the
+// whole tool catalogue. NaN/±Inf count as invalid too: JSON cannot encode them,
+// and a marshal failure would silently drop that tool's whole schema.
+func applyNumericBounds(schema *Schema, tag reflect.StructTag) {
+	if v := tag.Get("minimum"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			schema.Minimum = &f
+		}
+	}
+	if v := tag.Get("maximum"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			schema.Maximum = &f
+		}
+	}
+	if v := tag.Get("minLength"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			schema.MinLength = &n
+		}
+	}
+	if v := tag.Get("maxLength"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			schema.MaxLength = &n
+		}
 	}
 }
 
