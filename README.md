@@ -176,7 +176,7 @@ CGO_ENABLED=0 go build -trimpath \
 一键打包：
 
 ```bash
-.\build.ps1     # Windows：dist\tigerAgent.exe + dist\tigerAgent_<version>_Windows_x86_64.zip（含 completions/ 与 manpages/）
+.\build.ps1     # Windows：dist\tigerAgent.exe + dist\tigerAgent_<version>_Windows_x86_64_server.zip（含 completions/ 与 manpages/）
 ./build.sh      # Linux / macOS：只编译本机二进制 dist/tigerAgent（发布包由 CI 生成）
 ```
 
@@ -211,12 +211,14 @@ cd desktop && pnpm typecheck
 
 | 任务 | 运行环境 | 产物 |
 | --- | --- | --- |
-| `server-windows` | `windows-latest` | `tigerAgent_<版本>_Windows_x86_64.zip` |
-| `server-darwin` | `macos-latest` | `tigerAgent_<版本>_Darwin_x86_64.tar.gz`、`tigerAgent_<版本>_Darwin_arm64.tar.gz` |
-| `server-linux` | `ubuntu-latest` | `tigerAgent_<版本>_Linux_x86_64.tar.gz` |
-| `desktop-windows` | `windows-latest` | `Tiger_<版本>_x64-setup.exe`（NSIS，自签名） |
-| `desktop-macos` | `macos-latest` | `Tiger_<版本>_aarch64.dmg`（自签名） |
-| `desktop-linux` | `ubuntu-22.04` | `.deb`、`.AppImage` |
+| `server-windows` | `windows-latest` | `tigerAgent_<版本>_Windows_x86_64_server.zip` |
+| `server-darwin` | `macos-latest` | `tigerAgent_<版本>_Darwin_x86_64_server.tar.gz`、`tigerAgent_<版本>_Darwin_arm64_server.tar.gz` |
+| `server-linux` | `ubuntu-latest` | `tigerAgent_<版本>_Linux_x86_64_server.tar.gz` |
+| `desktop-windows` | `windows-latest` | `Tiger_<版本>_x64-setup_desktop.exe`（NSIS，自签名） |
+| `desktop-macos` | `macos-latest` | `Tiger_<版本>_aarch64_desktop.dmg`（自签名） |
+| `desktop-linux` | `ubuntu-22.04` | `Tiger_<版本>_amd64_desktop.deb`、`Tiger_<版本>_amd64_desktop.AppImage` |
+
+产物名统一带类型标记：服务端 `_server`、客户端 `_desktop`，避免同一 Release 里两类包混淆。
 
 服务端压缩包包一层同名目录，内含二进制、`LICENSE.md`、`README.md`、`completions/`、`manpages/`。
 

@@ -48,7 +48,7 @@ archives:
       {{- if eq .Arch "amd64" }}x86_64
       {{- else if eq .Arch "386" }}i386
       {{- else }}{{ .Arch }}{{ end }}
-      {{- with .Arm}}v{{ . }}{{ end }}
+      {{- with .Arm}}v{{ . }}{{ end }}_server
     wrap_in_directory: true
     files:
       - README*

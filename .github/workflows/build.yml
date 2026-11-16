@@ -132,7 +132,8 @@ jobs:
               amd64) arch_name=x86_64 ;;
               *) arch_name="${arch}" ;;
             esac
-            pkg="tigerAgent_${VERSION}_${OS_NAME}_${arch_name}"
+            # 服务端产物统一带 _server 标记，与服务端 / 客户端安装包区分
+            pkg="tigerAgent_${VERSION}_${OS_NAME}_${arch_name}_server"
 
             CGO_ENABLED=0 GOARCH="${arch}" go build -trimpath \
               -ldflags "-s -w -X github.com/tigerAgent/tigerAgent/internal/version.Version=${VERSION} -X github.com/tigerAgent/tigerAgent/internal/version.Commit=${COMMIT} -X github.com/tigerAgent/tigerAgent/internal/version.BuildID=${COMMIT}" \
@@ -305,6 +306,34 @@ jobs:
           } else {
             Write-Warning "未找到 $Product.exe"
           }
+
+      # Tauri 生成的安装包名固定为 Tiger_<版本>_<arch>.<ext>，
+      # 这里统一在扩展名前补 _desktop 标记，与服务端的 _server 产物区分
+      # （例：Tiger_0.0.1_aarch64_desktop.dmg）。
+      - name: 重命名客户端产物
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          renamed=0
+          for file in \
+            src-tauri/target/*/release/bundle/nsis/*.exe \
+            src-tauri/target/*/release/bundle/dmg/*.dmg \
+            src-tauri/target/*/release/bundle/deb/*.deb \
+            src-tauri/target/*/release/bundle/appimage/*.AppImage; do
+            case "${file}" in
+              *_desktop.*) continue ;;
+            esac
+            base="${file%.*}"
+            ext="${file##*.}"
+            mv "${file}" "${base}_desktop.${ext}"
+            echo "重命名: ${base}_desktop.${ext}"
+            renamed=$((renamed + 1))
+          done
+          if [ "${renamed}" -eq 0 ]; then
+            echo "未找到可重命名的客户端产物" >&2
+            exit 1
+          fi
 
       - name: 上传客户端产物
         uses: actions/upload-artifact@v4

@@ -61,7 +61,7 @@ if ($ARCH -eq "amd64") { $ARCH = "x86_64" }
 # Capitalize OS name (windows -> Windows)
 $OS = $OS.Substring(0,1).ToUpper() + $OS.Substring(1)
 
-$PKG_NAME = "tigerAgent_${VERSION}_${OS}_${ARCH}"
+$PKG_NAME = "tigerAgent_${VERSION}_${OS}_${ARCH}_server"
 $PKG_DIR = Join-Path $DIST $PKG_NAME
 $PKG_FILE = Join-Path $DIST "${PKG_NAME}.zip"
 
