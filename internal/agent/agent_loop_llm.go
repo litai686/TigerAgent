@@ -1536,7 +1536,17 @@ stepLoop:
 			// breaker warning about a tool that just worked, under a name the
 			// model never sees in its catalogue.
 			if resp.IsError {
-				consecutiveToolFailures[toolName]++
+				if tools.IsStaleReadError(resp.Content) {
+					// A stale read is a coordination outcome, not a defective
+					// tool: the model must re-read and retry, which resolves it,
+					// and writers outside the edit tools (gofmt run through
+					// bash, an IDE save) can trigger it with no model error at
+					// all. Counting it would let a formatter push a healthy edit
+					// tool into the nudge-then-hard-stop breaker below.
+					consecutiveToolFailures[toolName] = 0
+				} else {
+					consecutiveToolFailures[toolName]++
+				}
 			} else {
 				consecutiveToolFailures[toolName] = 0
 				stepMadeProgress = true
@@ -1567,12 +1577,29 @@ stepLoop:
 				fantasy.ToolCallContent{ToolCallID: tc.ID, ToolName: tc.Name, Input: string(tc.Input)},
 				fantasy.ToolResultContent{ToolCallID: tc.ID, ToolName: tc.Name, Result: out},
 			)
+			durMs := time.Since(toolStart).Milliseconds()
 			logArgs := []any{
 				"step", stepIdx + 1, "tool", tc.Name,
 				"input_bytes", len(tc.Input),
 				"tool_result_tokens", outTokens,
 				"error", resp.IsError,
-				"dur_ms", time.Since(toolStart).Milliseconds(),
+				"dur_ms", durMs,
+			}
+			// Validation failures reject the call before it runs (dur_ms=0) and
+			// their text names the offending parameter. Execution errors are not
+			// logged: their text can embed URLs (fetch) or command output, and
+			// input is deliberately not logged because bash commands may carry
+			// secrets. Read-guard rejections are the exception: the text is
+			// tool-generated (a path plus two mtimes or a content snippet), and
+			// without it a rejected edit can only be diagnosed from the session
+			// database.
+			switch {
+			case durMs == 0:
+				logArgs = append(logArgs, "error_text", truncateRunes(resp.Content, 200))
+			case tools.IsStaleReadError(resp.Content):
+				logArgs = append(logArgs, "error_kind", "stale_read", "error_text", truncateRunes(resp.Content, 200))
+			case tools.IsMustReadError(resp.Content):
+				logArgs = append(logArgs, "error_kind", "must_read", "error_text", truncateRunes(resp.Content, 200))
 			}
 			if compressed {
 				logArgs = append(logArgs, "compressed", true, "raw_tokens", rawTokens)

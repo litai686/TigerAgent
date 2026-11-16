@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/admAgent/admAgent/internal/diff"
@@ -46,17 +45,6 @@ type EditResponseMetadata struct {
 const EditToolName = "edit"
 
 var oldStringMultipleMatchesErr = fantasy.NewTextErrorResponse("old_string appears multiple times in the file. Please provide more context to ensure a unique match, or set replace_all to true")
-
-// errMustReadFile is returned by the write tools when the target exists but no
-// tool has opened it in this session. The wording names the sources that do NOT
-// register a read, because models otherwise assume that seeing a file in a grep
-// result, in an earlier message or in the injected project context is enough.
-func errMustReadFile(path string) fantasy.ToolResponse {
-	return fantasy.NewTextErrorResponse(fmt.Sprintf(
-		"you must read the file before editing it. Use the View tool first (path: %s). Only tools that open the file register a read (view, or a tool that rewrites it, e.g. write/edit/multiedit); grep/bash/LSP output, injected project context (e.g. AGENTS.md) and earlier sessions do not count.",
-		path,
-	))
-}
 
 //go:embed edit.md
 var editDescription string
@@ -239,19 +227,6 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	}
 
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
-	if lastRead.IsZero() {
-		return errMustReadFile(filePath), nil
-	}
-
-	modTime := fileInfo.ModTime().Truncate(time.Second)
-	if modTime.After(lastRead) {
-		return fantasy.NewTextErrorResponse(
-			fmt.Sprintf(
-				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
-				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
-			),
-		), nil
-	}
 
 	content, err := os.ReadFile(filePath)
 	if err != nil {
@@ -259,6 +234,22 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	}
 
 	oldContent, isCrlf := fsext.ToUnixLineEndings(string(content))
+
+	// The read record and the mtime are proxies; the edit's real precondition
+	// is that old_string identifies exactly the text to replace in the current
+	// content. Verify that and apply even when the file was never read in this
+	// session or moved on since the read, instead of spending a step on view
+	// first. See staleread.go.
+	unread := lastRead.IsZero()
+	stale := detectStaleRead(fileInfo, lastRead)
+	if !exactAnchorStillFits(oldContent, oldString, replaceAll) {
+		switch {
+		case stale.changed:
+			return staleReadRejection(edit.ctx, edit.filetracker, sessionID, filePath, edit.workingDir, stale, oldContent), nil
+		case unread:
+			return mustReadRejection(edit.ctx, edit.filetracker, sessionID, filePath, edit.workingDir, oldContent), nil
+		}
+	}
 
 	// Resolve the substring to replace. Tries progressively looser strategies
 	// (exact → view-artifact strip → whitespace-tolerant → fuzzy) so that small
@@ -350,7 +341,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	edit.filetracker.RecordRead(edit.ctx, sessionID, filePath)
 
 	return fantasy.WithResponseMetadata(
-		fantasy.NewTextResponse("Content deleted from file: "+filePath),
+		fantasy.NewTextResponse("Content deleted from file: "+filePath+staleReadAppliedNote(filePath, stale)+unreadAppliedNote(filePath, unread)),
 		EditResponseMetadata{
 			OldContent: oldContent,
 			NewContent: newContent,
@@ -379,19 +370,6 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	}
 
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
-	if lastRead.IsZero() {
-		return errMustReadFile(filePath), nil
-	}
-
-	modTime := fileInfo.ModTime().Truncate(time.Second)
-	if modTime.After(lastRead) {
-		return fantasy.NewTextErrorResponse(
-			fmt.Sprintf(
-				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
-				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
-			),
-		), nil
-	}
 
 	content, err := os.ReadFile(filePath)
 	if err != nil {
@@ -399,6 +377,22 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	}
 
 	oldContent, isCrlf := fsext.ToUnixLineEndings(string(content))
+
+	// The read record and the mtime are proxies; the edit's real precondition
+	// is that old_string identifies exactly the text to replace in the current
+	// content. Verify that and apply even when the file was never read in this
+	// session or moved on since the read, instead of spending a step on view
+	// first. See staleread.go.
+	unread := lastRead.IsZero()
+	stale := detectStaleRead(fileInfo, lastRead)
+	if !exactAnchorStillFits(oldContent, oldString, replaceAll) {
+		switch {
+		case stale.changed:
+			return staleReadRejection(edit.ctx, edit.filetracker, sessionID, filePath, edit.workingDir, stale, oldContent), nil
+		case unread:
+			return mustReadRejection(edit.ctx, edit.filetracker, sessionID, filePath, edit.workingDir, oldContent), nil
+		}
+	}
 
 	// Resolve the substring to replace. Tries progressively looser strategies
 	// (exact → view-artifact strip → whitespace-tolerant → fuzzy) so that small
@@ -492,8 +486,12 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 
 	edit.filetracker.RecordRead(edit.ctx, sessionID, filePath)
 
+	message := withTolerantNote("Content replaced in file: "+filePath, tolerant)
+	message += staleReadAppliedNote(filePath, stale)
+	message += unreadAppliedNote(filePath, unread)
+
 	return fantasy.WithResponseMetadata(
-		fantasy.NewTextResponse(withTolerantNote("Content replaced in file: "+filePath, tolerant)),
+		fantasy.NewTextResponse(message),
 		EditResponseMetadata{
 			OldContent: oldContent,
 			NewContent: newContent,

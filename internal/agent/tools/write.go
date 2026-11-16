@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/admAgent/admAgent/internal/diff"
 	"github.com/admAgent/admAgent/internal/filepathext"
@@ -82,16 +81,26 @@ func NewWriteTool(
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Path is a directory, not a file: %s", filePath)), nil
 				}
 
-				modTime := fileInfo.ModTime().Truncate(time.Second)
-				lastRead := filetracker.LastReadTime(ctx, sessionID, filePath)
-				if modTime.After(lastRead) {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s has been modified since it was last read.\nLast modification: %s\nLast read: %s\n\nPlease read the file again before modifying it.",
-						filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339))), nil
+				currentBytes, readErr := os.ReadFile(filePath)
+				if readErr == nil && string(currentBytes) == params.Content {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s already contains the exact content. No changes made.", filePath)), nil
 				}
 
-				oldContent, readErr := os.ReadFile(filePath)
-				if readErr == nil && string(oldContent) == params.Content {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s already contains the exact content. No changes made.", filePath)), nil
+				// write replaces the whole file, so there is no anchor to verify
+				// against: a file this session never read, or one that moved on
+				// since the read, must be handed back before it can be
+				// overwritten. Both rejections quote the current content and
+				// count as a read when the whole file fits, so the retry lands.
+				current := ""
+				if readErr == nil {
+					current, _ = fsext.ToUnixLineEndings(string(currentBytes))
+				}
+				lastRead := filetracker.LastReadTime(ctx, sessionID, filePath)
+				if lastRead.IsZero() {
+					return mustReadRejection(ctx, filetracker, sessionID, filePath, workingDir, current), nil
+				}
+				if stale := detectStaleRead(fileInfo, lastRead); stale.changed {
+					return staleReadRejection(ctx, filetracker, sessionID, filePath, workingDir, stale, current), nil
 				}
 			} else if !os.IsNotExist(err) {
 				return fantasy.ToolResponse{}, fmt.Errorf("error checking file: %w", err)
