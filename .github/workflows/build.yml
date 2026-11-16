@@ -184,9 +184,12 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundles: nsis
           # 客户端 macOS aarch64 磁盘镜像（aarch64.dmg）
+          # 必须同时指定 app：Tauri 只勾 dmg 时，打完 dmg 会把中间产物 .app 删掉
+          # （tauri-bundler 的 "Clean up .app if only building dmg or updater"），
+          # 后面的「macOS 自签名」步骤就会找不到 .app 而失败。
           - platform: macos-latest
             target: aarch64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
           # 客户端 Linux x64 安装包（amd64.deb / amd64.AppImage）
           # 用 22.04 而非 latest：AppImage 依赖的 linuxdeploy 需要较老的 glibc
           - platform: ubuntu-22.04
@@ -250,9 +253,10 @@ jobs:
         if: matrix.platform == 'macos-latest'
         run: |
           set -euo pipefail
-          APP_PATH="$(find src-tauri/target -maxdepth 6 -type d -path "*/release/bundle/macos/*.app" | head -n 1)"
+          APP_PATH="$(find src-tauri/target -type d -path '*/release/bundle/macos/*.app' | head -n 1 || true)"
           if [ -z "${APP_PATH}" ]; then
-            echo "未找到 .app 产物" >&2
+            echo "未找到 .app 产物；当前 bundle 目录如下：" >&2
+            find src-tauri/target -maxdepth 5 -type d -path '*/release/bundle*' >&2 || true
             exit 1
           fi
           echo "对应用进行自签名: ${APP_PATH}"
