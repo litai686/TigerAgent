@@ -72,78 +72,10 @@ type bashDescriptionData struct {
 	GhAvailable     bool
 }
 
-var bannedCommands = []string{
-	// Network/Download tools
-	"alias",
-	"aria2c",
-	"axel",
-	"chrome",
-	"curl",
-	"curlie",
-	"firefox",
-	"http-prompt",
-	"httpie",
-	"links",
-	"lynx",
-	"nc",
-	"safari",
-	"scp",
-	"ssh",
-	"telnet",
-	"w3m",
-	"wget",
-	"xh",
-
-	// System administration
-	"doas",
-	"su",
-	"sudo",
-
-	// Package managers
-	"apk",
-	"apt",
-	"apt-cache",
-	"apt-get",
-	"dnf",
-	"dpkg",
-	"emerge",
-	"home-manager",
-	"makepkg",
-	"opkg",
-	"pacman",
-	"paru",
-	"pkg",
-	"pkg_add",
-	"pkg_delete",
-	"portage",
-	"rpm",
-	"yay",
-	"yum",
-	"zypper",
-
-	// System modification
-	"at",
-	"batch",
-	"chkconfig",
-	"crontab",
-	"fdisk",
-	"mkfs",
-	"mount",
-	"parted",
-	"service",
-	"systemctl",
-	"umount",
-
-	// Network configuration
-	"firewall-cmd",
-	"ifconfig",
-	"ip",
-	"iptables",
-	"netstat",
-	"pfctl",
-	"route",
-	"ufw",
-}
+// bannedCommands is the agent-only deny-list from internal/shell/denylist.go.
+// Kept as a package-level alias so the bash description template and existing
+// tests can reference it unchanged. The desktop terminal does not use it.
+var bannedCommands = shell.BannedCommands
 
 func bashDescription(attribution *config.Attribution, modelID string, allowAll bool) string {
 	bannedCommandsStr := strings.Join(bannedCommands, ", ")
@@ -168,40 +100,10 @@ func bashDescription(attribution *config.Attribution, modelID string, allowAll b
 }
 
 func blockFuncs(allowAll bool) []shell.BlockFunc {
-	if allowAll {
-		// options.bash_allow_all: a nil slice means no deny-list enforcement in
-		// the shell (internal/shell/run.go), recursive script dispatch included.
-		return nil
-	}
-	return []shell.BlockFunc{
-		shell.CommandsBlocker(bannedCommands),
-
-		// System package managers
-		// shell.ArgumentsBlocker("apk", []string{"add"}, nil),
-		// shell.ArgumentsBlocker("apt", []string{"install"}, nil),
-		// shell.ArgumentsBlocker("apt-get", []string{"install"}, nil),
-		// shell.ArgumentsBlocker("dnf", []string{"install"}, nil),
-		// shell.ArgumentsBlocker("pacman", nil, []string{"-S"}),
-		// shell.ArgumentsBlocker("pkg", []string{"install"}, nil),
-		// shell.ArgumentsBlocker("yum", []string{"install"}, nil),
-		// shell.ArgumentsBlocker("zypper", []string{"install"}, nil),
-
-		// Language-specific package managers
-		// shell.ArgumentsBlocker("brew", []string{"install"}, nil),
-		// shell.ArgumentsBlocker("cargo", []string{"install"}, nil),
-		// shell.ArgumentsBlocker("gem", []string{"install"}, nil),
-		// shell.ArgumentsBlocker("go", []string{"install"}, nil),
-		// shell.ArgumentsBlocker("npm", []string{"install"}, []string{"--global"}),
-		// shell.ArgumentsBlocker("npm", []string{"install"}, []string{"-g"}),
-		// shell.ArgumentsBlocker("pip", []string{"install"}, []string{"--user"}),
-		// shell.ArgumentsBlocker("pip3", []string{"install"}, []string{"--user"}),
-		// shell.ArgumentsBlocker("pnpm", []string{"add"}, []string{"--global"}),
-		// shell.ArgumentsBlocker("pnpm", []string{"add"}, []string{"-g"}),
-		// shell.ArgumentsBlocker("yarn", []string{"global", "add"}, nil),
-
-		// `go test -exec` can run arbitrary commands
-		// shell.ArgumentsBlocker("go", []string{"test"}, []string{"-exec"}),
-	}
+	// Agent-only: options.bash_allow_all disables the deny-list for the bash
+	// tool (nil means no enforcement in run.go). The desktop terminal never
+	// applies this list.
+	return shell.DefaultBlockFuncs(allowAll)
 }
 
 func NewBashTool(permissions permission.Service, workingDir string, attribution *config.Attribution, modelID string, allowAll bool) fantasy.AgentTool {

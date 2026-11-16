@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,6 +50,27 @@ func (sb *syncBuffer) String() string {
 	sb.mu.RLock()
 	defer sb.mu.RUnlock()
 	return sb.buf.String()
+}
+
+// Len reports the buffered byte count without copying the content.
+func (sb *syncBuffer) Len() int {
+	sb.mu.RLock()
+	defer sb.mu.RUnlock()
+	return sb.buf.Len()
+}
+
+// Tail returns at most the last limit bytes of the buffer and reports whether
+// earlier bytes were dropped. A cut that lands mid-rune replaces the invalid
+// bytes instead of trimming the whole tail, so GBK/binary output still returns
+// something readable.
+func (sb *syncBuffer) Tail(limit int) (string, bool) {
+	sb.mu.RLock()
+	defer sb.mu.RUnlock()
+	data := sb.buf.Bytes()
+	if limit <= 0 || len(data) <= limit {
+		return strings.ToValidUTF8(string(data), "\uFFFD"), false
+	}
+	return strings.ToValidUTF8(string(data[len(data)-limit:]), "\uFFFD"), true
 }
 
 // BackgroundShell represents a shell running in the background.
@@ -235,6 +257,31 @@ func (bs *BackgroundShell) GetOutput() (stdout string, stderr string, done bool,
 		return bs.stdout.String(), bs.stderr.String(), true, bs.exitErr
 	default:
 		return bs.stdout.String(), bs.stderr.String(), false, nil
+	}
+}
+
+// OutputStats reports the current stdout/stderr sizes, completion state and job
+// error without copying the buffered output. Listing jobs only needs the sizes,
+// and the buffers can hold megabytes.
+func (bs *BackgroundShell) OutputStats() (stdoutLen, stderrLen int, done bool, err error) {
+	select {
+	case <-bs.done:
+		return bs.stdout.Len(), bs.stderr.Len(), true, bs.exitErr
+	default:
+		return bs.stdout.Len(), bs.stderr.Len(), false, nil
+	}
+}
+
+// OutputTail returns at most limit bytes from the end of each stream. It is the
+// bounded counterpart of GetOutput for the shell-job detail endpoint.
+func (bs *BackgroundShell) OutputTail(limit int) (stdout, stderr string, truncated, done bool, err error) {
+	stdout, truncatedOut := bs.stdout.Tail(limit)
+	stderr, truncatedErr := bs.stderr.Tail(limit)
+	select {
+	case <-bs.done:
+		return stdout, stderr, truncatedOut || truncatedErr, true, bs.exitErr
+	default:
+		return stdout, stderr, truncatedOut || truncatedErr, false, nil
 	}
 }
 

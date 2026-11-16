@@ -22,6 +22,7 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/db"
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 	"github.com/tigerAgent/tigerAgent/internal/skills"
+	"github.com/tigerAgent/tigerAgent/internal/terminal"
 	"github.com/tigerAgent/tigerAgent/internal/version"
 )
 
@@ -796,6 +797,13 @@ func (b *Backend) teardown(ws *Workspace) {
 	idle := remaining == 0 && b.pending == 0
 	b.mu.Unlock()
 
+	// Interrupt and drop the workspace's terminal sessions before the
+	// workspace app shuts down: nested shell processes must not outlive the
+	// workspace that owns them.
+	closeCtx, cancelClose := context.WithTimeout(context.Background(), terminal.CloseGrace)
+	terminal.GetManager().CloseWorkspace(closeCtx, ws.ID)
+	cancelClose()
+
 	ws.invokeShutdown()
 
 	if idle && b.shutdownFn != nil {
@@ -910,6 +918,8 @@ func (b *Backend) VersionInfo() proto.VersionInfo {
 			"workspace_files",
 			"workspace_git",
 			"workspace_git_exec",
+			"terminal_v1",
+			"terminal_ssh_v1",
 		},
 	}
 }

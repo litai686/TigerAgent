@@ -31,6 +31,7 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/session"
 	"github.com/tigerAgent/tigerAgent/internal/shell"
 	"github.com/tigerAgent/tigerAgent/internal/skills"
+	"github.com/tigerAgent/tigerAgent/internal/terminal"
 )
 
 type App struct {
@@ -418,6 +419,11 @@ func (app *App) Shutdown() {
 	// Kill all background shells.
 	wg.Go(func() {
 		shell.GetBackgroundShellManager().KillAll(shutdownCtx)
+	})
+
+	// Close every terminal session (interrupts running commands).
+	wg.Go(func() {
+		terminal.GetManager().CloseAll(shutdownCtx)
 	})
 
 	// Close herdr client to stop its background writer.

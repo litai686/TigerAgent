@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
 	"github.com/tigerAgent/tigerAgent/internal/session"
 	"github.com/tigerAgent/tigerAgent/internal/skills"
+	"github.com/tigerAgent/tigerAgent/internal/terminal"
 )
 
 // wrapEvent converts a raw tea.Msg (a pubsub.Event[T] from the app
@@ -125,10 +127,42 @@ func wrapEvent(ev any) *pubsub.Payload {
 			Type:    e.Type,
 			Payload: skillsEventToProto(e.Payload),
 		})
+	case pubsub.Event[terminal.Event]:
+		return envelope(pubsub.PayloadTypeTerminalEvent, pubsub.Event[proto.TerminalEvent]{
+			Type:    e.Type,
+			Payload: terminalEventToProto(e.Payload),
+		})
 	default:
 		slog.Warn("Unrecognized event type for SSE wrapping", "type", fmt.Sprintf("%T", ev))
 		return nil
 	}
+}
+
+// terminalEventToProto converts one terminal event into its wire shape. PTY
+// output chunks are base64 so invalid UTF-8 bytes survive JSON.
+func terminalEventToProto(ev terminal.Event) proto.TerminalEvent {
+	out := proto.TerminalEvent{
+		TerminalID: ev.TerminalID,
+		Event:      ev.Event,
+		State:      ev.State,
+		ExitCode:   ev.ExitCode,
+		Message:    ev.Message,
+	}
+	if ev.Chunk != nil {
+		data := ev.Chunk.Data
+		encoding := ""
+		if ev.Kind == terminal.KindPTY && ev.Chunk.Stream != terminal.StreamSystem {
+			encoding = "base64"
+			data = base64.StdEncoding.EncodeToString([]byte(data))
+		}
+		out.Chunk = &proto.TerminalChunk{
+			Seq:      ev.Chunk.Seq,
+			Stream:   ev.Chunk.Stream,
+			Encoding: encoding,
+			Data:     data,
+		}
+	}
+	return out
 }
 
 // envelope marshals the inner event and wraps it in a pubsub.Payload.

@@ -310,3 +310,12 @@ func ExitCode(err error) int {
 	}
 	return 1
 }
+
+// IsExitStatus reports whether err is a plain non-zero exit from the command
+// itself, as opposed to a parse error, a blocked command, or an I/O failure.
+// Callers that render errors to users use it to avoid printing noise for the
+// normal "command failed" case.
+func IsExitStatus(err error) bool {
+	_, ok := errors.AsType[interp.ExitStatus](err)
+	return ok
+}

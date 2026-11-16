@@ -13,6 +13,7 @@ import (
 	railctx "github.com/tigerAgent/tigerAgent/internal/context"
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 	"github.com/tigerAgent/tigerAgent/internal/session"
+	"github.com/tigerAgent/tigerAgent/internal/terminal"
 )
 
 // sseWriteTimeout bounds a single event-stream write so a peer that stopped
@@ -1392,6 +1393,23 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		// 503, not 409: the request is not wrong, this process is just
 		// leaving. Clients retry against its replacement.
 		status = http.StatusServiceUnavailable
+	case errors.Is(err, terminal.ErrDisabled), errors.Is(err, terminal.ErrTargetDisabled):
+		status = http.StatusForbidden
+	case errors.Is(err, terminal.ErrTargetInvalid), errors.Is(err, terminal.ErrInputInvalid),
+		errors.Is(err, terminal.ErrResizeInvalid):
+		status = http.StatusBadRequest
+	case errors.Is(err, terminal.ErrNotFound), errors.Is(err, terminal.ErrJobNotFound),
+		errors.Is(err, terminal.ErrTargetNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, terminal.ErrLimit), errors.Is(err, terminal.ErrReadOnly),
+		errors.Is(err, terminal.ErrClosed):
+		status = http.StatusConflict
+	case errors.Is(err, terminal.ErrInputTooLarge):
+		status = http.StatusRequestEntityTooLarge
+	case errors.Is(err, terminal.ErrInputOverflow):
+		status = http.StatusTooManyRequests
+	case errors.Is(err, terminal.ErrSSHDial), errors.Is(err, terminal.ErrSSHAuth), errors.Is(err, terminal.ErrSSHHostKey):
+		status = http.StatusBadGateway
 	}
 	c.server.logError(r, err.Error())
 	jsonError(w, status, err.Error())

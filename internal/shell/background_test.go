@@ -328,3 +328,21 @@ func TestBackgroundShell_WaitContext_Canceled(t *testing.T) {
 
 	require.False(t, bgShell.WaitContext(ctx))
 }
+
+func TestSyncBuffer_TailAndLen(t *testing.T) {
+	t.Parallel()
+
+	var sb syncBuffer
+	_, err := sb.WriteString("ab\xffcd")
+	require.NoError(t, err)
+
+	got, truncated := sb.Tail(3)
+	require.True(t, truncated)
+	require.Equal(t, "\uFFFDcd", got)
+
+	got, truncated = sb.Tail(10)
+	require.False(t, truncated)
+	require.Equal(t, "ab\uFFFDcd", got)
+
+	require.Equal(t, 5, sb.Len())
+}
