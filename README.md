@@ -89,6 +89,15 @@ tigerAgent --host tcp://0.0.0.0:18471
 tigerAgent --data-dir /path/to/data --debug
 ```
 
+没有现成二进制时，`desktop/install-server.sh` 会按当前系统的 OS / 架构挑选 GitHub Releases 中最新的 `*_server` 产物，校验 sha256 后安装到 `~/.local/bin`，用 nohup 后台启动，并在终端回显管理界面地址 / 指纹 / token / 连接串；已安装同一版本时跳过下载、直接重启：
+
+```bash
+bash desktop/install-server.sh
+# 指定版本 / 安装目录 / 监听地址：TIGER_VERSION=0.0.1 TIGER_INSTALL_DIR=... TIGER_HOST=tcp://0.0.0.0:18471
+```
+
+官方 Release 目前只提供 Linux x86_64 与 macOS x86_64 / arm64 服务端产物。
+
 启动 TCP 监听后，服务端会在 stderr 打印一条客户端连接串（地址 + 服务端指纹 + token）：
 
 ```

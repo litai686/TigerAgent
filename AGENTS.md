@@ -21,7 +21,7 @@
 | `internal/terminal/` | 桌面端「终端」的服务端会话：交互 PTY（内置目标 `local` 用 go-pty 在服务端主机开 shell；`transport=ssh` 时服务端 SSH 到目标机 PTY）；输出环形缓冲、控制权租约、断开回收；HTTP 入口在 `internal/server/terminal.go`，SSH 目标机配置在全局数据目录 `terminal-targets.json`（契约见 `docs/server-api.md` §13） |
 | `internal/config/`、`internal/db/`、`internal/session/` | 配置、持久化、会话存储 |
 | `internal/skills/` | skill 系统与内置 skill（`builtin/`，嵌入二进制） |
-| `desktop/` | Tauri 桌面端；其 `src/`（前端）、`src-tauri/`（Rust）、`doc/`（桌面端文档） |
+| `desktop/` | Tauri 桌面端；其 `src/`（前端）、`src-tauri/`（Rust）、`doc/`（桌面端文档）；另有服务端一键部署脚本 `install-server.sh` |
 | `docs/` | 服务端 / 协议 / hooks 文档（见下方根文档索引） |
 | `.agents/skills/` | 仓库级 skill（`shell-builtins`、`builtin-skills` 等） |
 | `scripts/` | Go 侧脚本：`eval.sh` / `eval.ps1`、`run-labeler.sh` |
