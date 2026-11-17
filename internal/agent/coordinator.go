@@ -778,7 +778,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		)
 	}
 
-	if len(c.cfg.Config().MCP) > 0 {
+	if len(c.cfg.Config().EnabledMCPNames()) > 0 {
 		allTools = append(
 			allTools,
 			tools.NewListMCPResourcesTool(c.cfg, c.permissions),

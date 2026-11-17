@@ -40,6 +40,9 @@ func NewReadMCPResourceTool(cfg *config.ConfigStore, permissions permission.Serv
 			if params.MCPName == "" {
 				return fantasy.NewTextErrorResponse("mcp_name parameter is required"), nil
 			}
+			if mcpPlaceholderName(params.MCPName) {
+				return fantasy.NewTextErrorResponse(placeholderMCPNameError), nil
+			}
 			if params.URI == "" {
 				return fantasy.NewTextErrorResponse("uri parameter is required"), nil
 			}

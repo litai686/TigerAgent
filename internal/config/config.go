@@ -339,6 +339,22 @@ func (m MCPs) Sorted() []MCP {
 	return sorted
 }
 
+// EnabledMCPNames returns the sorted names of every MCP server that is not
+// disabled. The MCP resource tools are only worth advertising when this is
+// non-empty: a config that merely holds disabled servers gives the model tools
+// it has no legal server name to pass, which weak models fill in with a
+// placeholder ("none") and turn into a wasted failed call.
+func (c *Config) EnabledMCPNames() []string {
+	names := make([]string, 0, len(c.MCP))
+	for name, m := range c.MCP {
+		if !m.Disabled {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 type LSPs map[string]LSPConfig
 
 type LSP struct {
