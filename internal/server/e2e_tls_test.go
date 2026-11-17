@@ -49,7 +49,7 @@ func startTLSTestServer(t *testing.T, withAuth bool) *tlsTestServer {
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	srv.ln = ln
+	srv.lns = []net.Listener{ln}
 	srv.h.TLSConfig = cfg
 	go func() { _ = srv.h.ServeTLS(ln, "", "") }()
 	t.Cleanup(func() { _ = srv.h.Close() })

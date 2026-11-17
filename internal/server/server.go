@@ -96,10 +96,10 @@ type Server struct {
 	Addr    string
 	network string
 
-	h  *http.Server
-	ln net.Listener
+	h   *http.Server
+	lns []net.Listener
 
-	// lnMu guards ln, which is written by ListenAndServe and cleared by
+	// lnMu guards lns, which is written by ListenAndServe and cleared by
 	// Close/Shutdown.
 	lnMu sync.Mutex
 
@@ -353,55 +353,82 @@ func (s *Server) Serve(ln net.Listener) error {
 }
 
 // ListenAndServe starts the server and begins accepting connections.
+//
+// A wildcard TCP address (empty host, e.g. ":18471") is bound once per
+// address family so IPv4 and IPv6 are separate listeners; everything else
+// yields a single listener. IPv4 is required: its bind failure aborts
+// startup. IPv6 is optional: when it cannot bind (IPv6 disabled, say) the
+// server keeps serving IPv4 and logs a warning.
 func (s *Server) ListenAndServe() error {
 	s.lnMu.Lock()
-	if s.ln != nil {
+	if len(s.lns) != 0 {
 		s.lnMu.Unlock()
 		return fmt.Errorf("server already started")
 	}
-	ln, removedStale, err := listen(s.network, s.Addr)
+	lns, removedStale, warnings, err := s.bindListener()
 	if err != nil {
 		s.lnMu.Unlock()
 		return fmt.Errorf("failed to listen on %s: %w", s.Addr, err)
 	}
-	// Own the listener so the "already started" guard can fire and
-	// Close/Shutdown actually close it.
-	s.ln = ln
+	// Own the listeners so the "already started" guard can fire and
+	// Close/Shutdown actually close them.
+	s.lns = lns
 	s.lnMu.Unlock()
 
 	if removedStale && s.logger != nil {
 		s.logger.Warn("Removed stale socket before binding", "address", s.Addr)
 	}
+	for _, w := range warnings {
+		if s.logger != nil {
+			s.logger.Warn(w, "address", s.Addr)
+		}
+	}
 	if s.tlsCfg != nil {
 		s.h.TLSConfig = s.tlsCfg
+	}
+
+	serve := s.Serve
+	if s.tlsCfg != nil {
 		// ServeTLS with empty file arguments uses TLSConfig.Certificates, and
 		// keeps net/http's ALPN/h2 plumbing intact (a manual tls.NewListener
 		// would bypass it).
-		return s.h.ServeTLS(ln, "", "")
+		serve = func(ln net.Listener) error { return s.h.ServeTLS(ln, "", "") }
 	}
-	return s.Serve(ln)
+	if len(lns) == 1 {
+		return serve(lns[0])
+	}
+	errCh := make(chan error, len(lns))
+	for _, ln := range lns {
+		ln := ln
+		go func() { errCh <- serve(ln) }()
+	}
+	// Every listener shares one http.Server: the first failure takes the
+	// whole listener down instead of leaving a half-serving process behind.
+	err = <-errCh
+	s.closeListeners()
+	return err
 }
 
-func (s *Server) closeListener() {
+func (s *Server) closeListeners() {
 	s.lnMu.Lock()
-	ln := s.ln
-	s.ln = nil
+	lns := s.lns
+	s.lns = nil
 	s.lnMu.Unlock()
-	if ln != nil {
+	for _, ln := range lns {
 		ln.Close()
 	}
 }
 
 // Close force closes all listeners and connections.
 func (s *Server) Close() error {
-	defer func() { s.closeListener() }()
+	defer func() { s.closeListeners() }()
 	return s.h.Close()
 }
 
 // Shutdown gracefully shuts down the server without interrupting active
 // connections.
 func (s *Server) Shutdown(ctx context.Context) error {
-	defer func() { s.closeListener() }()
+	defer func() { s.closeListeners() }()
 	return s.h.Shutdown(ctx)
 }
 

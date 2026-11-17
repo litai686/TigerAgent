@@ -48,6 +48,9 @@ tigerAgent
 # 指定监听地址（TCP、Unix Socket 或命名管道）
 tigerAgent --host tcp://127.0.0.1:18471
 
+# host 留空 = 所有网卡，同时绑 IPv4 0.0.0.0 与 IPv6 [::] 两个 socket
+tigerAgent --host tcp://:18471
+
 # 指定数据目录 / 调试日志
 tigerAgent --data-dir /path/to/data --debug
 ```
