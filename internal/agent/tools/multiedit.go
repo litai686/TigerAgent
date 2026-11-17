@@ -82,6 +82,14 @@ func NewMultiEditTool(
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
 
+			// Same preprocessing as the edit tool: CRLF→LF and no trailing
+			// newlines in old_string, so staleness checks and matching see the
+			// same text the model meant.
+			for i := range params.Edits {
+				params.Edits[i].OldString, params.Edits[i].NewString = sanitizeEditStrings(
+					params.Edits[i].OldString, params.Edits[i].NewString)
+			}
+
 			// Serialize the read-check-write sequence against other sessions
 			// writing the same file (parallel sessions / sub-agents); see
 			// filelock.go and the mtime guard inside processMultiEdit*.
@@ -440,6 +448,8 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 }
 
 func applyEditToContent(content string, edit MultiEditOperation) (string, bool, error) {
+	edit.OldString, edit.NewString = sanitizeEditStrings(edit.OldString, edit.NewString)
+
 	if edit.OldString == "" && edit.NewString == "" {
 		return content, false, nil
 	}

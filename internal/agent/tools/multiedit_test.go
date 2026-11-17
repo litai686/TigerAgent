@@ -314,7 +314,7 @@ func TestBuildOldStringNotFoundErrorIncludesContent(t *testing.T) {
 	t.Parallel()
 
 	content := "package main\n\nfunc main() {}\n"
-	resp := buildOldStringNotFoundError(content)
+	resp := buildOldStringNotFoundError(content, "not-in-the-file")
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "old_string not found")
 	require.Contains(t, resp.Content, "<actual_file_content>")
