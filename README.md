@@ -89,7 +89,7 @@ tigerAgent --host tcp://0.0.0.0:18471
 tigerAgent --data-dir /path/to/data --debug
 ```
 
-没有现成二进制时，`desktop/install-server.sh` 会按当前系统的 OS / 架构挑选 GitHub Releases 中最新的 `*_server` 产物，校验 sha256 后安装到 `~/.local/bin`，用 nohup 后台启动，并在终端回显管理界面地址 / 指纹 / token / 连接串；已安装同一版本时跳过下载、直接重启：
+没有现成二进制时，`desktop/install-server.sh` 会按当前系统的 OS / 架构挑选 GitHub Releases 中最新的 `*_server` 产物，校验 sha256 后安装到 `~/.local/bin`，用 nohup 后台启动，并在终端回显管理界面地址 / 指纹 / token / 连接串；已安装同一版本时跳过下载，再次执行会自动停掉正在运行的服务端、覆盖二进制并重新启动：
 
 ```bash
 bash desktop/install-server.sh
