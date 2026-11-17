@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -164,4 +166,159 @@ func TestFormatLineListCaps(t *testing.T) {
 	require.Contains(t, got, "…")
 	require.Contains(t, got, "10")
 	require.NotContains(t, got, "11")
+}
+
+func TestSanitizeEditStrings(t *testing.T) {
+	t.Parallel()
+
+	oldS, newS := sanitizeEditStrings("block\n\n", "replacement\n\n")
+	require.Equal(t, "block\n\n", oldS, "trailing newlines are kept for the matcher")
+	require.Equal(t, "replacement\n\n", newS)
+
+	oldS, newS = sanitizeEditStrings("a\r\nb\r\n", "x\r\n")
+	require.Equal(t, "a\nb\n", oldS, "CRLF is normalized")
+	require.Equal(t, "x\n", newS)
+
+	oldS, _ = sanitizeEditStrings("", "")
+	require.Equal(t, "", oldS, "empty old_string stays empty (file creation path)")
+}
+
+func TestOldStringVariantsOrderAndDedup(t *testing.T) {
+	t.Parallel()
+
+	variants := oldStringVariants("block\n\n")
+	require.Equal(t, "block\n\n", variants[0].text, "verbatim form is tried first")
+	require.False(t, variants[0].strippedView)
+	require.Equal(t, "block", variants[1].text, "trailing-newline-free form comes next")
+	require.Len(t, variants, 2)
+
+	// A plain old_string (no trailing newline, no view artifacts) has one form.
+	require.Len(t, oldStringVariants("plain"), 1)
+}
+
+func TestExtendTrailingNewlines(t *testing.T) {
+	t.Parallel()
+
+	content := "tasks done\n25. next\n"
+	require.Equal(t, "tasks done\n", extendTrailingNewlines(content, "tasks done", 2),
+		"extends by the newlines the file actually has")
+	require.Equal(t, "tasks done", extendTrailingNewlines(content, "tasks done", 0))
+
+	noNewline := "tasks done25. next\n"
+	require.Equal(t, "tasks done", extendTrailingNewlines(noNewline, "tasks done", 1))
+}
+
+// Regression for a real failure: old_string was a fragment in the middle of a
+// 482-character line and ended with a blank line ("…tasks\n\n"). Every match
+// strategy failed and the tool reported "old_string not found".
+func TestMatchOldStringMidLineFragmentWithTrailingNewline(t *testing.T) {
+	t.Parallel()
+
+	longLine := "24. **glibc constraint** keep `ALLOW_NEWER_GLIBC=1` allowed）。" +
+		"config files (`crawler/config/*.json5`) are **not packed**, the deploy host " +
+		"must sync config, otherwise only the old tasks are scheduled"
+	content := "## header\n\n" + longLine + "\n25. **all `*.sh` must be LF**\n"
+
+	oldS, newS := sanitizeEditStrings(
+		"`ALLOW_NEWER_GLIBC=1` allowed）。config files (`crawler/config/*.json5`) are **not packed**, "+
+			"the deploy host must sync config, otherwise only the old tasks are scheduled\n\n",
+		"`ALLOW_NEWER_GLIBC=1` allowed）。config files (`crawler/config/*.json5`) are **not packed**, "+
+			"the deploy host must sync config, otherwise only the old tasks are scheduled\n\n25. **all `*.sh` must be LF**\n",
+	)
+
+	matched, matchNew, _, status := matchOldString(content, oldS, newS, false)
+	require.Equal(t, matchOK, status)
+	require.Contains(t, matched, "otherwise only the old tasks are scheduled")
+	require.NotContains(t, matched, "24. **glibc", "a mid-line fragment must not swallow the line prefix")
+
+	applied := content[:strings.Index(content, matched)] + matchNew +
+		content[strings.Index(content, matched)+len(matched):]
+	require.Contains(t, applied, "24. **glibc constraint**")
+	require.Contains(t, applied, "25. **all `*.sh` must be LF**")
+}
+
+func TestMatchOldStringNormalizedSubstringInternalWhitespace(t *testing.T) {
+	t.Parallel()
+
+	content := "deploy host must sync  config, otherwise only old tasks run\n"
+	// Model collapsed the double space and added a trailing newline.
+	oldS, _ := sanitizeEditStrings("must sync config, otherwise only old tasks run\n", "")
+	matched, _, tolerant, status := matchOldString(content, oldS, "MUST SYNC CONFIG", false)
+	require.Equal(t, matchOK, status)
+	require.True(t, tolerant, "whitespace drift must be reported as tolerant")
+	require.Equal(t, "must sync  config, otherwise only old tasks run\n", matched,
+		"matched span keeps the file's own double space and its trailing newline")
+}
+
+func TestLocateNormalizedSubstringAmbiguous(t *testing.T) {
+	t.Parallel()
+
+	content := "call  foo(1)\ncall foo(1)\n"
+	_, ambiguous, ok := locateNormalizedSubstring(content, "call foo(1)")
+	require.True(t, ok)
+	require.True(t, ambiguous, "two whitespace-equivalent occurrences must be ambiguous")
+}
+
+func TestLocateNgramFallbackUnique(t *testing.T) {
+	t.Parallel()
+
+	content := "alpha\nbeta\ngamma\nomega\n"
+	matched, ambiguous, ok := locateNgramFallback(content, "alpha\nbeta\ngamma")
+	require.True(t, ok)
+	require.False(t, ambiguous)
+	require.Equal(t, "alpha\nbeta\ngamma", matched)
+}
+
+// A near-tie between windows is ambiguity, not absence: when old_string is a
+// fragment of one very long line, every window containing that line scores the
+// same. Reporting "not found" made the model retry the same old_string.
+func TestLocateNgramFallbackReportsAmbiguous(t *testing.T) {
+	t.Parallel()
+
+	longLine := "prefix keep `ALLOW_NEWER_GLIBC=1` allowed）。config not packed, sync config otherwise old tasks"
+	content := "head\n" + longLine + "\ntail\nmore\n"
+
+	matched, ambiguous, ok := locateNgramFallback(content, "keep `ALLOW_NEWER_GLIBC=1` allowed）。config not packed, sync config otherwise old tasks\n\n")
+	require.True(t, ok)
+	require.True(t, ambiguous)
+	require.Empty(t, matched)
+}
+
+func TestBuildOldStringNotFoundErrorShowsNearestWindow(t *testing.T) {
+	t.Parallel()
+
+	var b strings.Builder
+	for i := 1; i <= 300; i++ {
+		fmt.Fprintf(&b, "line %d filler text\n", i)
+	}
+	b.WriteString("target line: keep `ALLOW_NEWER_GLIBC=1` allowed, sync config otherwise old tasks\n")
+	content := b.String()
+
+	resp := buildOldStringNotFoundError(content, "keep `ALLOW_NEWER_GLIBC=1` allowed, sync config otherwise old tasks\n\n")
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "<actual_file_content>")
+	require.Contains(t, resp.Content, "closest match appears near line 301")
+	require.Contains(t, resp.Content, "keep `ALLOW_NEWER_GLIBC=1` allowed")
+	require.NotContains(t, resp.Content, "line 1 filler text", "must not dump the head of the file")
+}
+
+func TestCandidateLines(t *testing.T) {
+	t.Parallel()
+
+	content := "aaa\nunique token here\nbbb\nunique token here\n"
+	require.Equal(t, []int{2, 4}, candidateLines(content, "unique token here", 5))
+	require.Equal(t, []int{2}, candidateLines(content, "unique token here", 1))
+	require.Nil(t, candidateLines(content, "zz", 5))
+}
+
+func TestContentWindowAround(t *testing.T) {
+	t.Parallel()
+
+	content := "one\ntwo\nthree\nfour\nfive"
+	window, ok := contentWindowAround(content, 3, 1)
+	require.True(t, ok)
+	require.Equal(t, "     2|two\n     3|three\n     4|four", window)
+
+	_, ok = contentWindowAround(content, 99, 1)
+	require.False(t, ok)
 }

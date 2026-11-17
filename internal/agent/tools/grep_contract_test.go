@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -201,9 +202,41 @@ func TestGrepToolRejectsInvalidOptions(t *testing.T) {
 
 	require.Contains(t, runGrepTool(t, tool, GrepParams{Pattern: "needle", Sort: "size"}).Content, "invalid sort")
 	require.Contains(t, runGrepTool(t, tool, GrepParams{Pattern: "needle", Preview: "chunks"}).Content, "invalid preview")
-	require.Contains(t, runGrepTool(t, tool, GrepParams{Pattern: "needle", Context: 99}).Content, "context must be between")
 	require.Contains(t, runGrepTool(t, tool, GrepParams{Pattern: "needle", ModifiedAfter: "yesterday-ish"}).Content, "invalid modified_after")
 	require.Contains(t, runGrepTool(t, tool, GrepParams{Pattern: "needle", FileTypes: []string{"cobol"}}).Content, "unknown file_types")
+}
+
+func TestGrepToolClampsContext(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	var lines strings.Builder
+	for i := 1; i <= 30; i++ {
+		fmt.Fprintf(&lines, "line%02d\n", i)
+	}
+	writeTestFile(t, dir, "ctx.txt", lines.String())
+
+	tool := NewGrepTool(dir, config.ToolGrep{})
+	resp := runGrepTool(t, tool, GrepParams{Pattern: "line15", Context: 20})
+
+	require.False(t, resp.IsError)
+	require.Contains(t, resp.Content, "context 20 clamped to 10")
+	require.Contains(t, resp.Content, "15> line15")
+	require.Contains(t, resp.Content, "5  line05", "the clamp keeps exactly ten context lines")
+	require.NotContains(t, resp.Content, "4  line04", "a requested 20 must not widen the window")
+
+	paths := runGrepTool(t, tool, GrepParams{Pattern: "line15", Context: 20, Preview: "paths"})
+	require.NotContains(t, paths.Content, "clamped", "paths preview renders no context, so it needs no note")
+}
+
+func TestGrepToolContextSchemaBounds(t *testing.T) {
+	t.Parallel()
+
+	tool := NewGrepTool(t.TempDir(), config.ToolGrep{})
+	contextParam, ok := tool.Info().Parameters["context"].(map[string]any)
+	require.True(t, ok, "context must be advertised as a schema property")
+	require.Equal(t, float64(0), contextParam["minimum"])
+	require.Equal(t, float64(10), contextParam["maximum"])
 }
 
 func TestGrepToolFileTypesWithoutRipgrep(t *testing.T) {

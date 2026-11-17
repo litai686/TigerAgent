@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/tigerAgent/tigerAgent/internal/diff"
@@ -47,15 +46,16 @@ const EditToolName = "edit"
 
 var oldStringMultipleMatchesErr = fantasy.NewTextErrorResponse("old_string appears multiple times in the file. Please provide more context to ensure a unique match, or set replace_all to true")
 
-// errMustReadFile is returned by the write tools when the target exists but no
-// tool has opened it in this session. The wording names the sources that do NOT
-// register a read, because models otherwise assume that seeing a file in a grep
-// result, in an earlier message or in the injected project context is enough.
-func errMustReadFile(path string) fantasy.ToolResponse {
-	return fantasy.NewTextErrorResponse(fmt.Sprintf(
-		"you must read the file before editing it. Use the View tool first (path: %s). Only tools that open the file register a read (view, or a tool that rewrites it, e.g. write/edit/multiedit); grep/bash/LSP output, injected project context (e.g. AGENTS.md) and earlier sessions do not count.",
-		path,
-	))
+// sanitizeEditStrings normalizes the line endings of a model-supplied
+// old_string/new_string so they are compared against the (also normalized)
+// file content. Trailing newlines are handled by the matcher itself
+// (oldStringVariants), which keeps them for the verbatim attempt and re-attaches
+// the ones the file actually has when it has to drop the model's extra blank
+// line.
+func sanitizeEditStrings(oldString, newString string) (string, string) {
+	oldString, _ = fsext.ToUnixLineEndings(oldString)
+	newString, _ = fsext.ToUnixLineEndings(newString)
+	return oldString, newString
 }
 
 //go:embed edit.md
@@ -85,6 +85,7 @@ func NewEditTool(
 			}
 
 			params.FilePath = filepathext.SmartJoin(workingDir, params.FilePath)
+			params.OldString, params.NewString = sanitizeEditStrings(params.OldString, params.NewString)
 			// Serialize the read-check-write sequence against other sessions
 			// writing the same file (parallel sessions / sub-agents): the mtime
 			// guard below is only meaningful if no sibling session can write
@@ -239,19 +240,6 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	}
 
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
-	if lastRead.IsZero() {
-		return errMustReadFile(filePath), nil
-	}
-
-	modTime := fileInfo.ModTime().Truncate(time.Second)
-	if modTime.After(lastRead) {
-		return fantasy.NewTextErrorResponse(
-			fmt.Sprintf(
-				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
-				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
-			),
-		), nil
-	}
 
 	content, err := os.ReadFile(filePath)
 	if err != nil {
@@ -259,6 +247,22 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	}
 
 	oldContent, isCrlf := fsext.ToUnixLineEndings(string(content))
+
+	// The read record and the mtime are proxies; the edit's real precondition
+	// is that old_string identifies exactly the text to replace in the current
+	// content. Verify that and apply even when the file was never read in this
+	// session or moved on since the read, instead of spending a step on view
+	// first. See staleread.go.
+	unread := lastRead.IsZero()
+	stale := detectStaleRead(fileInfo, lastRead)
+	if !exactAnchorStillFits(oldContent, oldString, replaceAll) {
+		switch {
+		case stale.changed:
+			return staleReadRejection(edit.ctx, edit.filetracker, sessionID, filePath, edit.workingDir, stale, oldContent), nil
+		case unread:
+			return mustReadRejection(edit.ctx, edit.filetracker, sessionID, filePath, edit.workingDir, oldContent), nil
+		}
+	}
 
 	// Resolve the substring to replace. Tries progressively looser strategies
 	// (exact → view-artifact strip → whitespace-tolerant → fuzzy) so that small
@@ -269,7 +273,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	case matchAmbiguous:
 		return buildOldStringAmbiguousError(oldContent, oldString), nil
 	case matchNotFound:
-		return buildOldStringNotFoundError(oldContent), nil
+		return buildOldStringNotFoundError(oldContent, oldString), nil
 	}
 
 	var newContent string
@@ -350,7 +354,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 	edit.filetracker.RecordRead(edit.ctx, sessionID, filePath)
 
 	return fantasy.WithResponseMetadata(
-		fantasy.NewTextResponse("Content deleted from file: "+filePath),
+		fantasy.NewTextResponse("Content deleted from file: "+filePath+staleReadAppliedNote(filePath, stale)+unreadAppliedNote(filePath, unread)),
 		EditResponseMetadata{
 			OldContent: oldContent,
 			NewContent: newContent,
@@ -379,19 +383,6 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	}
 
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
-	if lastRead.IsZero() {
-		return errMustReadFile(filePath), nil
-	}
-
-	modTime := fileInfo.ModTime().Truncate(time.Second)
-	if modTime.After(lastRead) {
-		return fantasy.NewTextErrorResponse(
-			fmt.Sprintf(
-				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
-				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
-			),
-		), nil
-	}
 
 	content, err := os.ReadFile(filePath)
 	if err != nil {
@@ -399,6 +390,22 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	}
 
 	oldContent, isCrlf := fsext.ToUnixLineEndings(string(content))
+
+	// The read record and the mtime are proxies; the edit's real precondition
+	// is that old_string identifies exactly the text to replace in the current
+	// content. Verify that and apply even when the file was never read in this
+	// session or moved on since the read, instead of spending a step on view
+	// first. See staleread.go.
+	unread := lastRead.IsZero()
+	stale := detectStaleRead(fileInfo, lastRead)
+	if !exactAnchorStillFits(oldContent, oldString, replaceAll) {
+		switch {
+		case stale.changed:
+			return staleReadRejection(edit.ctx, edit.filetracker, sessionID, filePath, edit.workingDir, stale, oldContent), nil
+		case unread:
+			return mustReadRejection(edit.ctx, edit.filetracker, sessionID, filePath, edit.workingDir, oldContent), nil
+		}
+	}
 
 	// Resolve the substring to replace. Tries progressively looser strategies
 	// (exact → view-artifact strip → whitespace-tolerant → fuzzy) so that small
@@ -409,7 +416,7 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	case matchAmbiguous:
 		return buildOldStringAmbiguousError(oldContent, oldString), nil
 	case matchNotFound:
-		return buildOldStringNotFoundError(oldContent), nil
+		return buildOldStringNotFoundError(oldContent, oldString), nil
 	}
 
 	var newContent string
@@ -492,8 +499,12 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 
 	edit.filetracker.RecordRead(edit.ctx, sessionID, filePath)
 
+	message := withTolerantNote("Content replaced in file: "+filePath, tolerant)
+	message += staleReadAppliedNote(filePath, stale)
+	message += unreadAppliedNote(filePath, unread)
+
 	return fantasy.WithResponseMetadata(
-		fantasy.NewTextResponse(withTolerantNote("Content replaced in file: "+filePath, tolerant)),
+		fantasy.NewTextResponse(message),
 		EditResponseMetadata{
 			OldContent: oldContent,
 			NewContent: newContent,
@@ -628,15 +639,84 @@ func fileContentSnippet(content string) string {
 }
 
 // buildOldStringNotFoundError returns an error response that includes a
-// snippet of the actual file content, helping the model self-correct.
-func buildOldStringNotFoundError(oldContent string) fantasy.ToolResponse {
+// snippet of the actual file content, helping the model self-correct. When a
+// likely location can be guessed from the trigram overlap it shows that window
+// (with line numbers) instead of the head of the file, which is useless when
+// the edit targets a line hundreds of lines in.
+func buildOldStringNotFoundError(oldContent, oldString string) fantasy.ToolResponse {
 	snippet := fileContentSnippet(oldContent)
+	hint := ""
+	if lines := candidateLines(oldContent, oldString, 1); len(lines) > 0 {
+		if window, ok := contentWindowAround(oldContent, lines[0], 8); ok {
+			snippet = window
+			hint = fmt.Sprintf(" The closest match appears near line %d:", lines[0])
+		}
+	}
 	msg := fmt.Sprintf(
-		"old_string not found in file. Make sure it matches exactly, including whitespace and line breaks.\n\n"+
-			"<actual_file_content>\n%s\n</actual_file_content>",
-		snippet,
+		"old_string not found in file. Make sure it matches exactly, including whitespace and line breaks."+
+			"%s\n\n<actual_file_content>\n%s\n</actual_file_content>",
+		hint, snippet,
 	)
 	return fantasy.NewTextErrorResponse(msg)
+}
+
+// candidateLines returns up to max 1-based line numbers whose content shares
+// enough trigrams with oldString to be a plausible location (at least 60 % of
+// the best line's overlap). Used to aim the error snippet and the ambiguity
+// hints at the region the model actually meant.
+func candidateLines(content, oldString string, max int) []int {
+	ngrams := buildUniqueTrigrams(oldString)
+	if len(ngrams) < 3 {
+		return nil
+	}
+	type scored struct{ idx, score int }
+	var cands []scored
+	best := 0
+	for i, ln := range strings.Split(content, "\n") {
+		score := countSharedTrigrams(ln, ngrams)
+		if score < 3 {
+			continue
+		}
+		if score > best {
+			best = score
+		}
+		cands = append(cands, scored{i, score})
+	}
+	if best == 0 {
+		return nil
+	}
+	var out []int
+	for _, c := range cands {
+		if float64(c.score) < float64(best)*0.6 {
+			continue
+		}
+		out = append(out, c.idx+1)
+		if len(out) >= max {
+			break
+		}
+	}
+	return out
+}
+
+// contentWindowAround renders line lineNo (1-based) plus pad lines on each side
+// with the same "     N|" prefix the view tool uses, so the model can retry
+// against real content.
+func contentWindowAround(content string, lineNo, pad int) (string, bool) {
+	lines := strings.Split(content, "\n")
+	idx := lineNo - 1
+	if idx < 0 || idx >= len(lines) {
+		return "", false
+	}
+	start := imax(0, idx-pad)
+	end := min(len(lines), idx+pad+1)
+	var b strings.Builder
+	for i := start; i < end; i++ {
+		fmt.Fprintf(&b, "%6d|%s", i+1, lines[i])
+		if i+1 < end {
+			b.WriteString("\n")
+		}
+	}
+	return b.String(), true
 }
 
 // buildOldStringAmbiguousError reports the line numbers where old_string
@@ -653,6 +733,12 @@ func buildOldStringAmbiguousError(oldContent, oldString string) fantasy.ToolResp
 		if anchor := firstNonEmptyLine(oldString); anchor != "" {
 			lines = anchorLineNumbers(oldContent, anchor)
 		}
+	}
+	if len(lines) < 2 {
+		// Mid-line fragment or drift that no anchor line can pin down: fall
+		// back to the most similar lines so the model still learns where the
+		// competing occurrences are.
+		lines = candidateLines(oldContent, oldString, 5)
 	}
 	if len(lines) < 2 {
 		return oldStringMultipleMatchesErr
@@ -776,45 +862,120 @@ func matchOldString(content, oldString, newString string, replaceAll bool) (stri
 		return "", "", false, matchAmbiguous
 	}
 
-	// Exact and view-strip both missed: try drift-tolerant strategies.
-	candidates := []string{oldString}
-	if s := stripViewArtifacts(oldString); s != oldString && s != "" {
-		candidates = append(candidates, s)
-	}
-	for _, o := range candidates {
-		useStrippedNew := o != oldString
-		if m, ambiguous, ok := locateWhitespaceTolerant(content, o); ok {
-			if ambiguous || !uniqueMatch(content, m) {
+	// Exact and view-strip both missed: try the variants of old_string (the
+	// verbatim text and the same text without its trailing newlines, each also
+	// view-artifact stripped) with progressively looser locators.
+	nlWant := trailingNewlines(oldString)
+	for _, v := range oldStringVariants(oldString) {
+		if v.text != oldString {
+			switch c := strings.Count(content, v.text); {
+			case c == 1:
+				// A trimmed variant only differs by the model's trailing
+				// newlines, so give the replacement the file's own newlines
+				// back instead of leaving them after it.
+				return extendTrailingNewlines(content, v.text, nlWant), v.replacement(newString), false, matchOK
+			case c > 1:
 				return "", "", false, matchAmbiguous
 			}
-			slog.Debug("Edit matched via whitespace-tolerant fallback")
-			if useStrippedNew {
-				return m, stripViewArtifacts(newString), true, matchOK
-			}
-			return m, newString, true, matchOK
 		}
-		if m, ok := locateFuzzy(content, o); ok {
-			if !uniqueMatch(content, m) {
-				return "", "", false, matchAmbiguous
-			}
-			slog.Debug("Edit matched via fuzzy fallback")
-			if useStrippedNew {
-				return m, stripViewArtifacts(newString), true, matchOK
-			}
-			return m, newString, true, matchOK
+		if m, ambiguous, ok := locateNormalizedSubstring(content, v.text); ok {
+			return finalizeTolerant(content, m, ambiguous, v, newString, nlWant, "whitespace-insensitive-substring")
 		}
-		if m, ok := locateNgramFallback(content, o); ok {
-			if !uniqueMatch(content, m) {
-				return "", "", false, matchAmbiguous
-			}
-			slog.Debug("Edit matched via ngram fallback")
-			if useStrippedNew {
-				return m, stripViewArtifacts(newString), true, matchOK
-			}
-			return m, newString, true, matchOK
+		if m, ambiguous, ok := locateWhitespaceTolerant(content, v.text); ok {
+			return finalizeTolerant(content, m, ambiguous, v, newString, nlWant, "whitespace-tolerant")
+		}
+		if m, ok := locateFuzzy(content, v.text); ok {
+			return finalizeTolerant(content, m, false, v, newString, nlWant, "fuzzy")
+		}
+		if m, ambiguous, ok := locateNgramFallback(content, v.text); ok {
+			return finalizeTolerant(content, m, ambiguous, v, newString, nlWant, "ngram")
 		}
 	}
 	return "", "", false, matchNotFound
+}
+
+// oldVariant is one form of a model-supplied old_string that the matcher tries.
+type oldVariant struct {
+	text         string
+	strippedView bool
+}
+
+// replacement returns the new_string that corresponds to the variant: when the
+// variant had view artifacts stripped, the replacement is stripped the same way.
+func (v oldVariant) replacement(newString string) string {
+	if v.strippedView {
+		return stripViewArtifacts(newString)
+	}
+	return newString
+}
+
+// oldStringVariants returns the forms of oldString to try, in order: the
+// verbatim text first (it pins the replacement span exactly), then the same
+// text without its trailing newlines — models routinely append a blank line
+// the file does not have — and finally the view-artifact-stripped forms.
+func oldStringVariants(oldString string) []oldVariant {
+	var out []oldVariant
+	seen := make(map[string]bool, 4)
+	add := func(text string, strippedView bool) {
+		if text == "" || seen[text] {
+			return
+		}
+		seen[text] = true
+		out = append(out, oldVariant{text: text, strippedView: strippedView})
+	}
+	trimmed := strings.TrimRight(oldString, "\n")
+	add(oldString, false)
+	add(trimmed, false)
+	if s := stripViewArtifacts(oldString); s != oldString {
+		add(s, true)
+	}
+	if s := stripViewArtifacts(trimmed); s != trimmed {
+		add(s, true)
+	}
+	return out
+}
+
+// finalizeTolerant validates a drift-tolerant match and reports it.
+//
+// A near-tie between candidates is ambiguity (the model must add context), not
+// absence: reporting "not found" made the model retry the same old_string.
+func finalizeTolerant(content, matched string, ambiguous bool, v oldVariant, newString string, nlWant int, strategy string) (string, string, bool, matchStatus) {
+	matched = extendTrailingNewlines(content, matched, nlWant)
+	if ambiguous || matched == "" || !uniqueMatch(content, matched) {
+		return "", "", false, matchAmbiguous
+	}
+	slog.Debug("Edit matched via tolerant fallback", "strategy", strategy)
+	return matched, v.replacement(newString), true, matchOK
+}
+
+// trailingNewlines counts the newlines at the end of s.
+func trailingNewlines(s string) int {
+	return len(s) - len(strings.TrimRight(s, "\n"))
+}
+
+// extendTrailingNewlines re-attaches up to want trailing newlines that the
+// model's old_string had, when the file has them right after the match.
+// Without it, dropping the model's extra trailing newline or matching a
+// line-block would leave the file's own newline in place, and a replacement
+// that itself ends with a newline would add a duplicate blank line.
+func extendTrailingNewlines(content, matched string, want int) string {
+	if matched == "" || want <= 0 {
+		return matched
+	}
+	have := trailingNewlines(matched)
+	if have >= want {
+		return matched
+	}
+	idx := strings.Index(content, matched)
+	if idx < 0 {
+		return matched
+	}
+	end := idx + len(matched)
+	for have < want && end < len(content) && content[end] == '\n' {
+		end++
+		have++
+	}
+	return content[idx:end]
 }
 
 // uniqueMatch reports whether the drift-tolerant locators' result occurs
@@ -825,6 +986,83 @@ func matchOldString(content, oldString, newString string, replaceAll bool) (stri
 // unrelated region and still reports success.
 func uniqueMatch(content, matched string) bool {
 	return strings.Count(content, matched) == 1
+}
+
+// locateNormalizedSubstring finds oldString in content after collapsing every
+// run of ASCII whitespace to a single space in both texts, then maps the hit
+// back to the verbatim content slice (original whitespace preserved).
+//
+// This is what makes mid-line fragments work: the line-window strategies
+// (whitespace-tolerant/fuzzy/ngram) can only match whole lines, so an
+// old_string that starts in the middle of a long line is invisible to them —
+// and if they did match, they would replace the entire line.
+func locateNormalizedSubstring(content, oldString string) (matched string, ambiguous, ok bool) {
+	normOld, _ := normalizeMatchText(oldString)
+	// Trailing whitespace is not part of what the model meant to replace; the
+	// caller re-attaches the newlines the file has (extendTrailingNewlines).
+	normOld = strings.TrimRight(normOld, " ")
+	if normOld == "" || strings.TrimSpace(normOld) == "" {
+		return "", false, false
+	}
+	normContent, pos := normalizeMatchText(content)
+
+	var starts []int
+	for from := 0; from+len(normOld) <= len(normContent); {
+		i := strings.Index(normContent[from:], normOld)
+		if i < 0 {
+			break
+		}
+		starts = append(starts, from+i)
+		if len(starts) > 1 {
+			return "", true, true
+		}
+		from += i + len(normOld)
+	}
+	if len(starts) == 0 {
+		return "", false, false
+	}
+
+	start := pos[starts[0]]
+	last := pos[starts[0]+len(normOld)-1]
+	_, size := utf8.DecodeRuneInString(content[last:])
+	return content[start : last+size], false, true
+}
+
+// normalizeMatchText collapses each run of ASCII whitespace in s to a single
+// space and reports, for every byte of the result, the byte offset in s of the
+// rune that produced it (for a collapsed run, the offset of its first byte).
+func normalizeMatchText(s string) (string, []int) {
+	var b strings.Builder
+	b.Grow(len(s))
+	pos := make([]int, 0, len(s))
+	inRun := false
+	for i := 0; i < len(s); {
+		if isASCIIWhitespace(s[i]) {
+			if !inRun {
+				b.WriteByte(' ')
+				pos = append(pos, i)
+				inRun = true
+			}
+			i++
+			continue
+		}
+		inRun = false
+		_, size := utf8.DecodeRuneInString(s[i:])
+		b.WriteString(s[i : i+size])
+		for k := 0; k < size; k++ {
+			pos = append(pos, i)
+		}
+		i += size
+	}
+	return b.String(), pos
+}
+
+func isASCIIWhitespace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	}
+	return false
 }
 
 // locateWhitespaceTolerant finds oldString within content after normalizing
@@ -929,23 +1167,23 @@ func locateFuzzy(content, oldString string) (string, bool) {
 // and Levenshtein fuzzy matching both miss. It builds a set of unique 3-grams
 // (trigrams) from oldString and slides a same-length window over the content
 // by line blocks. A window must share at least 75 % of the target's trigrams
-// and the best candidate must be significantly better than the next best (at
-// least 15 % gap) to guarantee uniqueness. This handles larger drift —
-// indentation changes, reformatting, a few mangled characters — that the
-// edit-distance budget cannot absorb.
-func locateNgramFallback(content, oldString string) (string, bool) {
+// to count. When the best window and the runner-up are both above 60 %, the
+// old_string is not unique (typical for a fragment of one very long line: every
+// window containing that line scores the same) and ambiguous is reported so the
+// caller can ask for more context instead of claiming the text is absent.
+func locateNgramFallback(content, oldString string) (matched string, ambiguous, ok bool) {
 	oldRunes := utf8.RuneCountInString(oldString)
 	if oldRunes < 6 || oldRunes > 4000 {
-		return "", false
+		return "", false, false
 	}
 	ngrams := buildUniqueTrigrams(oldString)
 	if len(ngrams) < 5 {
-		return "", false
+		return "", false, false
 	}
 	oldLines := strings.Split(oldString, "\n")
 	contentLines := strings.Split(content, "\n")
 	if len(oldLines) == 0 || len(oldLines) > len(contentLines) {
-		return "", false
+		return "", false, false
 	}
 	ngTotal := len(ngrams)
 	bestOverlap := 0
@@ -963,12 +1201,12 @@ func locateNgramFallback(content, oldString string) (string, bool) {
 		}
 	}
 	if bestStart < 0 || float64(bestOverlap) < float64(ngTotal)*0.75 {
-		return "", false
+		return "", false, false
 	}
 	if secondBest > 0 && float64(secondBest) >= float64(ngTotal)*0.60 {
-		return "", false
+		return "", true, true
 	}
-	return strings.Join(contentLines[bestStart:bestStart+len(oldLines)], "\n"), true
+	return strings.Join(contentLines[bestStart:bestStart+len(oldLines)], "\n"), false, true
 }
 
 func buildUniqueTrigrams(s string) map[string]struct{} {

@@ -32,14 +32,14 @@ type WebFetchParams struct {
 // WebSearchParams defines the parameters for the web_search tool.
 type WebSearchParams struct {
 	Query      string `json:"query" description:"The search query to find information on the web"`
-	MaxResults int    `json:"max_results,omitempty" description:"Maximum number of results to return (default: 10, max: 20)"`
+	MaxResults int    `json:"max_results,omitempty" description:"Maximum number of results to return (default: 10, max: 20)" minimum:"0" maximum:"20"`
 }
 
 // FetchParams defines the parameters for the simple fetch tool.
 type FetchParams struct {
 	URL     string `json:"url" description:"The URL to fetch content from"`
 	Format  string `json:"format" description:"The format to return the content in (text, markdown, or html)"`
-	Timeout int    `json:"timeout,omitempty" description:"Optional timeout in seconds (max 120)"`
+	Timeout int    `json:"timeout,omitempty" description:"Optional timeout in seconds (max 120)" minimum:"0" maximum:"120"`
 }
 
 // FetchPermissionsParams defines the permission parameters for the simple fetch tool.

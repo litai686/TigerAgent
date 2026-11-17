@@ -37,16 +37,32 @@
 5. 桌面端一律用 `pnpm`（禁止 `npm`/`yarn`），前端改动必跑 `pnpm typecheck`；仓库没有 linter / formatter / 前端测试框架，不要新增。
 6. 复杂问题排查需要日志时，按 `desktop/doc/conventions.md` 的类型标记写 `tigerAgent_debug.log`。
 7. 只读外部依赖：`node_modules/`、构建产物、vendored 代码不改；需要结论先搜源码再动手。
+8. **服务端改动优先对齐上游 `admAgent`**：同一问题上游已有实现时按上游提交移植（流程见「上游同步」），不要另造一套；同步后更新基线。
 
 ## Go 端命令速查（仓库根执行）
 
 - `go build ./...` — 编译检查
-- `go test ./internal/... -count=1` — 全量单测（Windows 上 `internal/shell` 的 shebang 测试依赖 `/bin/bash`，`internal/server`、`internal/backend`（`TestBackend_ReloadSkills`）偶发 TempDir 句柄/文件锁抖动，属环境问题可忽略——均可在未改动的 HEAD 上复现）
+- `go test ./internal/... -count=1` — 全量单测（Windows 上 `internal/shell` 的 shebang 测试依赖 `/bin/bash`，`internal/server`、`internal/backend`（`TestBackend_ReloadSkills`）、`internal/workspace`（`TestClientWorkspace_*`：`SetConfigField` 返回 400、`rail3.db` 句柄占用）偶发 TempDir 句柄/文件锁抖动，属环境问题可忽略——均可在未改动的 HEAD 上复现）
 - `go test ./internal/agent/ -run 'TestName' -count=1` — 单个测试
 - `scripts/eval.sh` / `scripts/eval.ps1` — agent 行为 eval（手动入口，**不接入构建链路**；退出码 0 通过 / 1 回归 / 2 跳过）；判分器自测 `go test ./internal/eval/ -count=1`
 - `build.ps1`（Windows）/ `build.sh` — 构建二进制
 
 运行时日志：`%LOCALAPPDATA%\tigerAgent\cache\tigerAgent.log`（Windows）/ `~/.cache/tigerAgent/tigerAgent.log`（macOS、Linux）。单文件、每次启动截断重写（`GlobalLogPath()`），以文件内容为准；注意 Windows 目录列表可能显示 0 字节。panic 栈单独写同目录 `tigerAgent-panic.log`（只追加、超 8MB 轮转 `.prev`；回合 goroutine 的 recover 与 runtime fatal 都进这里），排查“对话突然中断 / 服务异常退出”先看它。排查“对话突然中断”grep `Loop step response|ending turn|nudg`：`text_bytes=0` 但 `output_tokens` 很大 = 模型输出全部漏进 reasoning（典型为本地模型在 40k+ 上下文下退化）。
+
+## 上游同步（admAgent → 服务端）
+
+根目录 `main.go` + `internal/` 由 admAgent（Go 服务端）移植而来，**上游仍在演进，需要持续同步**：
+
+- 上游仓库：`https://github.com/autoDeploymentModel/admAgent`；本地参考副本 `F:/trae/adm/admAgent`，也可克隆到仓库内 `admAgent/`（已被 `.gitignore` 忽略）。
+- **已同步基线：`b0fd48cb`（2026-11-17）**，本次含：`d1f06cab` 读后写守卫改为读后校验、`fa2125f3` 工具数值参数越界钳制、`ce5b3e43` 编辑锚点尾随空行/行中片段匹配、`b0fd48cb` MCP 资源工具按可用服务注册。下次从 `b0fd48cb..HEAD` 继续。
+- 同步步骤：
+  1. `git -C <admAgent> log --oneline <基线>..HEAD` 列出新提交；
+  2. 每个提交 `git diff <sha>^ <sha> > <n>.patch`，把补丁里的 `github.com/admAgent/admAgent` 全部替换为 `github.com/tigerAgent/tigerAgent`；
+  3. `git apply` 到本仓库；`internal/agent/coordinator.go`、`internal/agent/tools/bash.go` 等 tigerAgent 已分叉处（`TigerAgentInfoTool` 命名、shell denylist、ProjectMemory、桌面端相关字段）要手工合并，**不要整文件覆盖**；
+  4. 改动文件 `gofmt -w`；跑 `go build ./...` 与 `go test ./internal/agent/... ./internal/config/... ./internal/llm/agent/... -count=1`；
+  5. 行为/契约变化按「根文档索引」同步 `docs/`，提交说明注明对应的上游 commit。
+- 只同步上游 Go 服务端改动；上游 `src/`、`src-tauri/` 桌面端不搬（本仓库桌面端 `desktop/` 独立实现）。
+- 服务端行为文档对应 ADM 仓库 `doc/admAgent-server.md`（本仓库 `desktop/doc/agent-server.md`），ADM 桌面仓库里的 `docs(server|agent)` 提交也要同步；文档已同步到 ADM `cb31dcf`（数值边界、读后校验、MCP 资源工具、old_string 匹配四段）。
 
 ## 根文档索引（`docs/`）
 
@@ -59,6 +75,7 @@
 | [`docs/hooks/README.md`](docs/hooks/README.md) | hooks 机制（`PreToolUse` 等）、示例与扩展规划（`FUTURE.md`）；关联 `internal/hooks/` |
 | [`docs/project-management-plan.md`](docs/project-management-plan.md) | 桌面端「项目管理」标签页与服务端文件/Git 接口（workspace 相对路径、status/diff、受控 Git 命令目录/执行、capability）；改 `internal/server/workspace_*.go`、`internal/backend/git_commands.go`、`desktop/src/views/projects*` 前读 |
 | [`docs/terminal-management-plan.md`](docs/terminal-management-plan.md) | 桌面端「终端」标签页与服务端交互终端 / 后台作业接口（**C 方案 P1 已落地，非交互命令控制台已移除**）：`internal/terminal`（本机/SSH 交互 PTY）、`/terminals`、`/terminal-targets`、`/shell-jobs`、`terminal_v1` / `terminal_ssh_v1`、`terminal-targets.json`、`options.terminal_enabled`；动这两端前先读 |
+| [`docs/cloud-integration-plan.md`](docs/cloud-integration-plan.md) | 云服务器 API（`serverAPI/`）对接方案（**设计稿，待审核**）：服务端新增 `internal/cloud` 作为云 `/api/v1` 唯一客户端，对内暴露 `/v1/cloud/*`、capability `cloud_v1`、`cloud.json` 会话存储；改 `internal/server/cloud.go`、`internal/backend/cloud.go`、`internal/cloud/` 或桌面端「云电脑」视图前先读 |
 
 ## 桌面端
 

@@ -302,6 +302,25 @@ func DisableSingle(cfg *config.ConfigStore, name string) error {
 	return nil
 }
 
+// unknownServerErr explains a server name that has no live session. A bare
+// "not available" leaves the caller nothing to correct to, and models that
+// never learned the server names answer it by guessing again — so the message
+// carries the names that do exist and the tool to call for their resources.
+func unknownServerErr(cfg *config.ConfigStore, name string) error {
+	names := cfg.Config().EnabledMCPNames()
+	available := "none (no MCP server is enabled)"
+	if len(names) > 0 {
+		available = strings.Join(names, ", ")
+	}
+	if m, ok := cfg.Config().MCP[name]; ok && m.Disabled {
+		return fmt.Errorf("mcp '%s' is disabled; enabled MCP servers: %s", name, available)
+	}
+	return fmt.Errorf(
+		"mcp '%s' not found; enabled MCP servers: %s. Call list_mcp_resources without mcp_name to see their resources",
+		name, available,
+	)
+}
+
 func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string) (*ClientSession, error) {
 	m := cfg.Config().MCP[name]
 	timeout := mcpTimeout(m)
@@ -321,7 +340,7 @@ func getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string)
 	// Under the lock the map is stable.
 	sess, ok := sessions.Get(name)
 	if !ok {
-		return nil, fmt.Errorf("mcp '%s' not available", name)
+		return nil, unknownServerErr(cfg, name)
 	}
 
 	// A concurrent goroutine may have already renewed the session.

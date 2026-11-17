@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/tigerAgent/tigerAgent/internal/config"
+	"github.com/tigerAgent/tigerAgent/internal/filetracker"
 	"github.com/tigerAgent/tigerAgent/internal/fsext"
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
 	"github.com/tigerAgent/tigerAgent/internal/permission"
@@ -106,7 +107,7 @@ func blockFuncs(allowAll bool) []shell.BlockFunc {
 	return shell.DefaultBlockFuncs(allowAll)
 }
 
-func NewBashTool(permissions permission.Service, workingDir string, attribution *config.Attribution, modelID string, allowAll bool) fantasy.AgentTool {
+func NewBashTool(permissions permission.Service, workingDir string, attribution *config.Attribution, modelID string, allowAll bool, ft filetracker.Service) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
 		BashToolName,
 		string(bashDescription(attribution, modelID, allowAll)),
@@ -172,6 +173,11 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 
 					stdout = formatOutput(stdout, stderr, execErr)
 
+					// A command can rewrite files the model already read (gofmt -w,
+					// sed -i, git checkout). Flag them here, where it happened, not at
+					// the next edit that the stale-read guard would reject.
+					changedNote := changedReadFilesNote(ctx, ft, sessionID)
+
 					metadata := BashResponseMetadata{
 						StartTime:        startTime.UnixMilli(),
 						EndTime:          time.Now().UnixMilli(),
@@ -181,9 +187,10 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 						WorkingDirectory: bgShell.WorkingDir,
 					}
 					if stdout == "" {
-						return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
+						return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput+changedNote), metadata), nil
 					}
 					stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
+					stdout += changedNote
 					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
 				}
 
@@ -256,6 +263,11 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 
 				stdout = formatOutput(stdout, stderr, execErr)
 
+				// A command can rewrite files the model already read (gofmt -w,
+				// sed -i, git checkout). Flag them here, where it happened, not at
+				// the next edit that the stale-read guard would reject.
+				changedNote := changedReadFilesNote(ctx, ft, sessionID)
+
 				metadata := BashResponseMetadata{
 					StartTime:        startTime.UnixMilli(),
 					EndTime:          time.Now().UnixMilli(),
@@ -265,9 +277,10 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 					WorkingDirectory: bgShell.WorkingDir,
 				}
 				if stdout == "" {
-					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
+					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput+changedNote), metadata), nil
 				}
 				stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
+				stdout += changedNote
 				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
 			}
 

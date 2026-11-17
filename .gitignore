@@ -71,3 +71,5 @@ zvec-grep
 # eval run artifacts (reports are for review, not for the repo; baselines live in internal/eval/baseline)
 /out/
 tmp
+serverAPI
+admAgent

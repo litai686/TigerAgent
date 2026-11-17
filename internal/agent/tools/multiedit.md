@@ -1,1 +1,1 @@
-Apply multiple find-and-replace edits to a single file in one operation; edits run sequentially. Prefer over edit for multiple changes to the same file. Same exact-match rules as edit apply.
+Apply multiple find-and-replace edits to a single file in one operation; edits run sequentially. Prefer over edit for multiple changes to the same file. Same matching rules as edit apply, including ignoring trailing newlines in `old_string` and allowing a match to start and end anywhere inside a line.

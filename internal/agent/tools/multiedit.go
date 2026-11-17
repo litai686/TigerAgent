@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/tigerAgent/tigerAgent/internal/diff"
 	"github.com/tigerAgent/tigerAgent/internal/filepathext"
@@ -81,6 +80,14 @@ func NewMultiEditTool(
 			// Validate all edits before applying any
 			if err := validateEdits(params.Edits); err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
+			}
+
+			// Same preprocessing as the edit tool: CRLF→LF and no trailing
+			// newlines in old_string, so staleness checks and matching see the
+			// same text the model meant.
+			for i := range params.Edits {
+				params.Edits[i].OldString, params.Edits[i].NewString = sanitizeEditStrings(
+					params.Edits[i].OldString, params.Edits[i].NewString)
 			}
 
 			// Serialize the read-check-write sequence against other sessions
@@ -285,20 +292,6 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 
 	// Check if file was read before editing
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, params.FilePath)
-	if lastRead.IsZero() {
-		return errMustReadFile(params.FilePath), nil
-	}
-
-	// Check if file was modified since last read.
-	modTime := fileInfo.ModTime().Truncate(time.Second)
-	if modTime.After(lastRead) {
-		return fantasy.NewTextErrorResponse(
-			fmt.Sprintf(
-				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
-				params.FilePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
-			),
-		), nil
-	}
 
 	// Read current file content
 	content, err := os.ReadFile(params.FilePath)
@@ -307,6 +300,23 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 	}
 
 	oldContent, isCrlf := fsext.ToUnixLineEndings(string(content))
+
+	// The read record and the mtime are proxies; the batch's real precondition
+	// is that every old_string identifies exactly the text to replace in the
+	// current content. Verify that and apply even when the file was never read
+	// in this session or moved on since the read, instead of spending a step on
+	// view first. See staleread.go.
+	unread := lastRead.IsZero()
+	stale := detectStaleRead(fileInfo, lastRead)
+	if !exactAnchorsStillFit(oldContent, params.Edits) {
+		switch {
+		case stale.changed:
+			return staleReadRejection(edit.ctx, edit.filetracker, sessionID, params.FilePath, edit.workingDir, stale, oldContent), nil
+		case unread:
+			return mustReadRejection(edit.ctx, edit.filetracker, sessionID, params.FilePath, edit.workingDir, oldContent), nil
+		}
+	}
+
 	currentContent := oldContent
 
 	// Apply all edits sequentially, tracking failures
@@ -421,6 +431,8 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		message = fmt.Sprintf("Applied %d edits to file: %s", len(params.Edits), params.FilePath)
 	}
 	message = withTolerantNote(message, whitespaceTolerant)
+	message += staleReadAppliedNote(params.FilePath, stale)
+	message += unreadAppliedNote(params.FilePath, unread)
 
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(message),
@@ -436,6 +448,8 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 }
 
 func applyEditToContent(content string, edit MultiEditOperation) (string, bool, error) {
+	edit.OldString, edit.NewString = sanitizeEditStrings(edit.OldString, edit.NewString)
+
 	if edit.OldString == "" && edit.NewString == "" {
 		return content, false, nil
 	}

@@ -79,7 +79,7 @@ type GrepParams struct {
 	// re-running near-identical queries: narrowing beats re-grepping.
 	FileTypes     []string `json:"file_types,omitempty" description:"Restrict to file types such as [\"go\"] or [\"ts\",\"tsx\"]. Uses ripgrep's type names; requires ripgrep on PATH."`
 	ModifiedAfter string   `json:"modified_after,omitempty" description:"Only include files modified after this time: a duration (30m, 24h, 7d) or an RFC3339 timestamp."`
-	Context       int      `json:"context,omitempty" description:"Lines of context shown before and after each match (0-10, default 0)."`
+	Context       int      `json:"context,omitempty" description:"Lines of context shown before and after each match (0-10, default 0); larger values are clamped to 10." minimum:"0" maximum:"10"`
 	MaxPerFile    int      `json:"max_per_file,omitempty" description:"Maximum matches returned per file (default 20)."`
 	Sort          string   `json:"sort,omitempty" description:"Result order: mtime (newest first, default) or path."`
 	Preview       string   `json:"preview,omitempty" description:"Output detail: lines (default), paths (only file paths, no match text) or full (no per-line truncation)."`
@@ -276,6 +276,13 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 			}
 
 			output := formatGrepOutput(result, opts, limit, preview, timeout)
+			// A clamped context is reported instead of rejected: the search result
+			// is still correct, and the model must know it got fewer lines than it
+			// asked for. Paths preview never renders context, so skip the note there.
+			if preview != grepPreviewPaths && params.Context != opts.contextLines {
+				output = fmt.Sprintf("[note: context %d clamped to %d (allowed 0-%d)]\n%s",
+					params.Context, opts.contextLines, maxGrepContextLines, output)
+			}
 
 			return fantasy.WithResponseMetadata(
 				fantasy.NewTextResponse(output),
@@ -293,11 +300,12 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 	)
 }
 
-// grepOptions validates the model-facing parameters.
+// grepOptions validates the model-facing parameters. Range-only knobs are
+// clamped by normalized() instead of rejected: a smaller context window still
+// yields a correct search, while a hard error costs the model a whole step (and
+// counts toward the consecutive-failure breaker). Parameters that change what
+// is searched (sort, preview, modified_after, file_types) stay hard errors.
 func (p GrepParams) grepOptions() (grepOptions, error) {
-	if p.Context < 0 || p.Context > maxGrepContextLines {
-		return grepOptions{}, fmt.Errorf("context must be between 0 and %d", maxGrepContextLines)
-	}
 	if p.MaxPerFile < 0 {
 		return grepOptions{}, fmt.Errorf("max_per_file must not be negative")
 	}
