@@ -65,7 +65,7 @@ tigerAgent 服务端（Go 单二进制）
 | --- | --- | --- |
 | `unix` | `unix:///tmp/tigerAgent.sock` | Linux / macOS 默认；启动时自动清理残留的失效 socket |
 | `npipe` | `npipe:////./pipe/tigerAgent.sock` | Windows 专用（go-winio），Windows 默认值 |
-| `tcp` | `tcp://0.0.0.0:18471` | 全平台；桌面端 / 远程客户端通过它连接，默认启用 TLS + token |
+| `tcp` | `tcp://:18471` | 全平台；host 留空 = IPv4 + IPv6 双栈，桌面端 / 远程客户端通过它连接，默认启用 TLS + token |
 
 默认 host 取值：
 
@@ -82,8 +82,8 @@ tigerAgent 服务端（Go 单二进制）
 # 默认 host（Windows 命名管道 / Unix Socket）
 tigerAgent
 
-# 供桌面端或其它设备连接：暴露 TCP（默认启用 TLS 与 Bearer token）
-tigerAgent --host tcp://0.0.0.0:18471
+# 供桌面端或其它设备连接：暴露 TCP（host 留空 = IPv4+IPv6 双栈，默认启用 TLS 与 Bearer token）
+tigerAgent --host tcp://:18471
 
 # 指定数据目录与调试日志
 tigerAgent --data-dir /path/to/data --debug
@@ -93,7 +93,7 @@ tigerAgent --data-dir /path/to/data --debug
 
 ```bash
 bash desktop/install-server.sh
-# 指定版本 / 安装目录 / 监听地址：TIGER_VERSION=0.0.1 TIGER_INSTALL_DIR=... TIGER_HOST=tcp://0.0.0.0:18471
+# 指定版本 / 安装目录 / 监听地址：TIGER_VERSION=0.0.1 TIGER_INSTALL_DIR=... TIGER_HOST=tcp://:18471
 ```
 
 官方 Release 目前只提供 Linux x86_64 与 macOS x86_64 / arm64 服务端产物。
