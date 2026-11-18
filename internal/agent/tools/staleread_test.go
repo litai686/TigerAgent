@@ -233,6 +233,7 @@ func TestWriteToolStaleRead(t *testing.T) {
 	resp := runTool(t, tool, ctx, WriteToolName, WriteParams{FilePath: path, Content: "package d\n\nvar x = 1\n"})
 	require.True(t, resp.IsError)
 	require.True(t, IsStaleReadError(resp.Content), resp.Content)
+	require.Contains(t, resp.Content, "write replaces the whole file")
 	require.Contains(t, resp.Content, "package d")
 
 	got, err := os.ReadFile(path)
@@ -255,6 +256,8 @@ func TestWriteToolRequiresReadForExistingFile(t *testing.T) {
 	require.True(t, resp.IsError)
 	require.True(t, IsMustReadError(resp.Content), resp.Content)
 	require.Contains(t, resp.Content, "View tool")
+	require.Contains(t, resp.Content, "write replaces the whole file")
+	require.NotContains(t, resp.Content, "the edit does not match", "write has no anchor: the rejection must not reuse the edit wording")
 	require.Contains(t, resp.Content, "package e", "the rejection must quote the current content")
 
 	got, err := os.ReadFile(path)

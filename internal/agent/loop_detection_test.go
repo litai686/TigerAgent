@@ -344,6 +344,29 @@ func TestMaxFailure(t *testing.T) {
 	})
 }
 
+func TestCountsAsToolFailure(t *testing.T) {
+	cases := []struct {
+		name    string
+		tool    string
+		content string
+		want    bool
+	}{
+		{"plain error counts", tools.WriteToolName, "permission denied", true},
+		{"stale read is coordination", tools.EditToolName, "stale_read: file x changed on disk", false},
+		{"stale read on write is coordination", tools.WriteToolName, "stale_read: file x changed on disk", false},
+		{"write must_read is coordination", tools.WriteToolName, "must_read: file x has not been read", false},
+		{"edit must_read is a bad anchor", tools.EditToolName, "must_read: file x has not been read", true},
+		{"multiedit must_read is a bad anchor", tools.MultiEditToolName, "must_read: file x has not been read", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := countsAsToolFailure(tc.tool, tc.content); got != tc.want {
+				t.Fatalf("countsAsToolFailure(%q, %q) = %v, want %v", tc.tool, tc.content, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestUpdateUnavailableToolSteps(t *testing.T) {
 	t.Run("one step of asking counts once", func(t *testing.T) {
 		// A burst of calls inside a single step is still a single step, so a

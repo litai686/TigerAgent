@@ -204,6 +204,22 @@ func unavailableToolNudge(name string) string {
 	return fmt.Sprintf("The tool '%s' is not available in this session and will never succeed. Stop calling it. Use only the tools provided to you, or reply in plain text with your findings/plan based on what you already have.", name)
 }
 
+// countsAsToolFailure reports whether an errored tool result should feed the
+// consecutive-failure breaker. Coordination rejections do not: a stale read
+// means a writer outside the edit tools moved the file, and write's must_read
+// means the file was created by such a writer (bash redirection, download,
+// another session) and never read here. Both rejections hand the current
+// content back and record the read, so one retry lands; counting them would
+// let a normal scaffold (go:embed placeholder files) trip the 3-failure nudge
+// or the 5-failure hard stop. Edit/multiedit must_read still counts: there the
+// anchor itself did not match, which is the model's own output error.
+func countsAsToolFailure(toolName, content string) bool {
+	if tools.IsStaleReadError(content) {
+		return false
+	}
+	return !(toolName == tools.WriteToolName && tools.IsMustReadError(content))
+}
+
 // maxFailure returns the highest consecutive-failure count and the tool
 // that produced it. ok is false when the map is empty.
 func maxFailure(m map[string]int) (count int, tool string, ok bool) {

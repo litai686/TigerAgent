@@ -1536,16 +1536,18 @@ stepLoop:
 			// breaker warning about a tool that just worked, under a name the
 			// model never sees in its catalogue.
 			if resp.IsError {
-				if tools.IsStaleReadError(resp.Content) {
-					// A stale read is a coordination outcome, not a defective
-					// tool: the model must re-read and retry, which resolves it,
-					// and writers outside the edit tools (gofmt run through
-					// bash, an IDE save) can trigger it with no model error at
-					// all. Counting it would let a formatter push a healthy edit
-					// tool into the nudge-then-hard-stop breaker below.
-					consecutiveToolFailures[toolName] = 0
-				} else {
+				if countsAsToolFailure(toolName, resp.Content) {
 					consecutiveToolFailures[toolName]++
+				} else {
+					// A coordination rejection (stale read, or write on a file
+					// created outside the edit tools) resolves with one retry,
+					// and writers outside the edit tools (gofmt through bash,
+					// an IDE save, a sibling session) can trigger it with no
+					// model error at all. Counting it would let a formatter or
+					// a scaffold push a healthy edit tool into the
+					// nudge-then-hard-stop breaker below. See
+					// countsAsToolFailure.
+					consecutiveToolFailures[toolName] = 0
 				}
 			} else {
 				consecutiveToolFailures[toolName] = 0
