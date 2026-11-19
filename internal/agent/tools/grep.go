@@ -81,8 +81,8 @@ type GrepParams struct {
 	ModifiedAfter string   `json:"modified_after,omitempty" description:"Only include files modified after this time: a duration (30m, 24h, 7d) or an RFC3339 timestamp."`
 	Context       int      `json:"context,omitempty" description:"Lines of context shown before and after each match (0-10, default 0); larger values are clamped to 10." minimum:"0" maximum:"10"`
 	MaxPerFile    int      `json:"max_per_file,omitempty" description:"Maximum matches returned per file (default 20)."`
-	Sort          string   `json:"sort,omitempty" description:"Result order: mtime (newest first, default) or path."`
-	Preview       string   `json:"preview,omitempty" description:"Output detail: lines (default), paths (only file paths, no match text) or full (no per-line truncation)."`
+	Sort          string   `json:"sort,omitempty" enum:"mtime,path" description:"Result order: mtime (newest first, default) or path."`
+	Preview       string   `json:"preview,omitempty" enum:"lines,paths,full" description:"Output detail: lines (default), paths (only file paths, no match text) or full (no per-line truncation). Unknown values fall back to lines."`
 }
 
 type grepMatch struct {
@@ -247,10 +247,7 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
-			preview, err := normalizeGrepPreview(params.Preview)
-			if err != nil {
-				return fantasy.NewTextErrorResponse(err.Error()), nil
-			}
+			preview, previewNote := normalizeGrepPreview(params.Preview)
 
 			searchPattern := params.Pattern
 			if params.LiteralText {
@@ -283,6 +280,9 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 				output = fmt.Sprintf("[note: context %d clamped to %d (allowed 0-%d)]\n%s",
 					params.Context, opts.contextLines, maxGrepContextLines, output)
 			}
+			if previewNote != "" {
+				output = previewNote + "\n" + output
+			}
 
 			return fantasy.WithResponseMetadata(
 				fantasy.NewTextResponse(output),
@@ -304,7 +304,8 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 // clamped by normalized() instead of rejected: a smaller context window still
 // yields a correct search, while a hard error costs the model a whole step (and
 // counts toward the consecutive-failure breaker). Parameters that change what
-// is searched (sort, preview, modified_after, file_types) stay hard errors.
+// is searched (sort, modified_after, file_types) stay hard errors; preview only
+// changes presentation and clamps in normalizeGrepPreview.
 func (p GrepParams) grepOptions() (grepOptions, error) {
 	if p.MaxPerFile < 0 {
 		return grepOptions{}, fmt.Errorf("max_per_file must not be negative")
@@ -330,17 +331,38 @@ func (p GrepParams) grepOptions() (grepOptions, error) {
 	return opts.normalized(), nil
 }
 
-func normalizeGrepPreview(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+// grepPreviewAliases maps output-detail vocabulary borrowed from other grep
+// tools onto the supported modes. Models trained on them emit "content" or
+// "files_with_matches"; failing the whole search over a presentation flag
+// wastes a step and counts toward the consecutive-failure breaker.
+var grepPreviewAliases = map[string]string{
+	"content":            grepPreviewLines,
+	"text":               grepPreviewLines,
+	"matches":            grepPreviewLines,
+	"raw":                grepPreviewFull,
+	"files":              grepPreviewPaths,
+	"file":               grepPreviewPaths,
+	"file_paths":         grepPreviewPaths,
+	"files_with_matches": grepPreviewPaths,
+}
+
+// normalizeGrepPreview returns the mode to render plus a note for the model when
+// the request had to be adjusted. Preview is presentation-only, so an unknown
+// value clamps to lines instead of failing the search.
+func normalizeGrepPreview(raw string) (preview, note string) {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	switch value {
 	case "", grepPreviewLines:
-		return grepPreviewLines, nil
-	case grepPreviewPaths:
-		return grepPreviewPaths, nil
-	case grepPreviewFull:
-		return grepPreviewFull, nil
-	default:
-		return "", fmt.Errorf("invalid preview %q: use %q, %q or %q", raw, grepPreviewLines, grepPreviewPaths, grepPreviewFull)
+		return grepPreviewLines, ""
+	case grepPreviewPaths, grepPreviewFull:
+		return value, ""
 	}
+	preview = grepPreviewAliases[value]
+	if preview == "" {
+		preview = grepPreviewLines
+	}
+	return preview, fmt.Sprintf("[note: preview %q mapped to %q (allowed: %s, %s, %s)]",
+		raw, preview, grepPreviewLines, grepPreviewPaths, grepPreviewFull)
 }
 
 // parseModifiedAfter accepts a Go duration (30m, 24h), a day/week shorthand
