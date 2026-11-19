@@ -1396,6 +1396,15 @@ stepLoop:
 		// ran successfully, which clears the missing-tool counters below.
 		unavailableThisStep := make(map[string]int)
 		stepMadeProgress := false
+		// Resolve every call against the catalogue first (pure lookup, no
+		// side effects), then execute in order-preserving segments: a maximal
+		// run of read-only calls (parallelSafeTools) runs concurrently with a
+		// bound, while mutating calls run alone so the serial path's ordering
+		// guarantees hold — a view emitted after an edit in the same step
+		// still sees post-edit content. The post-processing loop below walks
+		// the model's original call order, so the transcript, wire messages
+		// and failure counters behave exactly as before.
+		resolvedCalls := make([]resolvedToolCall, 0, len(stepToolCallOrder))
 		for _, id := range stepToolCallOrder {
 			tc := pendingToolCalls[id]
 			tool := findToolByName(agentTools, tc.Name)
@@ -1412,7 +1421,44 @@ stepLoop:
 						"step", stepIdx+1, "called", tc.Name, "mapped_to", canonical)
 				}
 			}
-			if tool == nil {
+			resolvedCalls = append(resolvedCalls, resolvedToolCall{
+				id: id, tc: tc, tool: tool, toolName: toolName, aliased: aliased,
+			})
+		}
+		execResults := make([]*toolExecResult, len(resolvedCalls))
+		for i := 0; i < len(resolvedCalls); {
+			if resolvedCalls[i].tool == nil || !parallelSafeTools[resolvedCalls[i].toolName] {
+				if resolvedCalls[i].tool != nil {
+					execResults[i] = a.executeToolCall(genCtx, stepCtx, stepIdx, largeModel, resolvedCalls[i])
+				}
+				i++
+				continue
+			}
+			j := i
+			for j < len(resolvedCalls) && resolvedCalls[j].tool != nil && parallelSafeTools[resolvedCalls[j].toolName] {
+				j++
+			}
+			if j-i == 1 {
+				execResults[i] = a.executeToolCall(genCtx, stepCtx, stepIdx, largeModel, resolvedCalls[i])
+			} else {
+				sem := make(chan struct{}, maxParallelToolCalls)
+				var wg sync.WaitGroup
+				for k := i; k < j; k++ {
+					wg.Add(1)
+					go func(pos int, rc resolvedToolCall) {
+						defer wg.Done()
+						sem <- struct{}{}
+						defer func() { <-sem }()
+						execResults[pos] = a.executeToolCall(genCtx, stepCtx, stepIdx, largeModel, rc)
+					}(k, resolvedCalls[k])
+				}
+				wg.Wait()
+			}
+			i = j
+		}
+		for pos, rc := range resolvedCalls {
+			tc := rc.tc
+			if rc.tool == nil {
 				// A tool the model asked for is not in this session's
 				// catalogue. This is deterministic — retrying can never
 				// succeed (e.g. the catalogue dropped edit/write, or
@@ -1455,66 +1501,21 @@ stepLoop:
 				continue
 			}
 
-			toolStart := time.Now()
-			toolCtx, toolCancel := context.WithTimeout(stepCtx, toolExecutionTimeout)
-			toolInput := string(tc.Input)
-			if aliased {
-				// Aliased calls come from models that spell numbers as strings
-				// ("limit": "80"); the canonical tool decodes strict ints.
-				toolInput = normalizeAliasedInput(toolInput)
-			}
-			resp, runErr := tool.Run(toolCtx, fantasy.ToolCall{ID: tc.ID, Name: toolName, Input: toolInput})
-			toolCancel()
-			if runErr != nil {
+			res := execResults[pos]
+			if res.runErr != nil {
 				// If the tool failed because the run context was cancelled
 				// (user cancel), exit the loop immediately instead of
 				// treating the cancellation as a recoverable tool error
 				// and continuing to the next step.
-				if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+				if errors.Is(res.runErr, context.Canceled) || errors.Is(res.runErr, context.DeadlineExceeded) {
 					if cerr := genCtx.Err(); cerr != nil {
 						return nil, shouldSummarize, cerr
 					}
 				}
-				resp = fantasy.NewTextErrorResponse(fmt.Sprintf("tool execution error: %v", runErr))
+				res.resp = fantasy.NewTextErrorResponse(fmt.Sprintf("tool execution error: %v", res.runErr))
 			}
-			// Compress oversized tool results at ingress so a single huge result
-			// (e.g. a large grep/view) can never enter history raw and blow the
-			// context window. The compressed text replaces the raw content; the
-			// original can be re-fetched by re-running the tool if exact data is
-			// needed later.
-			var rawTokens int64
-			compressed := false
-			if !resp.IsError {
-				thr := deriveToolResultCompressThreshold(largeModel.ModelInfo.ContextWindow)
-				if est := approxTokenCount(resp.Content); est > int64(thr) {
-					// The gain check belongs here, not only inside
-					// compressToolResult: a single-line dump has no "bulk
-					// middle" to abstract, so that function returns the content
-					// unchanged — and tagging it "compressed" then claimed a
-					// saving that never happened (~3012→3012 tokens in the
-					// field). No reduction → deterministic truncation below.
-					if comp, cErr := a.compressToolResult(genCtx, resp.Content); cErr == nil && compressionReduces(resp.Content, comp) {
-						resp.Content = fmt.Sprintf("[compressed tool output, ~%d→%d tokens]\n%s",
-							est, approxTokenCount(comp), comp)
-						rawTokens = est
-						compressed = true
-					} else {
-						// The abstraction pass failed (provider error, cancel).
-						// Never let the raw dump enter history: cut it
-						// deterministically instead. This is what let 10k+ token
-						// tool results through per step in the local-model runs,
-						// forcing a compaction every ~4 steps.
-						trunc := truncateToolOutputDeterministically(resp.Content, largeModel.ModelInfo.ContextWindow)
-						resp.Content = fmt.Sprintf("[tool output truncated deterministically, ~%d→%d tokens]\n%s",
-							est, approxTokenCount(trunc), trunc)
-						rawTokens = est
-						compressed = true
-						slog.Warn("Loop tool result compression failed; truncated deterministically",
-							"step", stepIdx+1, "tool", tc.Name, "raw_tokens", est,
-							"truncated_tokens", approxTokenCount(trunc), "error", cErr)
-					}
-				}
-			}
+			resp := res.resp
+			toolName := rc.toolName
 			if sanitizedToolCalls[tc.ID] {
 				resp.Content = "Tool call failed: arguments were not valid JSON. Please check your tool call format and try again."
 				resp.IsError = true
@@ -1579,7 +1580,7 @@ stepLoop:
 				fantasy.ToolCallContent{ToolCallID: tc.ID, ToolName: tc.Name, Input: string(tc.Input)},
 				fantasy.ToolResultContent{ToolCallID: tc.ID, ToolName: tc.Name, Result: out},
 			)
-			durMs := time.Since(toolStart).Milliseconds()
+			durMs := res.durMs
 			logArgs := []any{
 				"step", stepIdx + 1, "tool", tc.Name,
 				"input_bytes", len(tc.Input),
@@ -1603,8 +1604,8 @@ stepLoop:
 			case tools.IsMustReadError(resp.Content):
 				logArgs = append(logArgs, "error_kind", "must_read", "error_text", truncateRunes(resp.Content, 200))
 			}
-			if compressed {
-				logArgs = append(logArgs, "compressed", true, "raw_tokens", rawTokens)
+			if res.compressed {
+				logArgs = append(logArgs, "compressed", true, "raw_tokens", res.rawTokens)
 			}
 			slog.Info("Loop tool result", logArgs...)
 			tr := toolResponseToToolResult(resp, tc.ID, tc.Name)
@@ -1741,6 +1742,123 @@ stepLoop:
 		TotalUsage: totalUsage,
 	}
 	return result, shouldSummarize, loopErr
+}
+
+// resolvedToolCall pairs one step tool call with its resolved catalogue
+// entry (after alias mapping), ready for execution.
+type resolvedToolCall struct {
+	id       string
+	tc       llm.ToolCall
+	tool     fantasy.AgentTool
+	toolName string
+	aliased  bool
+}
+
+// toolExecResult carries one executed tool call's outcome back to the
+// ordered post-processing loop. Each entry is written only by the goroutine
+// (or serial caller) that ran the call and read only after the segment
+// joins, so it needs no locking.
+type toolExecResult struct {
+	resp       fantasy.ToolResponse
+	runErr     error
+	durMs      int64
+	compressed bool
+	rawTokens  int64
+}
+
+// parallelSafeTools lists tools whose concurrent execution is safe: none of
+// them mutates working-tree or session state, so overlapping a run of them
+// preserves every ordering guarantee the serial path had. Anything absent
+// from this set — mutating tools (edit/write/bash/download/agent), stateful
+// tools (todos/job_kill/lsp_restart/lsp_rename/lsp_replace_symbol) and every
+// MCP tool, whose names are dynamic — executes serially.
+var parallelSafeTools = map[string]bool{
+	tools.ViewToolName:             true,
+	tools.GrepToolName:             true,
+	tools.GlobToolName:             true,
+	tools.LSToolName:               true,
+	tools.FetchToolName:            true,
+	tools.WebFetchToolName:         true,
+	tools.WebSearchToolName:        true,
+	tools.SourcegraphToolName:      true,
+	tools.AdmAgentInfoToolName:     true,
+	tools.AdmAgentLogsToolName:     true,
+	tools.JobOutputToolName:        true,
+	tools.DiagnosticsToolName:      true,
+	tools.ReferencesToolName:       true,
+	tools.SymbolsToolName:          true,
+	tools.DefinitionToolName:       true,
+	tools.CallHierarchyToolName:    true,
+	tools.ReadMCPResourceToolName:  true,
+	tools.ListMCPResourcesToolName: true,
+	RecallToolName:                 true,
+	tools.AgenticFetchToolName:     true,
+}
+
+// maxParallelToolCalls bounds how many read-only calls from one step run
+// at the same time.
+const maxParallelToolCalls = 4
+
+// executeToolCall runs one resolved tool call to completion — including
+// oversized-result compression, so that LLM round trip overlaps too — and
+// returns the outcome for ordered post-processing. It never touches shared
+// loop state.
+func (a *sessionAgent) executeToolCall(genCtx, stepCtx context.Context, stepIdx int, largeModel Model, rc resolvedToolCall) *toolExecResult {
+	res := &toolExecResult{}
+	toolStart := time.Now()
+	toolCtx, toolCancel := context.WithTimeout(stepCtx, toolExecutionTimeout)
+	toolInput := string(rc.tc.Input)
+	if rc.aliased {
+		// Aliased calls come from models that spell numbers as strings
+		// ("limit": "80"); the canonical tool decodes strict ints.
+		toolInput = normalizeAliasedInput(toolInput)
+	}
+	resp, runErr := rc.tool.Run(toolCtx, fantasy.ToolCall{ID: rc.tc.ID, Name: rc.toolName, Input: toolInput})
+	toolCancel()
+	if runErr != nil {
+		res.runErr = runErr
+		res.durMs = time.Since(toolStart).Milliseconds()
+		return res
+	}
+	// Compress oversized tool results at ingress so a single huge result
+	// (e.g. a large grep/view) can never enter history raw and blow the
+	// context window. The compressed text replaces the raw content; the
+	// original can be re-fetched by re-running the tool if exact data is
+	// needed later.
+	if !resp.IsError {
+		thr := deriveToolResultCompressThreshold(largeModel.ModelInfo.ContextWindow)
+		if est := approxTokenCount(resp.Content); est > int64(thr) {
+			// The gain check belongs here, not only inside
+			// compressToolResult: a single-line dump has no "bulk
+			// middle" to abstract, so that function returns the content
+			// unchanged — and tagging it "compressed" then claimed a
+			// saving that never happened (~3012→3012 tokens in the
+			// field). No reduction → deterministic truncation below.
+			if comp, cErr := a.compressToolResult(genCtx, resp.Content); cErr == nil && compressionReduces(resp.Content, comp) {
+				resp.Content = fmt.Sprintf("[compressed tool output, ~%d→%d tokens]\n%s",
+					est, approxTokenCount(comp), comp)
+				res.rawTokens = est
+				res.compressed = true
+			} else {
+				// The abstraction pass failed (provider error, cancel).
+				// Never let the raw dump enter history: cut it
+				// deterministically instead. This is what let 10k+ token
+				// tool results through per step in the local-model runs,
+				// forcing a compaction every ~4 steps.
+				trunc := truncateToolOutputDeterministically(resp.Content, largeModel.ModelInfo.ContextWindow)
+				resp.Content = fmt.Sprintf("[tool output truncated deterministically, ~%d→%d tokens]\n%s",
+					est, approxTokenCount(trunc), trunc)
+				res.rawTokens = est
+				res.compressed = true
+				slog.Warn("Loop tool result compression failed; truncated deterministically",
+					"step", stepIdx+1, "tool", rc.tc.Name, "raw_tokens", est,
+					"truncated_tokens", approxTokenCount(trunc), "error", cErr)
+			}
+		}
+	}
+	res.resp = resp
+	res.durMs = time.Since(toolStart).Milliseconds()
+	return res
 }
 
 // wireMessageForFolded builds the wire user message for a queued prompt folded
