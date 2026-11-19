@@ -106,6 +106,29 @@ func TestResolveSystemInstall(t *testing.T) {
 	}
 }
 
+// A server already installed system-wide must not be offered as "install"
+// in the catalog: that fix surfaced an install button next to a connected
+// client (e.g. gopls from ~/go/bin).
+func TestCatalogSkipsInstallFixForSystemInstall(t *testing.T) {
+	m := New(t.TempDir())
+	m.lookPath = func(name string) (string, error) {
+		if name == "vtsls" {
+			return "/usr/local/bin/vtsls", nil
+		}
+		return "", os.ErrNotExist
+	}
+	for _, entry := range m.CatalogEntries() {
+		if entry.Name != "vtsls" {
+			continue
+		}
+		if entry.Fix != nil {
+			t.Fatalf("system-installed vtsls should have no fix: %+v", entry.Fix)
+		}
+		return
+	}
+	t.Fatal("vtsls missing from catalog")
+}
+
 func TestNodeEntry(t *testing.T) {
 	root := t.TempDir()
 	pkgDir := filepath.Join(root, "node_modules", "@vtsls", "language-server")
