@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/admAgent/admAgent/internal/lsp"
+	"github.com/admAgent/admAgent/internal/lsp/managed"
 	"github.com/admAgent/admAgent/internal/pubsub"
 )
 
@@ -14,6 +15,8 @@ type LSPEventType string
 const (
 	LSPEventStateChanged       LSPEventType = "state_changed"
 	LSPEventDiagnosticsChanged LSPEventType = "diagnostics_changed"
+	LSPEventInstallProgress    LSPEventType = "install_progress"
+	LSPEventJobFinished        LSPEventType = "job_finished"
 )
 
 // LSPEvent represents an event in the LSP system
@@ -23,6 +26,13 @@ type LSPEvent struct {
 	State           lsp.ServerState
 	Error           error
 	ErrorType       string
+	Reason          string
+	Fix             *managed.Fix
+	Guide           *managed.Guide
+	Runtime         *managed.RuntimeInfo
+	ServerVersion   string
+	Managed         bool
+	Job             *managed.JobInfo
 	DiagnosticCount int
 }
 
@@ -32,6 +42,12 @@ type LSPClientInfo struct {
 	State           lsp.ServerState
 	Error           error
 	ErrorType       string
+	Reason          string
+	Fix             *managed.Fix
+	Guide           *managed.Guide
+	Runtime         *managed.RuntimeInfo
+	ServerVersion   string
+	Managed         bool
 	Client          *lsp.Client
 	DiagnosticCount int
 	ConnectedAt     time.Time
@@ -47,6 +63,36 @@ func (app *App) SubscribeLSPEvents(ctx context.Context) <-chan pubsub.Event[LSPE
 // GetLSPStates returns the current state of all LSP clients.
 func (app *App) GetLSPStates() map[string]LSPClientInfo {
 	return app.lspStates.Copy()
+}
+
+// GetLSPStatesWithManaged merges the curated managed catalog into the
+// workspace state so the panel can offer install/repair actions for servers
+// that have no client yet.
+func (app *App) GetLSPStatesWithManaged() map[string]LSPClientInfo {
+	states := app.GetLSPStates()
+	if app.LSPManager == nil {
+		return states
+	}
+	for _, entry := range app.LSPManager.ManagedCatalog() {
+		if _, ok := states[entry.Name]; ok {
+			continue
+		}
+		status, ok := app.LSPManager.ManagedStatus(entry.Name)
+		if !ok {
+			continue
+		}
+		states[entry.Name] = LSPClientInfo{
+			Name:          entry.Name,
+			State:         lsp.StateUnstarted,
+			Reason:        status.Reason,
+			Fix:           status.Fix,
+			Guide:         status.Guide,
+			Runtime:       status.Runtime,
+			ServerVersion: status.Version,
+			Managed:       status.Managed,
+		}
+	}
+	return states
 }
 
 // GetLSPState returns the state of a specific LSP client.
@@ -66,6 +112,20 @@ func (app *App) updateLSPState(name string, state lsp.ServerState, err error, er
 		Client:          client,
 		DiagnosticCount: diagnosticCount,
 	}
+	if app.LSPManager != nil {
+		if status, ok := app.LSPManager.ManagedStatus(name); ok {
+			info.Reason = status.Reason
+			info.Fix = status.Fix
+			info.Guide = status.Guide
+			info.Runtime = status.Runtime
+			info.ServerVersion = status.Version
+			info.Managed = status.Managed
+			if state == lsp.StateError && status.Installed && info.Fix == nil {
+				info.Reason = "startup_failed"
+				info.Fix = &managed.Fix{Kind: "retry", Server: name}
+			}
+		}
+	}
 	if state == lsp.StateReady {
 		info.ConnectedAt = time.Now()
 	} else if existing, ok := app.lspStates.Get(name); ok {
@@ -80,6 +140,12 @@ func (app *App) updateLSPState(name string, state lsp.ServerState, err error, er
 		State:           state,
 		Error:           err,
 		ErrorType:       errType,
+		Reason:          info.Reason,
+		Fix:             info.Fix,
+		Guide:           info.Guide,
+		Runtime:         info.Runtime,
+		ServerVersion:   info.ServerVersion,
+		Managed:         info.Managed,
 		DiagnosticCount: diagnosticCount,
 	})
 }
@@ -97,7 +163,28 @@ func (app *App) updateLSPDiagnostics(name string, diagnosticCount int) {
 			State:           info.State,
 			Error:           info.Error,
 			ErrorType:       info.ErrorType,
+			Reason:          info.Reason,
+			Fix:             info.Fix,
+			Guide:           info.Guide,
+			Runtime:         info.Runtime,
+			ServerVersion:   info.ServerVersion,
+			Managed:         info.Managed,
 			DiagnosticCount: diagnosticCount,
 		})
 	}
+}
+
+// PublishLSPJobEvent forwards a managed install job to this workspace's
+// LSP event stream.
+func (app *App) PublishLSPJobEvent(info managed.JobInfo) {
+	typ := LSPEventInstallProgress
+	switch info.Status {
+	case managed.JobSucceeded, managed.JobFailed, managed.JobCanceled:
+		typ = LSPEventJobFinished
+	}
+	app.lspBroker.Publish(pubsub.UpdatedEvent, LSPEvent{
+		Type: typ,
+		Name: info.Name,
+		Job:  &info,
+	})
 }

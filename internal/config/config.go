@@ -273,10 +273,15 @@ type Options struct {
 	DisableMetrics          bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
 	InitializeAs            string       `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=ADMAGENT.md,example=CLAUDE.md,example=docs/LLMs.md"`
 	AutoLSP                 *bool        `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
-	Progress                *bool        `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
-	DisableNotifications    bool         `json:"disable_notifications,omitempty" jsonschema:"description=Deprecated: Use notification_style instead. Disable desktop notifications,default=false"`
-	NotificationStyle       string       `json:"notification_style,omitempty" jsonschema:"description=Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
-	DisabledSkills          []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=admAgent-config"`
+	// LSPManagedRuntime controls on-demand LSP runtime/server downloads:
+	// ask (default), auto, or off.
+	LSPManagedRuntime string `json:"lsp_managed_runtime,omitempty" jsonschema:"description=Managed LSP runtime download policy: ask (confirm first)\\, auto\\, or off,enum=ask,enum=auto,enum=off,default=ask"`
+	// LSPRuntimePreference chooses between system and managed runtimes.
+	LSPRuntimePreference string   `json:"lsp_runtime_preference,omitempty" jsonschema:"description=Prefer system or managed Node/Python runtimes for managed LSP servers,enum=system,enum=managed,default=system"`
+	Progress             *bool    `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
+	DisableNotifications bool     `json:"disable_notifications,omitempty" jsonschema:"description=Deprecated: Use notification_style instead. Disable desktop notifications,default=false"`
+	NotificationStyle    string   `json:"notification_style,omitempty" jsonschema:"description=Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
+	DisabledSkills       []string `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=admAgent-config"`
 	// BashAllowAll disables the bash command deny-list (sudo, apt, systemctl,
 	// curl, ...), so the agent can run privileged and package-manager commands.
 	// Off by default: the deny-list is the last guard rail against a model
@@ -682,6 +687,10 @@ type Config struct {
 	MCP MCPs `json:"mcp,omitempty" jsonschema:"description=Model Context Protocol server configurations"`
 
 	LSP LSPs `json:"lsp,omitempty" jsonschema:"description=Language Server Protocol configurations"`
+
+	// LSPInstallDir overrides the managed LSP install directory. Empty uses
+	// <GlobalCacheDir>/lsp.
+	LSPInstallDir string `json:"lsp_install_dir,omitempty" jsonschema:"description=Managed LSP install directory (defaults to the global cache lsp directory)"`
 
 	Options *Options `json:"options,omitempty" jsonschema:"description=General application options"`
 

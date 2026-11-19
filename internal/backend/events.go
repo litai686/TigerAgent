@@ -33,7 +33,7 @@ func (b *Backend) GetLSPStates(workspaceID string) (map[string]app.LSPClientInfo
 		return nil, errors.New("workspace has no application instance")
 	}
 
-	return ws.App.GetLSPStates(), nil
+	return ws.App.GetLSPStatesWithManaged(), nil
 }
 
 // GetLSPDiagnostics returns diagnostics for a specific LSP client in

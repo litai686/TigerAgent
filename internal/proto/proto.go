@@ -8,6 +8,7 @@ import (
 	"github.com/admAgent/admAgent/internal/config"
 	"github.com/admAgent/admAgent/internal/decision"
 	"github.com/admAgent/admAgent/internal/lsp"
+	"github.com/admAgent/admAgent/internal/lsp/managed"
 )
 
 // Workspace represents a running app.App workspace with its associated
@@ -243,6 +244,8 @@ type LSPEventType string
 const (
 	LSPEventStateChanged       LSPEventType = "state_changed"
 	LSPEventDiagnosticsChanged LSPEventType = "diagnostics_changed"
+	LSPEventInstallProgress    LSPEventType = "install_progress"
+	LSPEventJobFinished        LSPEventType = "job_finished"
 )
 
 // MarshalText implements the [encoding.TextMarshaler] interface.
@@ -258,12 +261,19 @@ func (e *LSPEventType) UnmarshalText(data []byte) error {
 
 // LSPEvent represents an event in the LSP system.
 type LSPEvent struct {
-	Type            LSPEventType    `json:"type"`
-	Name            string          `json:"name"`
-	State           lsp.ServerState `json:"state"`
-	Error           error           `json:"error,omitempty"`
-	ErrorType       string          `json:"error_type,omitempty"`
-	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
+	Type            LSPEventType        `json:"type"`
+	Name            string              `json:"name"`
+	State           lsp.ServerState     `json:"state"`
+	Error           error               `json:"error,omitempty"`
+	ErrorType       string              `json:"error_type,omitempty"`
+	Reason          string              `json:"reason,omitempty"`
+	Fix             *managed.Fix        `json:"fix,omitempty"`
+	Guide           *managed.Guide      `json:"guide,omitempty"`
+	Runtime         *managed.RuntimeInfo `json:"runtime,omitempty"`
+	ServerVersion   string              `json:"server_version,omitempty"`
+	Managed         bool                `json:"managed,omitempty"`
+	Job             *managed.JobInfo    `json:"job,omitempty"`
+	DiagnosticCount int                 `json:"diagnostic_count,omitempty"`
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.
@@ -304,12 +314,18 @@ func (e *LSPEvent) UnmarshalJSON(data []byte) error {
 
 // LSPClientInfo holds information about an LSP client's state.
 type LSPClientInfo struct {
-	Name            string          `json:"name"`
-	State           lsp.ServerState `json:"state"`
-	Error           error           `json:"error,omitempty"`
-	ErrorType       string          `json:"error_type,omitempty"`
-	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
-	ConnectedAt     time.Time       `json:"connected_at"`
+	Name            string               `json:"name"`
+	State           lsp.ServerState      `json:"state"`
+	Error           error                `json:"error,omitempty"`
+	ErrorType       string               `json:"error_type,omitempty"`
+	Reason          string               `json:"reason,omitempty"`
+	Fix             *managed.Fix         `json:"fix,omitempty"`
+	Guide           *managed.Guide       `json:"guide,omitempty"`
+	Runtime         *managed.RuntimeInfo `json:"runtime,omitempty"`
+	ServerVersion   string               `json:"server_version,omitempty"`
+	Managed         bool                 `json:"managed,omitempty"`
+	DiagnosticCount int                  `json:"diagnostic_count,omitempty"`
+	ConnectedAt     time.Time            `json:"connected_at"`
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.
