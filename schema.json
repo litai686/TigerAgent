@@ -95,6 +95,10 @@
           "$ref": "#/$defs/LSPs",
           "description": "Language Server Protocol configurations"
         },
+        "lsp_install_dir": {
+          "type": "string",
+          "description": "Managed LSP install directory (defaults to the global cache lsp directory)"
+        },
         "options": {
           "$ref": "#/$defs/Options",
           "description": "General application options"
@@ -532,6 +536,25 @@
           "description": "Automatically setup LSPs based on root markers",
           "default": true
         },
+        "lsp_managed_runtime": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "auto",
+            "off"
+          ],
+          "description": "Managed LSP runtime download policy: ask (confirm first), auto, or off",
+          "default": "ask"
+        },
+        "lsp_runtime_preference": {
+          "type": "string",
+          "enum": [
+            "system",
+            "managed"
+          ],
+          "description": "Prefer system or managed Node/Python runtimes for managed LSP servers",
+          "default": "system"
+        },
         "progress": {
           "type": "boolean",
           "description": "Show indeterminate progress updates during long operations",
@@ -598,6 +621,11 @@
           "type": "integer",
           "description": "Number of per-turn undo snapshots kept per session (file-level undo reach). 0 uses the default of 10; values above 100 are clamped. Each snapshot is a full working-tree git commit",
           "default": 10
+        },
+        "terminal_enabled": {
+          "type": "boolean",
+          "description": "Enable the desktop terminal tab (server-side shell sessions with no per-command permission prompt). Default true",
+          "default": true
         },
         "server": {
           "$ref": "#/$defs/ServerOptions",

@@ -175,7 +175,7 @@ GUI 客户端通过 `GET /v1/workspaces/{id}/events` 订阅 Server-Sent Events�
 
 | `type` 值 | 内层 payload 类型 | 说明 |
 |-----------|-------------------|------|
-| `lsp_event` | `LSPEvent` | LSP 状态/诊断变更 |
+| `lsp_event` | `LSPEvent` | LSP 状态/诊断变更、托管安装进度（`install_progress` / `job_finished`） |
 | `mcp_event` | `MCPEvent` | MCP 客户端状态变更 |
 | `permission_request` | `PermissionRequest` | 权限请求（等待用户授权） |
 | `permission_notification` | `PermissionNotification` | 权限处理结果通知 |
@@ -1337,6 +1337,11 @@ GET /v1/workspaces/{id}/lsps
 
 LSP `state` 取值：`disabled`、`starting`、`connected`、`error`
 
+`LSPClientInfo` 还可携带托管 LSP 字段（见 6.7）：`reason`（未安装/启动失败等原因）、
+`fix`（建议修复动作）、`guide`（指引）、`runtime`（运行时信息）、`server_version`、
+`managed`（是否由托管目录提供）。未安装的托管 server 也会以 `state: unstarted` 合并进
+本列表，便于面板直接触发安装。
+
 ---
 
 ### 6.2 获取 LSP 诊断
@@ -1463,6 +1468,86 @@ GET  /v1/workspaces/{id}/lsps/{lsp}/fix
 
 **失败**：`lsp` 名不在安装表内 / 工作区不存在 → 立即返回 `500` / `404`；安装命令非 0
 退出、二进制不在 PATH、包管理器缺失都体现在作业的 `error` 里（不是 HTTP 错误）。
+
+---
+
+### 6.7 托管 LSP（安装 / 修复 / 运行时）
+
+服务端内置一份随二进制分发的托管 LSP 目录（`internal/lsp/managed/catalog.json`），
+按 server/版本隔离安装到 `<全局缓存目录>/lsp`（可用 `lsp_install_dir` 覆盖），并以跨
+进程锁写状态。以下接口全部在**服务端主机**上执行；安装只接受目录内固定版本并以参数
+数组执行，日志与下载不写代理凭据。
+
+运行时下载策略由 `options.lsp_managed_runtime`（`ask` 默认 / `auto` / `off`）与
+`options.lsp_runtime_preference`（`system` / `managed`）控制。
+
+#### 6.7.1 目录
+
+```
+GET /v1/lsp/catalog?workspace_id={id}
+```
+
+**响应** `200 OK`：`{"servers": []managed.CatalogEntry}`，每条含 `name`、
+`display_name`、`runtime`、`version`、`license`、`source`、`platforms`、`auto_install`、
+`large`、`experimental`、`active_version`、`available_on_host`、可选 `fix` / `guide`。
+
+#### 6.7.2 环境体检
+
+```
+POST /v1/lsp/doctor
+```
+
+**请求体**（可选）：`{"workspace_id": "..."}`
+
+**响应** `200 OK`（`managed.DoctorReport`）：`runtime`（各运行时兼容性）、`path`、
+`install_dir`（路径/可写/剩余空间）、`proxy`（凭据已脱敏）、`problems[]`（每条带
+`reason` / `message` / 可选 `fix`）。
+
+#### 6.7.3 安装 / 修复 / 卸载
+
+```
+POST /v1/lsp/install
+POST /v1/lsp/fix
+POST /v1/lsp/uninstall
+```
+
+**请求体**分别为 `managed.InstallRequest` / `FixRequest` / `UninstallRequest`
+（均含 `workspace_id`、`name`、`confirm`、可选 `plan_id`；install 另有 `target`
+（`server` 或 `runtime`）、`runtime`、`version`、`install_runtime`；fix 另有 `action`）。
+
+`confirm=false` 时不执行，返回 `200` + `managed.Plan`（含 `plan_id`、`steps`、
+`requires_confirm`、`expires_at`，供客户端预览）；`confirm=true`（或动作无需确认）
+返回 `202 Accepted` + `managed.JobInfo`，客户端轮询 6.7.4。
+
+**失败**：未知 server → `404`；已有同 server 作业在跑 → `409`（响应头 `X-Existing-Job`
+带旧 job id）；`plan_id` 过期 → `409`；运行时策略禁止（`off`）或不支持 → `422`；
+版本非法 → `400`。
+
+#### 6.7.4 作业查询 / 取消
+
+```
+GET  /v1/lsp/jobs?workspace_id={id}
+GET  /v1/lsp/jobs/{job_id}?workspace_id={id}
+POST /v1/lsp/jobs/{job_id}/cancel?workspace_id={id}
+```
+
+**响应**：列表 `{"jobs": []managed.JobInfo}`；单个为 `managed.JobInfo`（`job_id`、
+`status`：`queued`/`running`/`succeeded`/`failed`/`canceled`、`phase`、`percent`、
+`message`、`error`、`log_tail` 等）。取消成功返回 `200`；作业不存在或已结束 → `404`。
+
+作业进度同时通过 SSE `lsp_event` 推送：内层 `type` 为 `install_progress`，终态
+（succeeded/failed/canceled）为 `job_finished`，payload 带 `job`（`managed.JobInfo`）。
+
+#### 6.7.5 按名称启动 / 重启
+
+```
+POST /v1/workspaces/{id}/lsps/{lsp}/start
+POST /v1/workspaces/{id}/lsps/{lsp}/restart
+```
+
+绕过文件类型检测与自动启动门禁（`auto_lsp`、根标记、未安装冷却），直接启动/重启指定
+名称的 server（含托管 server）。未知名称 → `404`。与 6.6 的修复流程互补：6.6 面向
+`fix.go` 安装表内的系统包安装，本组接口面向托管目录。
 
 ---
 

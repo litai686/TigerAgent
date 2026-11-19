@@ -377,6 +377,14 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
 	}
 
+	// Reject the trivially idempotent call before matching: a model that
+	// copies the same text into both fields would otherwise only be told the
+	// file content did not change, which reads as a matching problem and
+	// triggers a retry loop.
+	if oldString == newString {
+		return fantasy.NewTextErrorResponse("old_string and new_string are identical: the edit would not change the file. No changes made — verify the current content with view/grep; skip the edit if it already matches, otherwise send the actually different new text."), nil
+	}
+
 	sessionID := GetSessionFromContext(edit.ctx)
 	if sessionID == "" {
 		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for edit a file")
@@ -428,7 +436,11 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 	}
 
 	if oldContent == newContent {
-		return fantasy.NewTextErrorResponse("new content is the same as old content. No changes made."), nil
+		// The strings differ (identical ones were rejected above), so the
+		// tolerant matcher resolved old_string onto text that already equals
+		// new_string: the file is already in the intended state, typically
+		// because a previous attempt applied the edit and is being retried.
+		return fantasy.NewTextErrorResponse("the file already contains new_string at the matched location, so the edit would not change anything; this usually means it was already applied. No changes made — verify with view/grep instead of retrying the same edit."), nil
 	}
 	_, additions, removals := diff.GenerateDiff(
 		oldContent,

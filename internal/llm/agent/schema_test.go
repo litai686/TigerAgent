@@ -14,6 +14,10 @@ type numericBoundsFixture struct {
 	NonFinite int    `json:"non_finite" minimum:"NaN" maximum:"Inf"`
 }
 
+type enumFixture struct {
+	Mode string `json:"mode" enum:"lines, paths ,full"`
+}
+
 func TestGenerateNumericBounds(t *testing.T) {
 	schema := Generate(reflect.TypeOf(numericBoundsFixture{}))
 
@@ -55,4 +59,14 @@ func TestToParametersEmitsNumericBounds(t *testing.T) {
 	require.True(t, ok)
 	require.NotContains(t, nonFinite, "minimum")
 	require.NotContains(t, nonFinite, "maximum")
+}
+
+// TestToParametersEmitsEnum locks the enum tag onto the wire schema so allowed
+// values are machine-readable instead of only prose in the description.
+func TestToParametersEmitsEnum(t *testing.T) {
+	params := ToParameters(Generate(reflect.TypeOf(enumFixture{})))
+
+	mode, ok := params["mode"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, []any{"lines", "paths", "full"}, mode["enum"])
 }

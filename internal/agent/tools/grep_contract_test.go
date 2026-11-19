@@ -201,9 +201,31 @@ func TestGrepToolRejectsInvalidOptions(t *testing.T) {
 	tool := NewGrepTool(dir, config.ToolGrep{})
 
 	require.Contains(t, runGrepTool(t, tool, GrepParams{Pattern: "needle", Sort: "size"}).Content, "invalid sort")
-	require.Contains(t, runGrepTool(t, tool, GrepParams{Pattern: "needle", Preview: "chunks"}).Content, "invalid preview")
 	require.Contains(t, runGrepTool(t, tool, GrepParams{Pattern: "needle", ModifiedAfter: "yesterday-ish"}).Content, "invalid modified_after")
 	require.Contains(t, runGrepTool(t, tool, GrepParams{Pattern: "needle", FileTypes: []string{"cobol"}}).Content, "unknown file_types")
+}
+
+// TestGrepToolFallsBackOnUnknownPreview locks the fix for previews borrowed from
+// other grep tools ("content"): a presentation-only flag must never fail the
+// whole search or feed the consecutive-failure breaker.
+func TestGrepToolFallsBackOnUnknownPreview(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeTestFile(t, dir, "a.txt", "needle\n")
+	tool := NewGrepTool(dir, config.ToolGrep{})
+
+	for _, preview := range []string{"content", "chunks"} {
+		resp := runGrepTool(t, tool, GrepParams{Pattern: "needle", Preview: preview})
+		require.False(t, resp.IsError, "preview %q must fall back instead of failing", preview)
+		require.Contains(t, resp.Content, "needle")
+		require.Contains(t, resp.Content, fmt.Sprintf("preview %q mapped to %q", preview, grepPreviewLines))
+	}
+
+	aliased := runGrepTool(t, tool, GrepParams{Pattern: "needle", Preview: "files_with_matches"})
+	require.False(t, aliased.IsError)
+	require.Contains(t, aliased.Content, "a.txt")
+	require.NotContains(t, aliased.Content, "needle", "paths alias must render paths only")
 }
 
 func TestGrepToolClampsContext(t *testing.T) {
@@ -237,6 +259,24 @@ func TestGrepToolContextSchemaBounds(t *testing.T) {
 	require.True(t, ok, "context must be advertised as a schema property")
 	require.Equal(t, float64(0), contextParam["minimum"])
 	require.Equal(t, float64(10), contextParam["maximum"])
+}
+
+// TestGrepToolAdvertisesEnums keeps the allowed values machine-readable in the
+// wire schema: with only prose descriptions, models guess values like
+// preview="content" and burn a step.
+func TestGrepToolAdvertisesEnums(t *testing.T) {
+	t.Parallel()
+
+	tool := NewGrepTool(t.TempDir(), config.ToolGrep{})
+	info := tool.Info()
+
+	preview, ok := info.Parameters["preview"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, []any{grepPreviewLines, grepPreviewPaths, grepPreviewFull}, preview["enum"])
+
+	sortParam, ok := info.Parameters["sort"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, []any{grepSortMTime, grepSortPath}, sortParam["enum"])
 }
 
 func TestGrepToolFileTypesWithoutRipgrep(t *testing.T) {

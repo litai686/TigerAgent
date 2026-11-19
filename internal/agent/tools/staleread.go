@@ -90,12 +90,35 @@ func staleReadRejection(ctx context.Context, ft filetracker.Service, sessionID, 
 	return readGuardRejection(ctx, ft, sessionID, path, workingDir, content, lead)
 }
 
+// staleReadWriteRejection is the write variant: write replaces the whole file
+// and has no anchor to re-verify, so a file that moved on since the read is
+// refused until the model has seen the current bytes.
+func staleReadWriteRejection(ctx context.Context, ft filetracker.Service, sessionID, path, workingDir string, st staleRead, content string) fantasy.ToolResponse {
+	lead := fmt.Sprintf(
+		"%sfile %s changed on disk after your last read (mod time: %s, last read: %s); write replaces the whole file and there is no old_string to verify, so the write was NOT applied.",
+		staleReadPrefix, path, st.modTime.Format(time.RFC3339), st.lastRead.Format(time.RFC3339),
+	)
+	return readGuardRejection(ctx, ft, sessionID, path, workingDir, content, lead)
+}
+
 // mustReadRejection refuses an edit whose target this session never read and
 // whose anchor no longer matches. The wording keeps the "read it first"
 // guidance that makes the error self-explanatory.
 func mustReadRejection(ctx context.Context, ft filetracker.Service, sessionID, path, workingDir, content string) fantasy.ToolResponse {
 	lead := fmt.Sprintf(
 		"%sfile %s has not been read in this session and the edit does not match its current content exactly, so the edit was NOT applied. Read it with the View tool first: only tools that open the file register a read (view, or a tool that rewrites it, e.g. write/edit/multiedit); grep/bash/LSP output, injected project context and earlier sessions do not count.",
+		mustReadPrefix, path,
+	)
+	return readGuardRejection(ctx, ft, sessionID, path, workingDir, content, lead)
+}
+
+// mustReadWriteRejection is the write variant: there is no anchor, so an
+// unread file cannot be verified at all and the whole-file overwrite is
+// refused. The current content is handed back (and recorded as read when the
+// whole file fits), so the retry lands without a separate view.
+func mustReadWriteRejection(ctx context.Context, ft filetracker.Service, sessionID, path, workingDir, content string) fantasy.ToolResponse {
+	lead := fmt.Sprintf(
+		"%sfile %s has not been read in this session; write replaces the whole file and there is no old_string to verify, so the write was NOT applied. Read it with the View tool first: only tools that open the file register a read (view, or a tool that rewrites it, e.g. write/edit/multiedit); grep/bash/LSP output, injected project context and earlier sessions do not count.",
 		mustReadPrefix, path,
 	)
 	return readGuardRejection(ctx, ft, sessionID, path, workingDir, content, lead)
@@ -115,7 +138,7 @@ func readGuardRejection(ctx context.Context, ft filetracker.Service, sessionID, 
 
 	var body string
 	if !include {
-		body = "\n\nRead the file with the View tool, then retry the edit."
+		body = "\n\nRead the file with the View tool, then retry."
 		return fantasy.NewTextErrorResponse(lead + body)
 	}
 
@@ -124,9 +147,9 @@ func readGuardRejection(ctx context.Context, ft filetracker.Service, sessionID, 
 		if ft != nil && sessionID != "" {
 			ft.RecordRead(ctx, sessionID, path)
 		}
-		body = fmt.Sprintf("\n\n<actual_file_content>\n%s\n</actual_file_content>\n\nThis is the complete current file: retry the edit against it.", snippet)
+		body = fmt.Sprintf("\n\n<actual_file_content>\n%s\n</actual_file_content>\n\nThis is the complete current file: retry against it.", snippet)
 	} else {
-		body = fmt.Sprintf("\n\n<actual_file_content>\n%s\n</actual_file_content>\n\nThe file is larger than this snippet: call view on it, then retry the edit.", snippet)
+		body = fmt.Sprintf("\n\n<actual_file_content>\n%s\n</actual_file_content>\n\nThe file is larger than this snippet: call view on it, then retry.", snippet)
 	}
 
 	return fantasy.NewTextErrorResponse(lead + body)

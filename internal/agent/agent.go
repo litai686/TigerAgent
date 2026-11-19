@@ -2888,6 +2888,12 @@ func (a *sessionAgent) compressToolResult(ctx context.Context, content string) (
 	if client == nil {
 		return "", fmt.Errorf("llm: model client is nil; cannot compress tool result")
 	}
+	// A stalled or slowly-dribbling summarizer stream must not hold the turn
+	// hostage: the llm client only enforces an idle timeout between chunks,
+	// so bound the whole call here and let the caller fall back to
+	// deterministic truncation when it expires.
+	ctx, cancel := context.WithTimeout(ctx, toolResultCompressionTimeout)
+	defer cancel()
 	maxTokens := deriveToolResultMaxTokens(largeModel.ModelInfo.ContextWindow)
 	maxTokens64 := int64(maxTokens)
 
@@ -2923,7 +2929,10 @@ func (a *sessionAgent) compressToolResult(ctx context.Context, content string) (
 			{Role: llm.RoleUser, RawText: bulkText},
 		},
 		MaxTokens: &maxTokens64,
-		Thinking:  effectiveThinking(largeModel),
+		// One-shot summarization: reasoning tokens here are pure latency
+		// and token waste, so thinking is explicitly off regardless of the
+		// session setting.
+		Thinking: &llm.Thinking{Type: string(config.ThinkingDisabled)},
 	}
 	var sb strings.Builder
 	handlers := llm.Handlers{
@@ -2982,6 +2991,12 @@ func compressionReduces(original, compressed string) bool {
 // as a percentage of the original token count; anything above means the pass
 // saved nothing worth the extra model call.
 const toolCompressionMinGainPct = 90
+
+// toolResultCompressionTimeout bounds the whole compressToolResult LLM
+// call. The llm client only enforces an idle timeout between stream
+// chunks, so without this a slow summarizer stream could stall the turn
+// indefinitely while the deterministic-truncation fallback waits.
+const toolResultCompressionTimeout = 90 * time.Second
 
 // toolResultKeepHeadLines / toolResultKeepTailLines bound the verbatim head and
 // tail we preserve from a tool result. toolResultMaxSignalLines caps how many

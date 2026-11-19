@@ -1,1 +1,1 @@
-Create or overwrite a file with given content; auto-creates parent dirs. Cannot append. Read the file first to avoid conflicts. For surgical changes use edit or multiedit.
+Create or overwrite a file with given content; auto-creates parent dirs. Cannot append. Read the file first to avoid conflicts. For surgical changes use edit or multiedit. Creating a file works too: use write for new files and go:embed placeholders, not bash redirection — a file created by bash has no read record, so the first write to it is rejected once.

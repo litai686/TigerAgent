@@ -55,15 +55,15 @@
 根目录 `main.go` + `internal/` 由 admAgent（Go 服务端）移植而来，**上游仍在演进，需要持续同步**：
 
 - 上游仓库：`https://github.com/autoDeploymentModel/admAgent`；本地参考副本 `F:/trae/adm/admAgent`，也可克隆到仓库内 `admAgent/`（已被 `.gitignore` 忽略）。
-- **已同步基线：`b0fd48cb`（2026-11-17）**，本次含：`d1f06cab` 读后写守卫改为读后校验、`fa2125f3` 工具数值参数越界钳制、`ce5b3e43` 编辑锚点尾随空行/行中片段匹配、`b0fd48cb` MCP 资源工具按可用服务注册。下次从 `b0fd48cb..HEAD` 继续。
-- 同步步骤：
+- **已同步基线：`b3748328`（2026-11-19）**，本次含：`3d3c3358` 版本号（未采纳，tigerAgent 自有版本线）、`f1e423b1` 写工具未读拒绝单独措辞且不计入熔断、`9474f2b8` 展示型参数回落与枚举 schema、`c4520f07` 托管 LSP 安装/修复/运行时（`internal/lsp/managed/`、`/v1/lsp/*` 接口、`lsp` 子命令；分叉处 `StartNamed` 改为上游 `StartByName`/`RestartByName`，`decodeOptionalJSON` 去重）、`b3748328` 同步骤只读工具分段并行执行（`parallelSafeTools` 里 `TigerAgentInfo/LogsToolName`）。下次从 `b3748328..HEAD` 继续。
+- 同步步骤（完整可执行手册见仓库级 skill [`.agents/skills/upstream-sync/SKILL.md`](.agents/skills/upstream-sync/SKILL.md)，动手前先加载）：
   1. `git -C <admAgent> log --oneline <基线>..HEAD` 列出新提交；
   2. 每个提交 `git diff <sha>^ <sha> > <n>.patch`，把补丁里的 `github.com/admAgent/admAgent` 全部替换为 `github.com/tigerAgent/tigerAgent`；
   3. `git apply` 到本仓库；`internal/agent/coordinator.go`、`internal/agent/tools/bash.go` 等 tigerAgent 已分叉处（`TigerAgentInfoTool` 命名、shell denylist、ProjectMemory、桌面端相关字段）要手工合并，**不要整文件覆盖**；
   4. 改动文件 `gofmt -w`；跑 `go build ./...` 与 `go test ./internal/agent/... ./internal/config/... ./internal/llm/agent/... -count=1`；
   5. 行为/契约变化按「根文档索引」同步 `docs/`，提交说明注明对应的上游 commit。
 - 只同步上游 Go 服务端改动；上游 `src/`、`src-tauri/` 桌面端不搬（本仓库桌面端 `desktop/` 独立实现）。
-- 服务端行为文档对应 ADM 仓库 `doc/admAgent-server.md`（本仓库 `desktop/doc/agent-server.md`），ADM 桌面仓库里的 `docs(server|agent)` 提交也要同步；文档已同步到 ADM `cb31dcf`（数值边界、读后校验、MCP 资源工具、old_string 匹配四段）。
+- 服务端行为文档对应 ADM 仓库 `doc/admAgent-server.md`（本仓库 `desktop/doc/agent-server.md`），ADM 桌面仓库里的 `docs(server|agent)` 提交也要同步；文档已同步到 ADM `e99d471`（数值边界、读后校验、MCP 资源工具、old_string 匹配、写工具熔断计数、preview 回落与枚举 schema、edit 空操作、同步骤分段并行执行与压缩超时各段；`c4520f07` 托管 LSP 的服务端契约已补进 `docs/server-api.md` §6.7）。
 
 ## 根文档索引（`docs/`）
 

@@ -97,10 +97,10 @@ func NewWriteTool(
 				}
 				lastRead := filetracker.LastReadTime(ctx, sessionID, filePath)
 				if lastRead.IsZero() {
-					return mustReadRejection(ctx, filetracker, sessionID, filePath, workingDir, current), nil
+					return mustReadWriteRejection(ctx, filetracker, sessionID, filePath, workingDir, current), nil
 				}
 				if stale := detectStaleRead(fileInfo, lastRead); stale.changed {
-					return staleReadRejection(ctx, filetracker, sessionID, filePath, workingDir, stale, current), nil
+					return staleReadWriteRejection(ctx, filetracker, sessionID, filePath, workingDir, stale, current), nil
 				}
 			} else if !os.IsNotExist(err) {
 				return fantasy.ToolResponse{}, fmt.Errorf("error checking file: %w", err)

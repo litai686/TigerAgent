@@ -157,9 +157,27 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 					return fantasy.ToolResponse{}, fmt.Errorf("error starting background shell: %w", err)
 				}
 
-				// Wait a short time to detect fast failures (blocked commands, syntax errors, etc.)
-				time.Sleep(1 * time.Second)
-				stdout, stderr, done, execErr := bgShell.GetOutput()
+				// Wait a short time to detect fast failures (blocked commands,
+				// syntax errors, etc.). Poll instead of sleeping the full
+				// window so finished commands return as soon as they are done.
+				fastFailDeadline := time.After(1 * time.Second)
+				fastFailTicker := time.NewTicker(100 * time.Millisecond)
+				var stdout, stderr string
+				var done bool
+				var execErr error
+			fastFailPoll:
+				for {
+					select {
+					case <-fastFailTicker.C:
+						if stdout, stderr, done, execErr = bgShell.GetOutput(); done {
+							break fastFailPoll
+						}
+					case <-fastFailDeadline:
+						stdout, stderr, done, execErr = bgShell.GetOutput()
+						break fastFailPoll
+					}
+				}
+				fastFailTicker.Stop()
 
 				if done {
 					// Command failed or completed very quickly

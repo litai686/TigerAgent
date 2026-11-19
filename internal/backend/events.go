@@ -36,7 +36,7 @@ func (b *Backend) GetLSPStates(workspaceID string) (map[string]app.LSPClientInfo
 		return nil, errors.New("workspace has no application instance")
 	}
 
-	return ws.App.GetLSPStates(), nil
+	return ws.App.GetLSPStatesWithManaged(), nil
 }
 
 // GetLSPDiagnostics returns diagnostics for a specific LSP client in
@@ -198,7 +198,7 @@ func (b *Backend) runLSPFix(ws *Workspace, job *LSPFixJob, name string) {
 	} else {
 		// A forced start ignores the auto-start allowlist: the user asked for
 		// this server explicitly.
-		ws.LSPManager.StartNamed(ws.ctx, name)
+		_ = ws.LSPManager.StartByName(ws.ctx, name)
 		if info, ok := ws.App.GetLSPState(name); ok {
 			result.State = info.State
 			if info.Error != nil {

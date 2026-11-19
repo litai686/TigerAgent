@@ -390,6 +390,13 @@ func (c *controllerV1) handleGetWorkspaceLSPs(w http.ResponseWriter, r *http.Req
 			Name:            v.Name,
 			State:           v.State,
 			Error:           v.Error,
+			ErrorType:       v.ErrorType,
+			Reason:          v.Reason,
+			Fix:             v.Fix,
+			Guide:           v.Guide,
+			Runtime:         v.Runtime,
+			ServerVersion:   v.ServerVersion,
+			Managed:         v.Managed,
 			DiagnosticCount: v.DiagnosticCount,
 			ConnectedAt:     v.ConnectedAt,
 		}

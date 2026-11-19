@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	"github.com/tigerAgent/tigerAgent/internal/csync"
 	"github.com/tigerAgent/tigerAgent/internal/fsext"
+	"github.com/tigerAgent/tigerAgent/internal/lsp/managed"
 )
 
 const unavailableRetryDelay = 30 * time.Second
@@ -43,13 +45,22 @@ type unavailableState struct {
 
 // Manager handles lazy initialization of LSP clients based on file types.
 type Manager struct {
-	clients     *csync.Map[string, *Client]
-	unavailable *csync.Map[string, unavailableState]
-	cfg         *config.ConfigStore
-	manager     *powernapconfig.Manager
-	callback    func(name string, client *Client, err error, errType string)
-	now         func() time.Time
-	lookPath    func(string) (string, error)
+	clients        *csync.Map[string, *Client]
+	unavailable    *csync.Map[string, unavailableState]
+	cfg            *config.ConfigStore
+	manager        *powernapconfig.Manager
+	managed        *managed.Manager
+	managedServers map[string]bool
+	managedMu      sync.Mutex
+	managedRefresh time.Time
+	// catalogMu guards every access to the powernap config manager: its
+	// server map is unsynchronized and refreshManaged writes to it at
+	// runtime while Start/TrackConfigured/StartByName read it concurrently.
+	catalogMu sync.Mutex
+	startMu   sync.Map
+	callback  func(name string, client *Client, err error, errType string)
+	now       func() time.Time
+	lookPath  func(string) (string, error)
 }
 
 // defaultLSPBlacklist lists bundled LSP servers that cannot run out of the
@@ -101,15 +112,67 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		})
 	}
 
-	return &Manager{
-		clients:     csync.NewMap[string, *Client](),
-		unavailable: csync.NewMap[string, unavailableState](),
-		cfg:         cfg,
-		manager:     manager,
-		callback:    func(string, *Client, error, string) {}, // default no-op callback
-		now:         time.Now,
-		lookPath:    exec.LookPath,
+	managedMgr := managed.Default(cfg.Config().LSPInstallDir)
+
+	m := &Manager{
+		clients:        csync.NewMap[string, *Client](),
+		unavailable:    csync.NewMap[string, unavailableState](),
+		cfg:            cfg,
+		manager:        manager,
+		managed:        managedMgr,
+		managedServers: map[string]bool{},
+		callback:       func(string, *Client, error, string) {}, // default no-op callback
+		now:            time.Now,
+		lookPath:       exec.LookPath,
 	}
+	managedMgr.SetProxy(agentProxyURL(cfg))
+	if cfg.Config().Options != nil {
+		managedMgr.SetRuntimePreference(cfg.Config().Options.LSPRuntimePreference)
+	}
+	m.refreshManaged(true)
+	return m
+}
+
+// refreshManaged merges installed managed servers into the powernap catalog.
+// It is cheap enough for the file-event path with a short TTL, and forced
+// after an explicit start request or install.
+func (s *Manager) refreshManaged(force bool) {
+	if s.managed == nil {
+		return
+	}
+	s.managedMu.Lock()
+	defer s.managedMu.Unlock()
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	if !force && !s.managedRefresh.IsZero() && time.Since(s.managedRefresh) < 5*time.Second {
+		return
+	}
+	for _, mf := range s.managed.Catalog() {
+		if _, userConfigured := s.cfg.Config().LSP[mf.Name]; userConfigured {
+			continue
+		}
+		resolved, ok := s.managed.Resolve(mf.Name)
+		if !ok {
+			continue
+		}
+		actualName := resolveServerName(s.manager, mf.Name)
+		env := resolved.Env
+		if env == nil {
+			env = map[string]string{}
+		}
+		env["PATH"] = s.managed.Path()
+		s.manager.AddServer(actualName, &powernapconfig.ServerConfig{
+			Command:     resolved.Command,
+			Args:        resolved.Args,
+			Environment: env,
+			FileTypes:   resolved.FileTypes,
+			RootMarkers: resolved.RootMarkers,
+			InitOptions: resolved.InitOptions,
+			Settings:    resolved.Settings,
+		})
+		s.managedServers[actualName] = true
+	}
+	s.managedRefresh = time.Now()
 }
 
 // Clients returns the map of LSP clients.
@@ -128,9 +191,10 @@ func (s *Manager) SetCallback(cb func(name string, client *Client, err error, er
 // TrackConfigured will callback the user-configured LSPs, but will not create
 // any clients.
 func (s *Manager) TrackConfigured() {
+	s.refreshManaged(true)
 	var wg sync.WaitGroup
-	for name := range s.manager.GetServers() {
-		if !s.isUserConfigured(name) {
+	for _, name := range s.serverNames() {
+		if !s.isUserConfigured(name) && !s.isManagedServer(name) {
 			continue
 		}
 		wg.Go(func() {
@@ -146,9 +210,10 @@ func (s *Manager) Start(ctx context.Context, path string) {
 	if !fsext.HasPrefix(path, s.cfg.WorkingDir()) {
 		return
 	}
+	s.refreshManaged(false)
 
 	var wg sync.WaitGroup
-	for name, server := range s.manager.GetServers() {
+	for name, server := range s.startCandidates(path) {
 		wg.Go(func() {
 			s.startServer(ctx, name, path, server, false)
 		})
@@ -156,21 +221,57 @@ func (s *Manager) Start(ctx context.Context, path string) {
 	wg.Wait()
 }
 
-// StartNamed starts the named LSP server right away, bypassing the file-type
-// matching, the auto-start allowlist and the Options.AutoLSP switch. It backs
-// user-initiated flows (repair: install the binary, then start it) where the
-// caller already knows which server to start, so the file-triggered path
-// cannot express the intent. Reports false for unknown servers.
-func (s *Manager) StartNamed(ctx context.Context, name string) bool {
-	server, ok := s.manager.GetServer(name)
+// StartByName starts a server selected by name, bypassing filetype detection
+// and the auto-start gates (auto_lsp, root markers, unavailable cooldown).
+// The API uses it for an explicit "start this LSP" request.
+func (s *Manager) StartByName(ctx context.Context, name string) error {
+	defer s.lockStart(name)()
+	return s.startByNameLocked(ctx, name)
+}
+
+// RestartByName restarts a server selected by name. It holds the same
+// per-server start lock as startServer so a restart cannot interleave with
+// an in-flight start.
+func (s *Manager) RestartByName(ctx context.Context, name string) error {
+	defer s.lockStart(name)()
+	if client, ok := s.clients.Get(name); ok {
+		_ = client.Close(ctx)
+		s.clients.Del(name)
+	}
+	return s.startByNameLocked(ctx, name)
+}
+
+func (s *Manager) startByNameLocked(ctx context.Context, name string) error {
+	server, ok := s.getServer(name)
 	if !ok {
-		return false
+		s.refreshManaged(true)
+		server, ok = s.getServer(name)
+	}
+	if !ok {
+		return fmt.Errorf("unknown LSP server %q", name)
 	}
 	// The server was just installed: drop the cooldown recorded by the failed
 	// attempt that triggered the repair, otherwise the start is skipped.
 	s.clearUnavailable(name)
-	s.startServer(ctx, name, "", server, true)
-	return true
+	s.startServerLocked(ctx, name, "", server, true)
+	return nil
+}
+
+func (s *Manager) getServer(name string) (*powernapconfig.ServerConfig, bool) {
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	return s.manager.GetServer(name)
+}
+
+// serverNames returns a snapshot of the registered server names.
+func (s *Manager) serverNames() []string {
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	out := make([]string, 0, len(s.manager.GetServers()))
+	for name := range s.manager.GetServers() {
+		out = append(out, name)
+	}
+	return out
 }
 
 // autoStartAllowlist contains the bundled LSP servers common enough to
@@ -232,12 +333,17 @@ var skipAutoStartCommands = map[string]bool{
 	"tflint":  true,
 }
 
-func (s *Manager) startServer(ctx context.Context, name, filepath string, server *powernapconfig.ServerConfig, force bool) {
+func (s *Manager) startServer(ctx context.Context, name, filePath string, server *powernapconfig.ServerConfig, explicit bool) {
+	defer s.lockStart(name)()
+	s.startServerLocked(ctx, name, filePath, server, explicit)
+}
+
+func (s *Manager) startServerLocked(ctx context.Context, name, filePath string, server *powernapconfig.ServerConfig, explicit bool) {
 	var (
 		isUserConfigured = s.isUserConfigured(name)
 		autoLSP          = s.cfg.Config().Options.AutoLSP
 	)
-	if !force && !isUserConfigured && autoLSP != nil && !*autoLSP {
+	if !explicit && !isUserConfigured && autoLSP != nil && !*autoLSP {
 		slog.Debug("Auto-start LSP disabled", "name", name)
 		return
 	}
@@ -256,14 +362,15 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 		}
 	}
 
-	if !force {
-		// A forced start comes from an explicit user action (repair) and has no
-		// file path, so the file-type and allowlist gates do not apply.
+	if !explicit {
+		// An explicit start comes from a user action (repair / start button)
+		// and may have no file path, so the file-type and allowlist gates do
+		// not apply.
 		if isUserConfigured {
-			if !handles(server, filepath, s.cfg.WorkingDir()) {
+			if !handles(server, filePath, s.cfg.WorkingDir()) {
 				return
 			}
-		} else if !s.canAutoStart(name, filepath, s.cfg.WorkingDir(), server) {
+		} else if !s.canAutoStart(name, filePath, s.cfg.WorkingDir(), server) {
 			return
 		}
 	}
@@ -354,12 +461,13 @@ func (s *Manager) canAutoStart(
 	name, filePath, workDir string,
 	server *powernapconfig.ServerConfig,
 ) bool {
-	if !autoStartAllowlist[name] {
+	isManaged := s.isManagedServer(name)
+	if !isManaged && !autoStartAllowlist[name] {
 		slog.Debug("LSP not in auto-start allowlist, skipping", "name", name)
 		return false
 	}
 
-	if skipAutoStartCommands[server.Command] {
+	if !isManaged && skipAutoStartCommands[server.Command] {
 		slog.Debug("LSP command too generic for auto-start, skipping", "name", name, "command", server.Command)
 		return false
 	}
@@ -386,6 +494,12 @@ func (s *Manager) canAutoStart(
 	return true
 }
 
+func (s *Manager) isManagedServer(name string) bool {
+	s.managedMu.Lock()
+	defer s.managedMu.Unlock()
+	return s.managedServers[name]
+}
+
 func (s *Manager) isUserConfigured(name string) bool {
 	cfg, ok := s.cfg.Config().LSP[name]
 	return ok && !cfg.Disabled
@@ -409,6 +523,27 @@ func (s *Manager) markUnavailable(name, errType string) {
 
 func (s *Manager) clearUnavailable(name string) {
 	s.unavailable.Del(name)
+}
+
+// ManagedStatus returns the managed catalog/state view for a server.
+func (s *Manager) ManagedStatus(name string) (managed.Status, bool) {
+	if s.managed == nil {
+		return managed.Status{}, false
+	}
+	return s.managed.Status(name)
+}
+
+// ManagedCatalog returns the curated catalog enriched with local state.
+func (s *Manager) ManagedCatalog() []managed.CatalogEntry {
+	if s.managed == nil {
+		return nil
+	}
+	return s.managed.CatalogEntries()
+}
+
+// ManagedManager exposes the process-wide managed install manager.
+func (s *Manager) ManagedManager() *managed.Manager {
+	return s.managed
 }
 
 // UnavailableReason returns the ErrorType* classification recorded when the
@@ -565,4 +700,118 @@ func (s *Manager) StopAll(ctx context.Context) {
 		})
 	}
 	wg.Wait()
+}
+
+func agentProxyURL(cfg *config.ConfigStore) string {
+	if cfg == nil || cfg.Config() == nil || cfg.Config().AgentProxy == nil {
+		return ""
+	}
+	proxy := cfg.Config().AgentProxy
+	if !proxy.Enabled {
+		return ""
+	}
+	return proxy.URL
+}
+
+// startCandidates applies the single-primary rule to auto-started servers:
+// for each primary file type only the highest-priority healthy candidate is
+// started. Explicit user configurations are always included.
+func (s *Manager) startCandidates(path string) map[string]*powernapconfig.ServerConfig {
+	servers := s.snapshotServers()
+	out := map[string]*powernapconfig.ServerConfig{}
+	chosen := map[string]string{}
+	for name, server := range servers {
+		if !handles(server, path, s.cfg.WorkingDir()) {
+			continue
+		}
+		if s.isUserConfigured(name) {
+			out[name] = server
+			continue
+		}
+		key := primaryGroup(server, name)
+		if prev, ok := chosen[key]; ok {
+			if !s.preferredOver(name, prev) {
+				continue
+			}
+			delete(out, prev)
+		}
+		chosen[key] = name
+		out[name] = server
+	}
+	return out
+}
+
+// snapshotServers copies the registered server configs so callers can
+// iterate without racing a concurrent refreshManaged write.
+func (s *Manager) snapshotServers() map[string]*powernapconfig.ServerConfig {
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	out := make(map[string]*powernapconfig.ServerConfig, len(s.manager.GetServers()))
+	for name, server := range s.manager.GetServers() {
+		out[name] = server
+	}
+	return out
+}
+
+func primaryGroup(server *powernapconfig.ServerConfig, name string) string {
+	if len(server.FileTypes) == 0 {
+		return "server:" + name
+	}
+	return strings.ToLower(strings.TrimPrefix(server.FileTypes[0], "."))
+}
+
+// preferredOver reports whether candidate a should replace the already
+// chosen candidate b for the same primary file type: the lower rank wins
+// and an equal rank is broken by the catalog's primary flag.
+func (s *Manager) preferredOver(a, b string) bool {
+	ra, rb := s.serverRank(a), s.serverRank(b)
+	if ra != rb {
+		return ra < rb
+	}
+	return s.isPrimary(a) && !s.isPrimary(b)
+}
+
+// serverRank orders candidates for the single-primary rule. Catalog servers
+// use their manifest priority; bundled servers fall back to a local table.
+func (s *Manager) serverRank(name string) int {
+	if mf, ok := managed.Lookup(name); ok && mf.Priority > 0 {
+		return mf.Priority
+	}
+	if rank, ok := bundledServerRank[name]; ok {
+		return rank
+	}
+	return defaultServerRank
+}
+
+func (s *Manager) isPrimary(name string) bool {
+	mf, ok := managed.Lookup(name)
+	return ok && mf.Primary
+}
+
+// bundledServerRank keeps the relative order of bundled (non-catalog)
+// servers that share a primary file type.
+var bundledServerRank = map[string]int{
+	"rust_analyzer": 10,
+	"sqls":          10,
+	"marksman":      10,
+	"taplo":         10,
+	"lua_ls":        10,
+	"cmake":         10,
+	"sqlls":         20,
+	"nil_ls":        20,
+	"denols":        30,
+	"emmet_ls":      30,
+	"cssmodules_ls": 30,
+}
+
+const defaultServerRank = 50
+
+// lockStart serialises start attempts for one server. Concurrent file events
+// or button clicks then observe the already-started client instead of
+// spawning a second process.
+func (s *Manager) lockStart(name string) func() {
+	value, _ := s.startMu.LoadOrStore(name, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
