@@ -44,6 +44,40 @@ type FileContent struct {
 	Content   string `json:"content"`
 }
 
+// FileRenameRequest is the body of POST /v1/workspaces/{id}/files/rename.
+type FileRenameRequest struct {
+	// Path is the workspace relative path of the entry to rename. The
+	// workspace root itself cannot be renamed.
+	Path string `json:"path"`
+	// Name is the new basename; it must not contain path separators.
+	Name string `json:"name"`
+}
+
+// FileRenameResult is the payload of POST /v1/workspaces/{id}/files/rename.
+type FileRenameResult struct {
+	// Path is the new workspace relative path ("/" separated).
+	Path string `json:"path"`
+	Name string `json:"name"`
+}
+
+// FileWriteRequest is the body of PUT /v1/workspaces/{id}/files/content.
+type FileWriteRequest struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	// ExpectedMTime and ExpectedSize are optional optimistic-concurrency
+	// guards: when set and the file changed since the client read it, the
+	// write is rejected with 409 instead of silently overwriting.
+	ExpectedMTime *int64 `json:"expected_mtime,omitempty"`
+	ExpectedSize  *int64 `json:"expected_size,omitempty"`
+}
+
+// FileWriteResult is the payload of PUT /v1/workspaces/{id}/files/content.
+type FileWriteResult struct {
+	Path    string `json:"path"`
+	Size    int64  `json:"size"`
+	ModTime int64  `json:"mtime"`
+}
+
 // GitStatusEntry is one `git status --porcelain=v1` record.
 type GitStatusEntry struct {
 	// Path is the workspace relative path ("/" separated).

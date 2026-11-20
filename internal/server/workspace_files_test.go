@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -228,5 +229,145 @@ func TestWorkspaceFileRaw(t *testing.T) {
 func TestWorkspaceFilesDirectoryNotReadable(t *testing.T) {
 	h := newE2EHarness(t)
 	code, _ := getWorkspaceJSON[proto.DirListing](t, h, "/v1/workspaces/"+h.workspace.ID+"/files?path=nope")
+	require.Equal(t, http.StatusBadRequest, code)
+}
+
+// doWorkspaceJSON issues a JSON request (POST/PUT) and decodes the 200 body.
+func doWorkspaceJSON[T any](t *testing.T, h *e2eHarness, method, path string, body any) (int, T) {
+	t.Helper()
+	var out T
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, h.httpSrv.URL+path, reader)
+	require.NoError(t, err)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := h.httpSrv.Client().Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	if resp.StatusCode == http.StatusOK {
+		require.NoError(t, json.Unmarshal(data, &out), "body: %s", string(data))
+	}
+	return resp.StatusCode, out
+}
+
+func TestWorkspaceFilesRename(t *testing.T) {
+	h := newE2EHarness(t)
+	root := h.workspace.Path
+	writeTestFile(t, root, "a.txt", "a")
+	writeTestFile(t, root, "collision.txt", "c")
+	writeTestFile(t, root, "dir/inner.txt", "i")
+	base := "/v1/workspaces/" + h.workspace.ID + "/files/rename"
+
+	code, res := doWorkspaceJSON[proto.FileRenameResult](t, h, http.MethodPost, base,
+		proto.FileRenameRequest{Path: "a.txt", Name: "b.txt"})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "b.txt", res.Path)
+	require.Equal(t, "b.txt", res.Name)
+	_, err := os.Stat(filepath.Join(root, "a.txt"))
+	require.True(t, os.IsNotExist(err))
+	require.FileExists(t, filepath.Join(root, "b.txt"))
+
+	code, res = doWorkspaceJSON[proto.FileRenameResult](t, h, http.MethodPost, base,
+		proto.FileRenameRequest{Path: "dir", Name: "folder"})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "folder", res.Path)
+	require.FileExists(t, filepath.Join(root, "folder", "inner.txt"))
+
+	code, _ = doWorkspaceJSON[proto.FileRenameResult](t, h, http.MethodPost, base,
+		proto.FileRenameRequest{Path: "b.txt", Name: "b.txt"})
+	require.Equal(t, http.StatusOK, code, "same-name rename is a no-op")
+
+	code, _ = doWorkspaceJSON[proto.FileRenameResult](t, h, http.MethodPost, base,
+		proto.FileRenameRequest{Path: "b.txt", Name: "collision.txt"})
+	require.Equal(t, http.StatusConflict, code)
+
+	code, _ = doWorkspaceJSON[proto.FileRenameResult](t, h, http.MethodPost, base,
+		proto.FileRenameRequest{Path: "b.txt", Name: ".git"})
+	require.Equal(t, http.StatusForbidden, code)
+
+	code, _ = doWorkspaceJSON[proto.FileRenameResult](t, h, http.MethodPost, base,
+		proto.FileRenameRequest{Path: "", Name: "x"})
+	require.Equal(t, http.StatusBadRequest, code)
+
+	code, _ = doWorkspaceJSON[proto.FileRenameResult](t, h, http.MethodPost, base,
+		proto.FileRenameRequest{Path: "missing.txt", Name: "x"})
+	require.Equal(t, http.StatusNotFound, code)
+
+	code, _ = doWorkspaceJSON[proto.FileRenameResult](t, h, http.MethodPost, base,
+		proto.FileRenameRequest{Path: "b.txt", Name: "nested/x"})
+	require.Equal(t, http.StatusBadRequest, code)
+
+	code, _ = doWorkspaceJSON[proto.FileRenameResult](t, h, http.MethodPost, base,
+		proto.FileRenameRequest{Path: "../b.txt", Name: "x"})
+	require.Equal(t, http.StatusForbidden, code)
+
+	if runtime.GOOS == "windows" {
+		// Case-only rename on a case-insensitive filesystem stats the same
+		// entry; it must not be reported as a collision.
+		writeTestFile(t, root, "case.txt", "x")
+		code, res = doWorkspaceJSON[proto.FileRenameResult](t, h, http.MethodPost, base,
+			proto.FileRenameRequest{Path: "case.txt", Name: "CASE.txt"})
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, "CASE.txt", res.Path)
+		require.FileExists(t, filepath.Join(root, "CASE.txt"))
+	}
+}
+
+func TestWorkspaceFilesWriteContent(t *testing.T) {
+	h := newE2EHarness(t)
+	root := h.workspace.Path
+	writeTestFile(t, root, "note.txt", "one\n")
+	writeTestFile(t, root, "bom.txt", "\xEF\xBB\xBFbom")
+	writeTestFile(t, root, "dir/keep.txt", "k")
+	base := "/v1/workspaces/" + h.workspace.ID + "/files/content"
+
+	code, read := getWorkspaceJSON[proto.FileContent](t, h, base+"?path=note.txt")
+	require.Equal(t, http.StatusOK, code)
+	mtime, size := read.ModTime, read.Size
+	code, res := doWorkspaceJSON[proto.FileWriteResult](t, h, http.MethodPut, base,
+		proto.FileWriteRequest{Path: "note.txt", Content: "two\n中文\n", ExpectedMTime: &mtime, ExpectedSize: &size})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "note.txt", res.Path)
+	require.Equal(t, int64(len("two\n中文\n")), res.Size)
+	data, err := os.ReadFile(filepath.Join(root, "note.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "two\n中文\n", string(data))
+
+	// Optimistic concurrency: a stale guard rejects the write with 409.
+	stale := int64(1)
+	code, _ = doWorkspaceJSON[proto.FileWriteResult](t, h, http.MethodPut, base,
+		proto.FileWriteRequest{Path: "note.txt", Content: "x", ExpectedSize: &stale})
+	require.Equal(t, http.StatusConflict, code)
+	code, _ = doWorkspaceJSON[proto.FileWriteResult](t, h, http.MethodPut, base,
+		proto.FileWriteRequest{Path: "note.txt", Content: "x", ExpectedMTime: &stale})
+	require.Equal(t, http.StatusConflict, code)
+
+	// The original BOM is kept when the client sends plain text.
+	code, _ = doWorkspaceJSON[proto.FileWriteResult](t, h, http.MethodPut, base,
+		proto.FileWriteRequest{Path: "bom.txt", Content: "bye"})
+	require.Equal(t, http.StatusOK, code)
+	data, err = os.ReadFile(filepath.Join(root, "bom.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "\xEF\xBB\xBFbye", string(data))
+
+	code, _ = doWorkspaceJSON[proto.FileWriteResult](t, h, http.MethodPut, base,
+		proto.FileWriteRequest{Path: "missing.txt", Content: "x"})
+	require.Equal(t, http.StatusNotFound, code)
+	code, _ = doWorkspaceJSON[proto.FileWriteResult](t, h, http.MethodPut, base,
+		proto.FileWriteRequest{Path: "dir", Content: "x"})
+	require.Equal(t, http.StatusBadRequest, code)
+	code, _ = doWorkspaceJSON[proto.FileWriteResult](t, h, http.MethodPut, base,
+		proto.FileWriteRequest{Path: ".git/config", Content: "x"})
+	require.Equal(t, http.StatusForbidden, code)
+	code, _ = doWorkspaceJSON[proto.FileWriteResult](t, h, http.MethodPut, base,
+		proto.FileWriteRequest{Path: "note.txt", Content: "a\x00b"})
 	require.Equal(t, http.StatusBadRequest, code)
 }

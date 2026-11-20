@@ -900,6 +900,7 @@ func (b *Backend) VersionInfo() proto.VersionInfo {
 			"system_info",
 			"skills_install",
 			"workspace_files",
+			"workspace_files_write",
 			"workspace_git",
 		},
 	}
