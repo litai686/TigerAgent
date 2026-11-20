@@ -93,7 +93,7 @@ tigerAgent --data-dir /path/to/data --debug
 
 ```bash
 bash desktop/install-server.sh
-# 指定版本 / 安装目录 / 监听地址：TIGER_VERSION=0.0.1 TIGER_INSTALL_DIR=... TIGER_HOST=tcp://:18471
+# 指定版本 / 安装目录 / 监听地址：TIGER_VERSION=0.0.1 TIGER_INSTALL_DIR=... TIGER_HOST=tcp://:6464
 ```
 
 官方 Release 目前只提供 Linux x86_64 与 macOS x86_64 / arm64 服务端产物。
