@@ -8,6 +8,7 @@
 # 依赖：bash + curl + python（python3 / python / py -3 任一）；不需要 gh。
 # 认证：GH_TOKEN 或 GITHUB_TOKEN。私有源仓库必须靠它读；写目标仓库也必须带。
 #       Actions 自带的 GITHUB_TOKEN 只能写本仓库，跨仓库要换成同时能访问两个仓库的 PAT。
+# 代理：默认走本地代理 http://127.0.0.1:1088；--proxy 换地址，--no-proxy 直连。
 set -euo pipefail
 
 SRC_REPO="${SRC_REPO:-litai686/TigerAgent}"
@@ -18,6 +19,7 @@ DRY_RUN=0
 ADD_FOOTER=1
 API_BASE="${GITHUB_API_URL:-https://api.github.com}"
 UPLOAD_BASE="${GITHUB_UPLOADS_URL:-https://uploads.github.com}"
+PROXY="${PROXY:-http://127.0.0.1:1088}"
 
 usage() {
   cat <<'EOF'
@@ -31,6 +33,8 @@ usage() {
   --src-repo <o/r>   源仓库，默认 litai686/TigerAgent
   --dst-repo <o/r>   目标仓库，默认 litai686/tiger
   --target <ref>     目标仓库新建 tag 时指向的分支/提交，默认目标仓库的默认分支
+  --proxy <url>      走指定代理，默认 http://127.0.0.1:1088
+  --no-proxy         直连，不走代理
   --no-footer        说明正文末尾不追加「镜像自哪里」的来源行
   --dry-run          只读取两个仓库并打印计划，不写入目标仓库
   -h, --help         显示本帮助
@@ -39,6 +43,7 @@ usage() {
   GH_TOKEN / GITHUB_TOKEN   GitHub 令牌；不设时自动取 gh 登录态，再取 git 凭据管理器
                             里存过的 GitHub HTTPS 令牌（SSH key 不能调 API，必须 HTTP 令牌）
   SRC_REPO、DST_REPO、DST_REF   同上面的 --src-repo / --dst-repo / --target
+  PROXY                        代理地址，同 --proxy（默认 http://127.0.0.1:1088）；直连用 --no-proxy
 
 例:
   GH_TOKEN=ghp_xxx ./sync-release.sh
@@ -61,6 +66,9 @@ while [ $# -gt 0 ]; do
     --dst-repo=*) DST_REPO="${1#*=}"; shift ;;
     --target) DST_REF="${2:-}"; shift 2 ;;
     --target=*) DST_REF="${1#*=}"; shift ;;
+    --proxy) PROXY="${2:-}"; shift 2 ;;
+    --proxy=*) PROXY="${1#*=}"; shift ;;
+    --no-proxy) PROXY=""; shift ;;
     --no-footer) ADD_FOOTER=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -69,6 +77,13 @@ while [ $# -gt 0 ]; do
 done
 
 command -v curl >/dev/null 2>&1 || die "缺少 curl"
+
+# 网络错误提示里带出代理，代理没开时一眼看出该加 --no-proxy
+if [ -n "$PROXY" ]; then
+  PROXY_HINT="（当前走代理 $PROXY；代理不可用请加 --no-proxy 或换 --proxy 地址）"
+else
+  PROXY_HINT=""
+fi
 
 # 逐个验证能真正跑起来：Windows 上 python3 可能只是应用商店的占位程序
 PY=""
@@ -254,6 +269,9 @@ api_call() {
   local args=(-sS -o "$out" -w '%{http_code}' -X "$method"
     -H "Accept: application/vnd.github+json"
     -H "X-GitHub-Api-Version: 2022-11-28")
+  if [ -n "$PROXY" ]; then
+    args+=(--proxy "$PROXY")
+  fi
   if [ -n "$TOKEN" ]; then
     args+=(-H "Authorization: Bearer $TOKEN")
   fi
@@ -261,7 +279,7 @@ api_call() {
     args+=(--data-binary "@$payload" -H "Content-Type: application/json")
   fi
   if ! status="$(curl "${args[@]}" "$API_BASE$path")"; then
-    die "请求失败: $method $path（网络或 TLS 问题）"
+    die "请求失败: $method $path（网络或 TLS 问题）$PROXY_HINT"
   fi
   printf '%s' "$status"
 }
@@ -288,11 +306,14 @@ die_repo_unvisible() {
 fetch_asset() {
   local url="$1" out="$2" expected="$3" status actual
   local args=(-sS -L -o "$out" -w '%{http_code}' -H "Accept: application/octet-stream")
+  if [ -n "$PROXY" ]; then
+    args+=(--proxy "$PROXY")
+  fi
   if [ -n "$TOKEN" ]; then
     args+=(-H "Authorization: Bearer $TOKEN")
   fi
   if ! status="$(curl "${args[@]}" "$url")"; then
-    die "下载失败: $url"
+    die "下载失败: $url$PROXY_HINT"
   fi
   [ "$status" = "200" ] || die "下载附件失败（HTTP $status）: $url"
   actual="$(wc -c < "$out" | tr -d ' \r\n')"
@@ -308,17 +329,21 @@ upload_asset() {
     -H "X-GitHub-Api-Version: 2022-11-28"
     -H "Content-Type: application/octet-stream"
     --data-binary "@$file")
+  if [ -n "$PROXY" ]; then
+    args+=(--proxy "$PROXY")
+  fi
   if [ -n "$TOKEN" ]; then
     args+=(-H "Authorization: Bearer $TOKEN")
   fi
   if ! status="$(curl "${args[@]}" "$UPLOAD_BASE/repos/$DST_REPO/releases/$release_id/assets?name=$encoded")"; then
-    die "上传失败: $name"
+    die "上传失败: $name$PROXY_HINT"
   fi
   [ "$status" = "201" ] || die "上传附件 $name 失败（HTTP $status）: $(brief upload.json)"
 }
 
 log "源仓库  : $SRC_REPO"
 log "目标仓库: $DST_REPO"
+log "代理    : ${PROXY:-直连}"
 
 # 1. 定位源仓库这次要镜像的 Release
 if [ -n "$TAG" ]; then
