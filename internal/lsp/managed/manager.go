@@ -220,6 +220,12 @@ func (m *Manager) fixFor(mf Manifest, st ServerState) *Fix {
 	if st.ActiveVersion != "" {
 		return nil
 	}
+	// A server already resolvable on PATH is usable as-is: the managed copy is
+	// an optional parallel install, not a fix. Offering install_server here
+	// would put an "install" button next to an already connected client.
+	if _, err := m.lookPath(mf.Command); err == nil {
+		return nil
+	}
 	rt := m.runtimeStatus(mf.Runtime.Kind)
 	if rt.Path == "" {
 		return nil

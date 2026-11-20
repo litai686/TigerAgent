@@ -21,6 +21,13 @@ import (
 
 const managedNodeVersion = "22.14.0"
 
+// Node 发行包下载源：官方优先，失败后回退 npmmirror（同步官方 dist 目录，
+// 含 SHASUMS256.txt；校验和仍按官方值比对，镜像只影响取包路径不影响完整性）。
+var nodeDistMirrors = []string{
+	"https://nodejs.org/dist",
+	"https://npmmirror.com/mirrors/node",
+}
+
 // SetRuntimePreference controls whether a managed runtime is preferred over
 // a system runtime (system|managed).
 func (m *Manager) SetRuntimePreference(pref string) {
@@ -138,7 +145,19 @@ func (m *Manager) httpClient(timeout time.Duration) *http.Client {
 
 func (m *Manager) downloadNode(ctx context.Context, dst string) error {
 	name := nodeArchiveName(managedNodeVersion)
-	url := "https://nodejs.org/dist/v" + managedNodeVersion + "/" + name
+	var lastErr error
+	for _, base := range nodeDistMirrors {
+		url := base + "/v" + managedNodeVersion + "/" + name
+		err := m.downloadFile(ctx, url, dst)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+	}
+	return lastErr
+}
+
+func (m *Manager) downloadFile(ctx context.Context, url, dst string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -162,21 +181,33 @@ func (m *Manager) downloadNode(ctx context.Context, dst string) error {
 
 func (m *Manager) verifyNodeChecksum(ctx context.Context, archive string) error {
 	name := nodeArchiveName(managedNodeVersion)
-	url := "https://nodejs.org/dist/v" + managedNodeVersion + "/SHASUMS256.txt"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
+	var body io.ReadCloser
+	var lastErr error
+	for _, base := range nodeDistMirrors {
+		url := base + "/v" + managedNodeVersion + "/SHASUMS256.txt"
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := m.httpClient(30 * time.Second).Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("fetch checksums: %s", resp.Status)
+			continue
+		}
+		body = resp.Body
+		break
 	}
-	resp, err := m.httpClient(30 * time.Second).Do(req)
-	if err != nil {
-		return err
+	if body == nil {
+		return lastErr
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetch checksums: %s", resp.Status)
-	}
+	defer body.Close()
 	want := ""
-	sc := bufio.NewScanner(resp.Body)
+	sc := bufio.NewScanner(body)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
 		if len(fields) == 2 && fields[1] == name {

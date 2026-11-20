@@ -18,6 +18,7 @@ description: Use when syncing upstream admAgent (Go server) commits into tigerAg
 | 同步基线 | `AGENTS.md`「已同步基线：`<sha>`（日期）」 |
 | 文档基线 | `AGENTS.md`「文档已同步到 ADM `<sha>`」（ADM 桌面仓库 = `F:/trae/adm`） |
 | 本仓库 | 根目录（Go 服务端），`desktop/` 是独立 git 仓库 |
+| 上游桌面端（参考） | `F:/trae/adm` 的 `src/`、`src-tauri/`：**只取 API 消费方改动**，纯 UI 特性不搬（见第 8 步） |
 
 ## 步骤
 
@@ -143,14 +144,41 @@ print('identical' if json.dumps(a,sort_keys=True)==json.dumps(b,sort_keys=True) 
 differs 时确认差异只包含本次新增字段（顺带修补旧遗漏也可接受），再覆盖写回
 `schema.json`（保持 2 空格缩进、末尾换行）。
 
-### 8. 更新基线
+### 8. 桌面端消费方对齐（服务端 API 变化时必做）
+
+服务端契约（端点、响应体语义、字段、SSE 事件）变化时，`desktop/` 的消费方必须在**同一次
+同步**里改完，不能只写进最终报告当后续项。只搬 API 消费方；上游纯 UI 特性（新视图、交互改版）
+仍不搬。
+
+1. **找上游消费方提交**（桌面端改动在 ADM 仓库 `src/`、`src-tauri/`）：
+   ```bash
+   cd F:/trae/adm && git log --oneline <桌面端基线>..HEAD -- src/views/agent/ src-tauri/src/
+   git show <sha> -- src/views/agent/lsp_fix.js src-tauri/src/pages/agent.rs   # 看具体 diff
+   ```
+2. **逐段移植，禁止整文件复制**：本地 `desktop/` 是独立实现（命名/i18n/模块拆分不同，还有
+   `desktop/doc/` 自有文档），以上游 diff 为参考手工 `multiedit`。常改落点：
+   - `desktop/src-tauri/src/pages/*.rs`：传输层语义（如 `agent_http_request` 的 2xx/202 响应体解析）；
+   - `desktop/src/views/agent/*.js`：`api`/`lsp_fix`/`tools`/`sse`/`template`/`i18n` 等消费方；
+   - `desktop/doc/`：见第 3 条。
+3. **契约必须端到端验证**：新接口在 Rust 传输层透传 body（如 202 + job JSON）、SSE 新字段透传
+   （如 `state_changed` 的 `reason`/`fix`/`guide`）、面板 gating 按新字段更新（如 `state=1/2`
+   不展示安装）。`desktop/doc/server-api.md` 与根 `docs/server-api.md` 同一契约两边都改；行为类
+   同步 `desktop/doc/agent-server.md`、`frontend-agent-conventions.md`、`rust-backend.md`
+   （映射见 `desktop/doc/conventions.md`）。
+4. **验证**：`cd desktop && pnpm typecheck`；改了 Rust 跑 `cd desktop/src-tauri && cargo check`。
+   前端无测试框架，不要新增。
+5. **实例（2026-11-20 托管 LSP）**：ADM `0238b1e`（LSP 修复改由托管接口驱动）、`9c2992f`
+   （`state=1/2` 不展示安装）、`ff3c2e4`（202 body/真实错误/进度展示）→ 本地同步了
+   `lsp_fix.js`/`tools.js`/`sse.js`/`template.js`/`i18n.js`/`agent.rs` 与四份 desktop 文档。
+
+### 9. 更新基线
 
 `AGENTS.md`「上游同步」两条都要改：
 
 - `已同步基线：<新HEAD>（<日期>）`，逐提交列出本次内容与分叉处理；
 - `文档已同步到 ADM <最新docs提交>`，括号里列本次补齐的段落。
 
-### 9. 清理
+### 10. 清理
 
 ```bash
 git tag -d <fetch 带进来的新 tag>        # fetch 上游会顺带拉 tags
@@ -160,7 +188,7 @@ git reset -q                             # 取消 -3 留下的暂存状态
 git status --short                       # 确认只剩本次改动
 ```
 
-### 10. 收尾检查与提交
+### 11. 收尾检查与提交
 
 - `git diff --stat` 过一遍改动面；`go build ./...` + 第 6 步测试再跑一次。
 - **用户未明确要求提交时不要 commit/push**。要提交时遵守仓库约定：根仓库
@@ -178,5 +206,5 @@ git status --short                       # 确认只剩本次改动
 - 上游补丁里的 `doc/`、`docs/` 引用路径与本地文档命名不同，移植文档时逐句适配，
   不要机械替换（`admAgent-config` 这类 builtin 名在本地仍是旧名）。
 - 上游 `vX.Y.Z` 提交只 synced 代码不 synced 版本号；`AGENTS.md` 基线里写明未采纳。
-- 桌面端消费方（如 LSP 面板调用托管接口）属独立功能改造，默认不在同步范围内，
-  在最终报告里列为后续项。
+- 桌面端消费方**不是可选项**：服务端 API/契约变了就必须按第 8 步同步 `desktop/`（否则会出现
+  `202 + job JSON` 被丢成 `{}`、面板还按旧端点轮询之类的错位）；没有 API 变化的纯 UI 提交仍不搬。

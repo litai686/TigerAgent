@@ -15,7 +15,7 @@ import (
 
 var lspCmd = &cobra.Command{
 	Use:   "lsp",
-	Short: "Manage language servers installed by admAgent",
+	Short: "Manage language servers installed by tigerAgent",
 }
 
 var lspListCmd = &cobra.Command{

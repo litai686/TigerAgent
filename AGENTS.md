@@ -55,15 +55,15 @@
 根目录 `main.go` + `internal/` 由 admAgent（Go 服务端）移植而来，**上游仍在演进，需要持续同步**：
 
 - 上游仓库：`https://github.com/autoDeploymentModel/admAgent`；本地参考副本 `F:/trae/adm/admAgent`，也可克隆到仓库内 `admAgent/`（已被 `.gitignore` 忽略）。
-- **已同步基线：`b3748328`（2026-11-19）**，本次含：`3d3c3358` 版本号（未采纳，tigerAgent 自有版本线）、`f1e423b1` 写工具未读拒绝单独措辞且不计入熔断、`9474f2b8` 展示型参数回落与枚举 schema、`c4520f07` 托管 LSP 安装/修复/运行时（`internal/lsp/managed/`、`/v1/lsp/*` 接口、`lsp` 子命令；分叉处 `StartNamed` 改为上游 `StartByName`/`RestartByName`，`decodeOptionalJSON` 去重）、`b3748328` 同步骤只读工具分段并行执行（`parallelSafeTools` 里 `TigerAgentInfo/LogsToolName`）。下次从 `b3748328..HEAD` 继续。
+- **已同步基线：`2e67ecec`（2026-11-20）**，本次含：`050d3152` 系统已安装的托管 LSP 不再下发 `fix`（`fixFor`/`Status` 先做 PATH 探测，`exec.LookPath` 命中即视为可用；catalog/`GET /lsps` 不再出现假的 `install_server`）、`2e67ecec` 托管安装作业脱离请求上下文（安装/回滚/卸载 job 改用独立 ctx，取消只走 `POST /v1/lsp/jobs/{id}/cancel`）＋ npm/pip 镜像回退重试（首次用用户配置，失败且未取消时用公共镜像重试一次、返回首次错误）＋ 托管 Node 发行包/校验和按官方源→镜像回退。两个提交只动 `internal/lsp/managed/`，无分叉冲突；上次基线 `b3748328` 的内容见下：`3d3c3358` 版本号（未采纳，tigerAgent 自有版本线）、`f1e423b1` 写工具未读拒绝单独措辞且不计入熔断、`9474f2b8` 展示型参数回落与枚举 schema、`c4520f07` 托管 LSP 安装/修复/运行时（`internal/lsp/managed/`、`/v1/lsp/*` 接口、`lsp` 子命令；分叉处 `StartNamed` 改为上游 `StartByName`/`RestartByName`，`decodeOptionalJSON` 去重）、`b3748328` 同步骤只读工具分段并行执行（`parallelSafeTools` 里 `TigerAgentInfo/LogsToolName`）。下次从 `2e67ecec..HEAD` 继续。
 - 同步步骤（完整可执行手册见仓库级 skill [`.agents/skills/upstream-sync/SKILL.md`](.agents/skills/upstream-sync/SKILL.md)，动手前先加载）：
   1. `git -C <admAgent> log --oneline <基线>..HEAD` 列出新提交；
   2. 每个提交 `git diff <sha>^ <sha> > <n>.patch`，把补丁里的 `github.com/admAgent/admAgent` 全部替换为 `github.com/tigerAgent/tigerAgent`；
   3. `git apply` 到本仓库；`internal/agent/coordinator.go`、`internal/agent/tools/bash.go` 等 tigerAgent 已分叉处（`TigerAgentInfoTool` 命名、shell denylist、ProjectMemory、桌面端相关字段）要手工合并，**不要整文件覆盖**；
   4. 改动文件 `gofmt -w`；跑 `go build ./...` 与 `go test ./internal/agent/... ./internal/config/... ./internal/llm/agent/... -count=1`；
   5. 行为/契约变化按「根文档索引」同步 `docs/`，提交说明注明对应的上游 commit。
-- 只同步上游 Go 服务端改动；上游 `src/`、`src-tauri/` 桌面端不搬（本仓库桌面端 `desktop/` 独立实现）。
-- 服务端行为文档对应 ADM 仓库 `doc/admAgent-server.md`（本仓库 `desktop/doc/agent-server.md`），ADM 桌面仓库里的 `docs(server|agent)` 提交也要同步；文档已同步到 ADM `e99d471`（数值边界、读后校验、MCP 资源工具、old_string 匹配、写工具熔断计数、preview 回落与枚举 schema、edit 空操作、同步骤分段并行执行与压缩超时各段；`c4520f07` 托管 LSP 的服务端契约已补进 `docs/server-api.md` §6.7）。
+- 只同步上游 Go 服务端改动；上游 `src/`、`src-tauri/` 桌面端不搬（本仓库桌面端 `desktop/` 独立实现）。**例外：服务端 API/契约变化时，必须同步 `desktop/` 消费方**（`desktop/src/`、`desktop/src-tauri/`、`desktop/doc/`，手工移植不整文件覆盖），流程见 [upstream-sync skill](.agents/skills/upstream-sync/SKILL.md) 第 8 步；纯 UI 特性仍不搬。
+- 服务端行为文档对应 ADM 仓库 `doc/admAgent-server.md`（本仓库 `desktop/doc/agent-server.md`），ADM 桌面仓库里的 `docs(server|agent)` 提交也要同步；文档已同步到 ADM `ff3c2e4`（`9c2992f` 的 fix PATH 判定、`ff3c2e4` 的 job ctx 脱离请求上下文与 npm/pip/Node 镜像回退已补进 `docs/server-api.md` §6.7；桌面端消费方（`desktop/src/views/agent/lsp_fix.js`、`tools.js`、`sse.js`、`template.js`、`src-tauri/src/pages/agent.rs`）已按 ADM `0238b1e`/`9c2992f`/`ff3c2e4` 同步：托管目录 `GET /v1/lsp/catalog` + `POST /v1/lsp/fix` job 轮询、202 响应体透传、失败展示原始 `error`/`log_tail`、`state=1/2` 不展示安装、移除启动失败自动修复开关；`desktop/doc/` 的 `server-api.md`（补 §6.7）、`agent-server.md`、`frontend-agent-conventions.md`、`rust-backend.md` 已同步）。更早的 `e99d471` 含数值边界、读后校验、MCP 资源工具、old_string 匹配、写工具熔断计数、preview 回落与枚举 schema、edit 空操作、同步骤分段并行执行与压缩超时各段；`c4520f07` 托管 LSP 的服务端契约已补进 `docs/server-api.md` §6.7。
 
 ## 根文档索引（`docs/`）
 

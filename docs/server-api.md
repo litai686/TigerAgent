@@ -1339,7 +1339,7 @@ LSP `state` 取值：`disabled`、`starting`、`connected`、`error`
 
 `LSPClientInfo` 还可携带托管 LSP 字段（见 6.7）：`reason`（未安装/启动失败等原因）、
 `fix`（建议修复动作）、`guide`（指引）、`runtime`（运行时信息）、`server_version`、
-`managed`（是否由托管目录提供）。未安装的托管 server 也会以 `state: unstarted` 合并进
+`managed`（是否由托管目录提供）。未安装的托管 server 也会以 `state: 0`（未启动）合并进
 本列表，便于面板直接触发安装。
 
 ---
@@ -1491,6 +1491,11 @@ GET /v1/lsp/catalog?workspace_id={id}
 `display_name`、`runtime`、`version`、`license`、`source`、`platforms`、`auto_install`、
 `large`、`experimental`、`active_version`、`available_on_host`、可选 `fix` / `guide`。
 
+`fix` 只在托管目录没有 active 版本**且**系统 PATH 也解析不到 manifest 入口时下发
+（`exec.LookPath` 命中即视为可用，托管安装只是可选并行安装）。系统安装的服务器
+（如 `~/go/bin/gopls`）因此不再被判成 `missing_package`，已连接的客户端旁边不会
+出现「安装」按钮。
+
 #### 6.7.2 环境体检
 
 ```
@@ -1518,6 +1523,18 @@ POST /v1/lsp/uninstall
 `confirm=false` 时不执行，返回 `200` + `managed.Plan`（含 `plan_id`、`steps`、
 `requires_confirm`、`expires_at`，供客户端预览）；`confirm=true`（或动作无需确认）
 返回 `202 Accepted` + `managed.JobInfo`，客户端轮询 6.7.4。
+
+作业上下文脱离请求：安装/修复/回滚/卸载 job 一律用独立 ctx
+（`context.WithCancel(context.Background())`）在后台运行，202 响应后请求上下文
+（`r.Context()`）取消不会连带中断安装；取消只走 6.7.4 的
+`POST /v1/lsp/jobs/{job_id}/cancel`。
+
+**镜像回退**：npm / pip 首次安装使用用户自身配置（`.npmrc` / `pip.conf` / 环境变量），
+失败且作业未被取消时用公共镜像重试一次（npm `--registry https://registry.npmmirror.com`，
+pip `-i https://pypi.tuna.tsinghua.edu.cn/simple`），重试阶段 `phase=retry`；两次都失败
+返回首次（用户配置环境的）错误，避免镜像域名噪音掩盖真实报错。托管 Node 运行时发行包
+与 `SHASUMS256.txt` 按 `nodejs.org/dist` → `npmmirror.com/mirrors/node` 顺序回退，
+校验和仍按官方值比对。
 
 **失败**：未知 server → `404`；已有同 server 作业在跑 → `409`（响应头 `X-Existing-Job`
 带旧 job id）；`plan_id` 过期 → `409`；运行时策略禁止（`off`）或不支持 → `422`；
