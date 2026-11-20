@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -12,7 +11,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
 	"github.com/tigerAgent/tigerAgent/internal/skills"
-	"github.com/tigerAgent/tigerAgent/internal/terminal"
 )
 
 // TestMessageToProtoToolResult ensures that ToolResult metadata,
@@ -351,29 +349,3 @@ func TestSessionFromProtoKeepsWireFields(t *testing.T) {
 	require.Equal(t, "pending", string(got.Todos[0].Status))
 }
 
-func TestWrapTerminalEventBase64(t *testing.T) {
-	t.Parallel()
-	ev := pubsub.Event[terminal.Event]{
-		Type: pubsub.UpdatedEvent,
-		Payload: terminal.Event{
-			TerminalID: "t-1",
-			Kind:       terminal.KindPTY,
-			Event:      terminal.EventOutput,
-			Chunk:      &terminal.Chunk{Seq: 7, Stream: terminal.StreamStdout, Data: "\xff\x00"},
-		},
-	}
-	wrapped := wrapEvent(ev)
-	require.NotNil(t, wrapped)
-	require.Equal(t, pubsub.PayloadTypeTerminalEvent, wrapped.Type)
-
-	var inner pubsub.Event[proto.TerminalEvent]
-	require.NoError(t, json.Unmarshal(wrapped.Payload, &inner))
-	require.NotNil(t, inner.Payload.Chunk)
-	require.Equal(t, "base64", inner.Payload.Chunk.Encoding)
-	require.Equal(t, int64(7), inner.Payload.Chunk.Seq)
-	require.Equal(t, terminal.StreamStdout, inner.Payload.Chunk.Stream)
-
-	decoded, err := base64.StdEncoding.DecodeString(inner.Payload.Chunk.Data)
-	require.NoError(t, err)
-	require.Equal(t, []byte{0xff, 0x00}, decoded)
-}

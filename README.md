@@ -2,13 +2,13 @@
 
 > 本地优先的 AI 编码助手：服务端跑 Agent，桌面端做界面，模型由你决定。
 
-Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、跑命令、修测试、提交 Git），Tauri 桌面端提供 Agent、模型管理、项目管理、源码管理、终端、技能与设置 **7 个视图**。两端独立构建、独立升级，一条连接串接入；模型可以是任意 OpenAI 兼容的云端 API，也可以是本机的 llama.cpp / Ollama / vLLM。
+Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、跑命令、修测试、提交 Git），Tauri 桌面端提供 Agent、模型管理、项目管理、技能与设置 **5 个视图**。两端独立构建、独立升级，一条连接串接入；模型可以是任意 OpenAI 兼容的云端 API，也可以是本机的 llama.cpp / Ollama / vLLM。
 
 | 组成 | 位置 | 说明 |
 | --- | --- | --- |
 | 服务端 + CLI | [`main.go`](main.go)、[`internal/`](internal/) | 单个 Go 二进制，**只提供 server 模式**（交互式 TUI 已移除），对外暴露 HTTP API + SSE 事件流 |
 | 桌面客户端 | [`desktop/`](desktop/) | Tauri 2 + 原生 HTML/CSS/JS；不打包、也不启动服务端，只做客户端 |
-| 协议与设计文档 | [`docs/`](docs/) | API 契约、TLS 方案、hooks、项目管理、终端管理等 |
+| 协议与设计文档 | [`docs/`](docs/) | API 契约、TLS 方案、hooks、项目管理等 |
 
 - API 文档：[docs/server-api.md](docs/server-api.md)
 - 安全连接方案：[docs/tcp-tls-ecdsa.md](docs/tcp-tls-ecdsa.md)
@@ -37,8 +37,6 @@ Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、�
 - **Agent 对话**：工具调用、文件改动、任务清单与撤销入口都在对话里；运行中可切换页面并保持状态，底部常驻服务端硬件与连接状态。
 - **模型管理**：独立的模型管理 TAB，provider 增删改即时生效，云端模型改完无需重启服务端。
 - **项目管理**：懒加载文件树浏览工作区，右侧「预览 / 差异」双 TAB；有 Git 变更的文件直接看差异并暂存，双击跳转。
-- **源码管理**：VSCode 风格 Git 工作流——分支、提交信息、更改 / 已暂存与提交图一屏完成；split / unified 差异、子目录仓库与 SSE 自动刷新。
-- **交互终端**：内嵌 xterm.js；服务端本机 PTY 或 `terminal-targets.json` 中的 SSH 目标，支持接管控制与只读模式，也能查看 Agent 后台作业输出。
 - **Skills 与设置**：技能安装 / 卸载、服务端配置（provider / MCP / 代理 / 工作目录）全部落到服务端，桌面端保持纯 UI。
 - **本地化与附件**：中英双语界面；剪贴板粘贴（三平台差异处理）与 PDF 分批转图。
 
@@ -237,10 +235,10 @@ cd desktop && pnpm typecheck
 | 路径 | 内容 |
 | --- | --- |
 | `main.go`、`internal/` | Go 服务端 + CLI（cobra 入口 `internal/cmd`，API 实现 `internal/server`，Agent 与工具 `internal/agent`） |
-| `desktop/src/` | 桌面端前端 SPA（原生 HTML / CSS / JS，无框架；视图：agent / models / projects / scm / terminal / skills / settings） |
+| `desktop/src/` | 桌面端前端 SPA（原生 HTML / CSS / JS，无框架；视图：agent / models / projects / skills / settings） |
 | `desktop/src-tauri/` | Tauri Rust 后端（命令、下载链路、自升级） |
 | `desktop/doc/`、`desktop/website/` | 桌面端文档与官网 |
-| `docs/` | 服务端 API、TLS 方案、hooks、项目管理、终端管理等协议 / 设计文档 |
+| `docs/` | 服务端 API、TLS 方案、hooks、项目管理等协议 / 设计文档 |
 | `.agents/skills/` | 仓库级 skill（`shell-builtins`、`builtin-skills` 等） |
 | `scripts/` | agent 行为 eval 与辅助脚本 |
 
@@ -251,8 +249,7 @@ cd desktop && pnpm typecheck
 | [`docs/server-api.md`](docs/server-api.md) | 服务端 HTTP API 权威文档（端点、SSE 事件、认证） |
 | [`docs/tcp-tls-ecdsa.md`](docs/tcp-tls-ecdsa.md) | TCP + TLS（ECDSA P-256）传输、连接串与管理界面 |
 | [`docs/desktop-server-settings.md`](docs/desktop-server-settings.md) | 桌面端纯 UI 化：配置全部落到服务端 |
-| [`docs/project-management-plan.md`](docs/project-management-plan.md) | 项目管理 / 源码管理视图与服务端文件、Git 接口 |
-| [`docs/terminal-management-plan.md`](docs/terminal-management-plan.md) | 终端标签页：本机 PTY + SSH 目标（服务端代理） |
+| [`docs/project-management-plan.md`](docs/project-management-plan.md) | 项目管理视图与服务端文件、Git 接口 |
 | [`docs/hooks/README.md`](docs/hooks/README.md) | hooks 机制、示例与扩展规划 |
 | [`desktop/AGENTS.md`](desktop/AGENTS.md) | 桌面端开发命令、代码地图与文档索引 |
 | [`AGENTS.md`](AGENTS.md) | 仓库总入口：范围划分、硬规则、命令速查 |

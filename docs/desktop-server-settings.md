@@ -269,6 +269,8 @@
 
 持久化位置：**新的顶层键 `work_directories`**。不要用 `options.work_directories`——`internal/config/load.go:793 removeLegacyWorkDirectories()` 每次启动都会删它（`load.go:39-41`）。
 
+首次启动：服务端在从未配置过 `work_directories` 时调用 `config.EnsureDefaultWorkDir`（`internal/config/init.go`，入口 `internal/cmd/server.go`）创建 `~/tiger`，初始化 `~/tiger/.tigerAgent`（`.gitignore` + `init` 标记）并把它写成唯一默认项；桌面端首次进入即在该目录建 workspace，Agent 页与「项目管理」都默认显示它。已配置过时（包括显式空列表）不创建、不覆盖。
+
 安全见 §9.3（目录浏览必须限制根目录，防越权遍历服务端文件系统）。
 
 ### 6.5 provider / MCP 配置：沿用 `config/set|remove` + 白名单

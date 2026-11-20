@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
@@ -261,54 +260,6 @@ func (c *controllerV1) handleGetWorkspaceGitDiff(w http.ResponseWriter, r *http.
 	}
 	out.Diff = diffText
 	jsonEncode(w, out)
-}
-
-// handleGetWorkspaceGitCommands returns the static built-in command catalog.
-//
-//	@Summary		Get workspace git command catalog
-//	@Tags			git
-//	@Produce		json
-//	@Param			id	path		string	true	"Workspace ID"
-//	@Success		200	{object}	proto.GitCommandList
-//	@Failure		404	{object}	proto.Error
-//	@Router			/workspaces/{id}/git/commands [get]
-func (c *controllerV1) handleGetWorkspaceGitCommands(w http.ResponseWriter, r *http.Request) {
-	if _, err := c.backend.GetWorkspace(r.PathValue("id")); err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	jsonEncode(w, backend.GitCommandCatalog())
-}
-
-// handlePostWorkspaceGitExec runs one built-in Git command with structured
-// parameters. A non-zero git exit is returned as 200 with exit_code; only
-// validation, lock contention and process-start failures are HTTP errors.
-//
-//	@Summary		Execute workspace git command
-//	@Tags			git
-//	@Accept			json
-//	@Produce		json
-//	@Param			id		path		string				true	"Workspace ID"
-//	@Param			request	body		proto.GitExecRequest	true	"Command id, params and ack"
-//	@Success		200		{object}	proto.GitExecResult
-//	@Failure		400		{object}	proto.Error
-//	@Failure		403		{object}	proto.Error
-//	@Failure		404		{object}	proto.Error
-//	@Failure		409		{object}	proto.Error
-//	@Failure		500		{object}	proto.Error
-//	@Router			/workspaces/{id}/git/exec [post]
-func (c *controllerV1) handlePostWorkspaceGitExec(w http.ResponseWriter, r *http.Request) {
-	var req proto.GitExecRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
-		return
-	}
-	result, err := c.backend.RunGitCommand(r.Context(), r.PathValue("id"), req)
-	if err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	jsonEncode(w, result)
 }
 
 // gitQuery runs a read-only git command in dir and returns stdout. stderr is

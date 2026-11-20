@@ -6,7 +6,7 @@
 >
 > 契约依据（只读参考，不参与 Go 构建、不修改）：`serverAPI/docs/backend-api.md`、`serverAPI/packages/api-client/src/client.ts`、`types.ts`、`desktop-oauth.ts`、`serverAPI/packages/client-contracts/src/`。
 >
-> 仓库内现有依据：`internal/server/server.go`（路由）、`internal/server/proto.go`（响应/错误）、`internal/backend/backend.go:912`（capabilities）、`internal/backend/terminal_targets.go:62`（全局数据目录外的独立配置文件模式）、`internal/config/load.go:986`（`GlobalConfigData`）、`desktop/src-tauri/src/pages/agent.rs:2695`（`agent_http_request`）、`desktop/src-tauri/src/common/agent_http.rs:361`（Rust 侧只发 method/path/body）。
+> 仓库内现有依据：`internal/server/server.go`（路由）、`internal/server/proto.go`（响应/错误）、`internal/backend/backend.go:912`（capabilities）、`internal/config/load.go:986`（`GlobalConfigData`）、`desktop/src-tauri/src/pages/agent.rs:2695`（`agent_http_request`）、`desktop/src-tauri/src/common/agent_http.rs:361`（Rust 侧只发 method/path/body）。
 >
 > 审核重点：[§4 API 契约](#4-api-契约需审核) 与 [§11 决策点](#11-需审核的决策点)。
 
@@ -103,9 +103,8 @@
 | 错误统一 `{"message": "..."}`；状态码映射集中在 `handleError` | `internal/proto/proto.go:32`、`internal/server/proto.go:1354-1427` |
 | JSON 字段统一 snake_case；路径段 kebab-case；query 参数 snake_case | `internal/proto/workspace_files.go`、`internal/server/workspace_files.go:60,80` |
 | capability 列表硬编码在 `VersionInfo()` | `internal/backend/backend.go:899-925` |
-| 全局数据目录：`filepath.Dir(config.GlobalConfigData())`；SSH 目标特意放 `terminal-targets.json` 而不是 workspace 配置，避免被提交 | `internal/config/load.go:986`、`internal/backend/terminal_targets.go:59-64` |
-| 配置文件 0600、目录 0700、原子写是既有惯例 | `internal/server/auth.go:75-88`、`internal/backend/terminal_targets.go:66-99` |
-| `terminal` 已有 `local`/`ssh` 两类会话后端；P3 可新增第三种后端复用桌面终端页 | `internal/backend/terminal.go:28-70` |
+| 全局数据目录：`filepath.Dir(config.GlobalConfigData())`；独立配置文件放这里而不是 workspace 配置，避免被提交 | `internal/config/load.go:986` |
+| 配置文件 0600、目录 0700、原子写是既有惯例 | `internal/server/auth.go:75-88` |
 | 桌面端 HTTP 代理只发 `method/path/body`，**不能带自定义头**；错误以 `HTTP <status> <method> <path>: <body>` 文本抛给 JS | `desktop/src-tauri/src/pages/agent.rs:2695-2758`、`desktop/src-tauri/src/common/agent_http.rs:361-391` |
 | 前端错误解析读 `{message}`；能力探测读 `/v1/version.capabilities` | `desktop/src/views/projects/api.js:38-65` |
 
@@ -409,7 +408,7 @@
 
 ### 4.7 capability
 
-`GET /v1/version` 的 `capabilities` 增加 `cloud_v1`。桌面端缺少该 capability 时整页提示“服务端版本过旧”（与终端页同一模式，见 `desktop/src/views/terminal/api.js:14`）。
+`GET /v1/version` 的 `capabilities` 增加 `cloud_v1`。桌面端缺少该 capability 时整页提示“服务端版本过旧”（与项目页能力探测同一模式，见 `desktop/src/views/projects/api.js`）。
 
 ---
 
@@ -417,7 +416,7 @@
 
 ### 5.1 `cloud.json`（唯一持久化）
 
-路径：`filepath.Join(filepath.Dir(config.GlobalConfigData()), "cloud.json")`（与 `terminal-targets.json` 同目录；**绝不读取 workspace 配置**）。
+路径：`filepath.Join(filepath.Dir(config.GlobalConfigData()), "cloud.json")`（全局数据目录；**绝不读取 workspace 配置**）。
 
 ```json
 {
@@ -438,7 +437,7 @@
 
 规则：
 
-- 目录 `0700`、文件 `0600`；写临时文件 + `os.Rename` 原子替换（Windows 下先 `Remove` 旧文件由既有工具兜底，按 `terminal_targets` 同款实现）。
+- 目录 `0700`、文件 `0600`；写临时文件 + `os.Rename` 原子替换（Windows 下先 `Remove` 旧文件由既有工具兜底）。
 - 读取上限 256 KiB；`version != 1` 视为损坏并返回 `ErrNotConfigured`（不猜测迁移）。
 - 损坏/权限不足：记 warn（只记路径与原因），不影响服务端其它功能。
 - 任何接口都不回显 `session.refresh_token`；`status` 只给用户信息与过期时间。
@@ -659,7 +658,7 @@ mux.HandleFunc("GET /v1/cloud/workspaces/{workspace_id}/status", c.handleGetClou
 | **P1 小计** | | **服务端** | **6–8 人日** |
 | C4 | 桌面端 `#/cloud` 视图（登录/列表/创建/详情/工作区/i18n） | 桌面端 | 3–5 人日 |
 | P2（另行审核） | 端口/分享/快照/CLI 应用/救援会话/Git 导入/工作台布局/账号与通知 | 跨端 | 3–5 人日 |
-| P3（另行审核） | Gateway：服务端取票 + `terminal` 通道桥接为现有终端（`kind=cloud`） | 跨端 | 8–12 人日 |
+| P3（另行审核） | Gateway：服务端取票 + `terminal` 通道桥接（需先建立新的终端 UI；原桌面终端已移除） | 跨端 | 8–12 人日 |
 | P4（另行审核） | `rpc`/`upload`/`download`/`search`/`watch` 桥接（云工作区文件浏览/搜索/上传下载） | 跨端 | 6–10 人日 |
 
 ---
@@ -734,8 +733,6 @@ mux.HandleFunc("GET /v1/cloud/workspaces/{workspace_id}/status", c.handleGetClou
 | bearer 鉴权与公开路径 | `internal/server/auth.go:432-461` |
 | capabilities | `internal/backend/backend.go:899-925` |
 | 全局数据目录 | `internal/config/load.go:986-1006` |
-| 独立配置文件先例（权限/校验/原子写） | `internal/backend/terminal_targets.go:59-200` |
-| 终端后端扩展点（P3 参考） | `internal/backend/terminal.go:28-70`、`internal/terminal/` |
 | 桌面 HTTP 代理（无自定义头） | `desktop/src-tauri/src/pages/agent.rs:2695-2758`、`desktop/src-tauri/src/common/agent_http.rs:361-391` |
 | 前端错误/能力探测 | `desktop/src/views/projects/api.js:38-65` |
 | 云契约（只读） | `serverAPI/docs/backend-api.md`、`serverAPI/packages/api-client/src/client.ts`、`types.ts`、`serverAPI/packages/client-contracts/src/cmp.ts` |

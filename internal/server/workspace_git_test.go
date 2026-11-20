@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/tigerAgent/tigerAgent/internal/backend"
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 )
 
@@ -214,116 +213,6 @@ func TestWorkspaceGitNotARepo(t *testing.T) {
 	require.Equal(t, "", diff.Diff)
 }
 
-func TestWorkspaceGitCommandsCatalog(t *testing.T) {
-	h := newE2EHarness(t)
-	code, catalog := getWorkspaceJSON[proto.GitCommandList](t, h, "/v1/workspaces/"+h.workspace.ID+"/git/commands")
-	require.Equal(t, 200, code)
-
-	wantIDs := []string{
-		"status", "log", "show_head", "show_commit", "commit_file_diff", "commit_detail", "branch_list", "remote_list", "tag_list",
-		"diff_stat", "stash_list", "fetch", "pull", "push", "add_all", "add_file",
-		"unstage_file", "unstage_all", "commit", "stash_push", "stash_pop",
-		"switch_branch", "branch_create", "merge", "restore_file", "branch_delete",
-		"reset_soft", "reset_hard", "clean_dry_run", "clean_force",
-	}
-	byID := map[string]proto.GitCommand{}
-	for _, cmd := range catalog.Commands {
-		byID[cmd.ID] = cmd
-	}
-	for _, id := range wantIDs {
-		_, ok := byID[id]
-		require.True(t, ok, "catalog missing %s", id)
-	}
-	require.Equal(t, "read", byID["status"].Group)
-	require.Equal(t, "none", byID["status"].Confirm)
-	require.False(t, byID["status"].Mutates)
-	require.Equal(t, "strong", byID["reset_hard"].Confirm)
-	require.Equal(t, "danger", byID["reset_hard"].Risk)
-	require.True(t, byID["reset_hard"].Mutates)
-	require.Equal(t, 120, byID["fetch"].TimeoutSec)
-	require.True(t, byID["fetch"].Network)
-	require.Len(t, byID["commit"].Params, 1)
-	require.Equal(t, "message", byID["commit"].Params[0].Name)
-	require.Equal(t, "read", byID["show_commit"].Group)
-	require.False(t, byID["show_commit"].Mutates)
-	require.Equal(t, "none", byID["show_commit"].Confirm)
-	require.Len(t, byID["commit_file_diff"].Params, 2)
-	require.Equal(t, "rev", byID["commit_file_diff"].Params[0].Name)
-	require.Equal(t, "path", byID["commit_file_diff"].Params[1].Name)
-	require.Equal(t, "read", byID["commit_detail"].Group)
-	require.False(t, byID["commit_detail"].Mutates)
-	require.Len(t, byID["commit_detail"].Params, 1)
-	require.Equal(t, "rev", byID["commit_detail"].Params[0].Name)
-}
-
-func TestWorkspaceGitExecHTTP(t *testing.T) {
-	requireGit(t)
-	h := newE2EHarness(t)
-	root := h.workspace.Path
-	initGitRepo(t, root)
-	writeTestFile(t, root, "a.txt", "a\n")
-	commitAll(t, root, "init")
-
-	writeTestFile(t, root, "a.txt", "a\nb\n")
-
-	// Read-only command needs no ack and does not mutate.
-	code, result, raw := postGitExec(t, h, proto.GitExecRequest{ID: "status"})
-	require.Equal(t, 200, code, raw)
-	require.Equal(t, 0, result.ExitCode)
-	require.Contains(t, result.Stdout, "a.txt")
-
-	// Commit without ack is rejected.
-	code, _, _ = postGitExec(t, h, proto.GitExecRequest{ID: "commit", Params: map[string]string{"message": "m"}})
-	require.Equal(t, 400, code)
-
-	// Unknown ids and smuggled parameters are rejected.
-	code, _, _ = postGitExec(t, h, proto.GitExecRequest{ID: "rm -rf"})
-	require.Equal(t, 400, code)
-	code, _, _ = postGitExec(t, h, proto.GitExecRequest{ID: "status", Params: map[string]string{"extra": "1"}})
-	require.Equal(t, 400, code)
-
-	// Stage and commit with confirmation.
-	code, _, raw = postGitExec(t, h, proto.GitExecRequest{ID: "add_file", Params: map[string]string{"path": "a.txt"}})
-	require.Equal(t, 200, code, raw)
-	code, result, raw = postGitExec(t, h, proto.GitExecRequest{ID: "commit", Params: map[string]string{"message": "second"}, Ack: "normal"})
-	require.Equal(t, 200, code, raw)
-	require.Equal(t, 0, result.ExitCode, result.Stderr)
-	require.Contains(t, result.Display, `git commit -m second`)
-
-	// A strong command with the wrong ack is rejected, with the right one it
-	// runs (and returns 200 even when git itself refuses).
-	code, _, _ = postGitExec(t, h, proto.GitExecRequest{ID: "reset_hard", Params: map[string]string{"rev": "HEAD"}, Ack: "normal"})
-	require.Equal(t, 400, code)
-	code, result, raw = postGitExec(t, h, proto.GitExecRequest{ID: "reset_hard", Params: map[string]string{"rev": "HEAD"}, Ack: "strong"})
-	require.Equal(t, 200, code, raw)
-	require.Equal(t, 0, result.ExitCode, result.Stderr)
-
-	// Path parameters cannot escape the workspace.
-	code, _, _ = postGitExec(t, h, proto.GitExecRequest{ID: "add_file", Params: map[string]string{"path": "../escape.txt"}})
-	require.Equal(t, 403, code)
-}
-
-func TestWorkspaceGitExecBusy(t *testing.T) {
-	requireGit(t)
-	h := newE2EHarness(t)
-	root := h.workspace.Path
-	initGitRepo(t, root)
-	writeTestFile(t, root, "a.txt", "a\n")
-	commitAll(t, root, "init")
-
-	// Hold the workspace write lock directly, then a mutating command must
-	// report 409 instead of queueing behind it.
-	lock := backend.GitCommandLockForTest(h.backend, h.workspace.ID)
-	lock.Lock()
-	defer lock.Unlock()
-	code, _, raw := postGitExec(t, h, proto.GitExecRequest{ID: "add_all"})
-	require.Equal(t, 409, code, raw)
-	// Read-only commands are not blocked.
-	code, result, raw := postGitExec(t, h, proto.GitExecRequest{ID: "status"})
-	require.Equal(t, 200, code, raw)
-	require.Equal(t, 0, result.ExitCode)
-}
-
 func TestParsePorcelainStatus(t *testing.T) {
 	raw := "R  sub/new.txt\x00sub/old.txt\x00 M sub/deep/a.txt\x00?? sub/c.txt\x00 M other/x.txt\x00!! sub/ignored.bin\x00"
 	entries, truncated := parsePorcelainStatus(raw, "sub/", 10)
@@ -347,7 +236,7 @@ func TestParsePorcelainStatus(t *testing.T) {
 func TestVersionCapabilitiesIncludeWorkspaceAPIs(t *testing.T) {
 	h := newE2EHarness(t)
 	caps := h.backend.VersionInfo().Capabilities
-	for _, want := range []string{"workspace_files", "workspace_git", "workspace_git_exec"} {
+	for _, want := range []string{"workspace_files", "workspace_git"} {
 		found := false
 		for _, c := range caps {
 			if c == want {

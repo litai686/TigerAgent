@@ -12,6 +12,10 @@ import (
 
 const (
 	InitFlagFilename = "init"
+
+	// DefaultWorkDirName is the folder tigerAgent creates under the user's
+	// home directory as the server's default work directory on first start.
+	DefaultWorkDirName = "tiger"
 )
 
 type ProjectInitFlag struct {
@@ -104,15 +108,92 @@ func MarkProjectInitialized(store *ConfigStore) error {
 	if store == nil {
 		return fmt.Errorf("config not loaded")
 	}
-	flagFilePath := filepath.Join(store.Config().Options.DataDirectory, InitFlagFilename)
+	return markDataDirInitialized(store.Config().Options.DataDirectory)
+}
 
+// markDataDirInitialized writes the init flag that makes
+// ProjectNeedsInitialization treat the project as initialized.
+func markDataDirInitialized(dataDir string) error {
+	flagFilePath := filepath.Join(dataDir, InitFlagFilename)
 	file, err := os.Create(flagFilePath)
 	if err != nil {
 		return fmt.Errorf("failed to create init flag file: %w", err)
 	}
-	defer file.Close()
-
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("failed to close init flag file: %w", err)
+	}
 	return nil
+}
+
+// EnsureProjectDataDir creates the project data directory together with the
+// .gitignore that keeps its contents out of git. Workspace creation and
+// default work directory seeding share it so both produce identical data
+// directories.
+func EnsureProjectDataDir(dataDir string) error {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return fmt.Errorf("failed to create data directory: %q %w", dataDir, err)
+	}
+	gitIgnorePath := filepath.Join(dataDir, ".gitignore")
+	if _, err := os.Stat(gitIgnorePath); os.IsNotExist(err) {
+		if err := os.WriteFile(gitIgnorePath, []byte("*\n"), 0o644); err != nil {
+			return fmt.Errorf("failed to create .gitignore file: %q %w", gitIgnorePath, err)
+		}
+	}
+	return nil
+}
+
+// EnsureDefaultWorkDir gives the server a default work directory on first
+// start. When work_directories has never been configured it creates
+// <homeDir>/tiger, prepares the project data directory (.tigerAgent with the
+// init flag, so the project counts as initialized), then seeds
+// work_directories with that path as the single default entry.
+//
+// It returns the created path, or "" when work_directories was already
+// configured. A persisted empty list counts as configured and is left alone:
+// users may clear the list explicitly.
+func EnsureDefaultWorkDir(store *ConfigStore, homeDir string) (string, error) {
+	if store == nil {
+		return "", fmt.Errorf("config not loaded")
+	}
+	if len(store.Config().WorkDirectories) > 0 || store.HasConfigField(ScopeGlobal, "work_directories") {
+		return "", nil
+	}
+	homeDir = strings.TrimSpace(homeDir)
+	if homeDir == "" {
+		return "", fmt.Errorf("cannot resolve the user home directory")
+	}
+
+	dir := filepath.Join(homeDir, DefaultWorkDirName)
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if err := CreateInitializedProjectDir(dir); err != nil {
+		return "", err
+	}
+	dirs := []WorkDirEntry{{Path: dir, IsDefault: true}}
+	err := store.update(ScopeGlobal, func(c *Config) map[string]any {
+		c.WorkDirectories = dirs
+		return map[string]any{"work_directories": dirs}
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to persist default work directory: %w", err)
+	}
+	return dir, nil
+}
+
+// CreateInitializedProjectDir creates dir if needed and initializes it as a
+// tigerAgent project: <dir>/.tigerAgent exists, ignores its own contents in
+// git, and carries the init flag so the project is not flagged as needing
+// initialization.
+func CreateInitializedProjectDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("failed to create work directory %q: %w", dir, err)
+	}
+	dataDir := filepath.Join(dir, defaultDataDirectory)
+	if err := EnsureProjectDataDir(dataDir); err != nil {
+		return err
+	}
+	return markDataDirInitialized(dataDir)
 }
 
 func HasInitialDataConfig(store *ConfigStore) bool {

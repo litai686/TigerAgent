@@ -2,7 +2,6 @@ package backend
 
 import (
 	"context"
-	"sync"
 )
 
 // InsertWorkspaceForTest registers ws with b under its current ID and
@@ -69,18 +68,4 @@ func WorkspaceLiveStreamCountForTest(ws *Workspace) int {
 		}
 	}
 	return n
-}
-
-// GitCommandLockForTest exposes the per-directory write lock so tests can
-// hold it and assert that a concurrent mutating command reports 409.
-func GitCommandLockForTest(b *Backend, workspaceID string) *sync.Mutex {
-	ws, err := b.GetWorkspace(workspaceID)
-	if err != nil {
-		return b.gitCommandLock(workspaceID)
-	}
-	root, err := WorkspaceRoot(ws.Path)
-	if err != nil {
-		root = ws.Path
-	}
-	return b.gitCommandLock(root)
 }

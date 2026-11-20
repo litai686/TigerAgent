@@ -2,12 +2,8 @@ package shell
 
 // BannedCommands is the default deny-list for the agent's bash tool. It lives
 // here (not in internal/agent/tools) so other agent-side executors can share
-// one list without importing the tools package.
-//
-// The desktop terminal deliberately does NOT use it: the terminal exists to
-// install software and start dev servers, so `curl`, `apt`, `systemctl`, `ssh`
-// and friends must work there. Only the agent's bash tool enforces this list.
-// See docs/terminal-management-plan.md (decision D2, revised 2026-11-15).
+// one list without importing the tools package. Only the agent's bash tool
+// enforces this list.
 //
 // The list deliberately covers the highest-blast-radius commands (privilege
 // escalation, package managers, service managers, disk/network configuration,
@@ -91,7 +87,7 @@ var BannedCommands = []string{
 //
 // allowAll mirrors options.bash_allow_all: true returns nil, which disables
 // deny-list enforcement entirely (including the recursive script-dispatch
-// check in run.go). The desktop terminal does not call this at all.
+// check in run.go).
 func DefaultBlockFuncs(allowAll bool) []BlockFunc {
 	if allowAll {
 		return nil

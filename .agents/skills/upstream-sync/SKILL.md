@@ -89,7 +89,7 @@ git apply -3 .adm-sync/<sha>.patch
 | `internal/agent/agent_loop_llm.go` | `parallelSafeTools` 等引用 `AdmAgentInfoToolName/AdmAgentLogsToolName` | 改为 `TigerAgentInfoToolName/TigerAgentLogsToolName` |
 | `internal/agent/coordinator.go` | `TigerAgentInfoTool` 命名、ProjectMemory、桌面端字段 | 手工合并，不覆盖 |
 | `internal/agent/tools/bash.go` | shell denylist、`BashAllowAll` | 手工合并 |
-| `internal/server/*.go` | 本地新增辅助函数（如 `decodeOptionalJSON` 已在 `terminal.go`） | 上游新文件重复声明时删新文件里的那份，保留已有的 |
+| `internal/server/*.go` | 本地新增辅助函数 | 上游新文件重复声明时删新文件里的那份，保留已有的 |
 | `internal/config/config.go` | `example=tigerAgent-config` 等本地文案 | 保留本地文案，只并入新字段 |
 
 合并后全仓库搜一遍残留：`grep -rn "admAgent" internal/ --include="*.go" | grep -v "^Binary"`，

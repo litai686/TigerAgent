@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -230,22 +229,4 @@ func TestWorkspaceFilesDirectoryNotReadable(t *testing.T) {
 	h := newE2EHarness(t)
 	code, _ := getWorkspaceJSON[proto.DirListing](t, h, "/v1/workspaces/"+h.workspace.ID+"/files?path=nope")
 	require.Equal(t, http.StatusBadRequest, code)
-}
-
-func postGitExec(t *testing.T, h *e2eHarness, body proto.GitExecRequest) (int, proto.GitExecResult, string) {
-	t.Helper()
-	payload, err := json.Marshal(body)
-	require.NoError(t, err)
-	resp, err := h.httpSrv.Client().Post(
-		h.httpSrv.URL+"/v1/workspaces/"+h.workspace.ID+"/git/exec",
-		"application/json", bytes.NewReader(payload))
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	var result proto.GitExecResult
-	if resp.StatusCode == http.StatusOK {
-		require.NoError(t, json.Unmarshal(raw, &result), "body: %s", string(raw))
-	}
-	return resp.StatusCode, result, string(raw)
 }

@@ -302,25 +302,10 @@ type Options struct {
 	// Each checkpoint is one full-working-tree commit, so a larger window grows
 	// .git faster. 0 uses the built-in default (10); values above 100 clamp.
 	UndoCheckpoints int `json:"undo_checkpoints,omitempty" jsonschema:"description=Number of per-turn undo snapshots kept per session (file-level undo reach). 0 uses the default of 10; values above 100 are clamped. Each snapshot is a full working-tree git commit, so larger values grow .git faster.,default=10"`
-	// TerminalEnabled controls the desktop "终端" tab and the
-	// /v1/workspaces/{id}/terminals + /shell-jobs endpoints. Unlike the bash
-	// tool there is no per-command permission prompt: the human typing at the
-	// terminal is the approver. It stays on by default because a bearer-token
-	// holder can already drive the agent's bash tool (and approve its own
-	// prompts); turn it off on hardened deployments.
-	TerminalEnabled *bool `json:"terminal_enabled,omitempty" jsonschema:"description=Enable the desktop terminal tab (server-side shell sessions with no per-command permission prompt). Default true,default=true"`
 	// Server configures transport security for server mode. It only applies
 	// to tcp:// listeners; unix sockets and Windows named pipes rely on OS
 	// permissions and stay plaintext.
 	Server *ServerOptions `json:"server,omitempty" jsonschema:"description=Transport security for server mode (tcp:// only): TLS 1.3 with SPKI pinning and a bearer token"`
-}
-
-// TerminalEnabled reports options.terminal_enabled with its default (true).
-func (c *Config) TerminalEnabled() bool {
-	if c == nil || c.Options == nil || c.Options.TerminalEnabled == nil {
-		return true
-	}
-	return *c.Options.TerminalEnabled
 }
 
 // ServerOptions controls TLS and token authentication for server mode.

@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 	"github.com/tigerAgent/tigerAgent/internal/config"
+	"github.com/tigerAgent/tigerAgent/internal/home"
 	tigerlog "github.com/tigerAgent/tigerAgent/internal/log"
 	"github.com/tigerAgent/tigerAgent/internal/server"
 )
@@ -77,6 +78,16 @@ func runServer(cmd *cobra.Command) error {
 		tigerlog.Setup(logFile, debug, os.Stderr)
 	} else {
 		tigerlog.Setup(logFile, debug)
+	}
+
+	// First start: give the server a usable default work directory
+	// (~/tiger) so the desktop can create a workspace there instead of
+	// falling back to the process cwd. Existing work_directories are
+	// never touched.
+	if dir, err := config.EnsureDefaultWorkDir(cfg, home.Dir()); err != nil {
+		slog.Warn("Failed to prepare default work directory", "error", err)
+	} else if dir != "" {
+		slog.Info("Created default work directory", "path", dir)
 	}
 
 	srv := server.NewServer(cfg, hostURL.Scheme, hostURL.Host)

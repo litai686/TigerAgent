@@ -18,7 +18,6 @@
 | `internal/agent/` | LLM 回合循环、工具（`tools/`，含 `mcp/`）、压缩、决策模式、提示词 |
 | `internal/server/` | Unix socket / Windows named pipe 上的 HTTP API 与事件流（权威接口见 `docs/server-api.md`） |
 | `internal/backend/`、`internal/app/` | 应用生命周期、workspace / session 装配 |
-| `internal/terminal/` | 桌面端「终端」的服务端会话：交互 PTY（内置目标 `local` 用 go-pty 在服务端主机开 shell；`transport=ssh` 时服务端 SSH 到目标机 PTY）；输出环形缓冲、控制权租约、断开回收；HTTP 入口在 `internal/server/terminal.go`，SSH 目标机配置在全局数据目录 `terminal-targets.json`（契约见 `docs/server-api.md` §13） |
 | `internal/config/`、`internal/db/`、`internal/session/` | 配置、持久化、会话存储 |
 | `internal/skills/` | skill 系统与内置 skill（`builtin/`，嵌入二进制） |
 | `desktop/` | Tauri 桌面端；其 `src/`（前端）、`src-tauri/`（Rust）、`doc/`（桌面端文档）；另有服务端一键部署脚本 `install-server.sh` |
@@ -74,8 +73,7 @@
 | [`docs/tcp-tls-ecdsa.md`](docs/tcp-tls-ecdsa.md) | TCP + TLS（ECDSA P-256）传输方案；客户端连接、管理界面与安全约束 |
 | [`docs/desktop-server-settings.md`](docs/desktop-server-settings.md) | 桌面端纯 UI 化：配置（代理 / vision / provider / MCP / 工作目录）全部落到服务端的设计与实施状态；改 `pages/agent.rs`、`pages/settings.rs`、`internal/backend/settings.go`、`internal/server/settings.go` 前读 |
 | [`docs/hooks/README.md`](docs/hooks/README.md) | hooks 机制（`PreToolUse` 等）、示例与扩展规划（`FUTURE.md`）；关联 `internal/hooks/` |
-| [`docs/project-management-plan.md`](docs/project-management-plan.md) | 桌面端「项目管理」标签页与服务端文件/Git 接口（workspace 相对路径、status/diff、受控 Git 命令目录/执行、capability）；改 `internal/server/workspace_*.go`、`internal/backend/git_commands.go`、`desktop/src/views/projects*` 前读 |
-| [`docs/terminal-management-plan.md`](docs/terminal-management-plan.md) | 桌面端「终端」标签页与服务端交互终端 / 后台作业接口（**C 方案 P1 已落地，非交互命令控制台已移除**）：`internal/terminal`（本机/SSH 交互 PTY）、`/terminals`、`/terminal-targets`、`/shell-jobs`、`terminal_v1` / `terminal_ssh_v1`、`terminal-targets.json`、`options.terminal_enabled`；动这两端前先读 |
+| [`docs/project-management-plan.md`](docs/project-management-plan.md) | 桌面端「项目管理」标签页与服务端文件/Git 接口（workspace 相对路径、status/diff、capability）；改 `internal/server/workspace_*.go`、`desktop/src/views/projects*` 前读 |
 | [`docs/cloud-integration-plan.md`](docs/cloud-integration-plan.md) | 云服务器 API（`serverAPI/`）对接方案（**设计稿，待审核**）：服务端新增 `internal/cloud` 作为云 `/api/v1` 唯一客户端，对内暴露 `/v1/cloud/*`、capability `cloud_v1`、`cloud.json` 会话存储；改 `internal/server/cloud.go`、`internal/backend/cloud.go`、`internal/cloud/` 或桌面端「云电脑」视图前先读 |
 
 ## 桌面端
