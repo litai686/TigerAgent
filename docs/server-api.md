@@ -444,6 +444,8 @@ GET /v1/workspaces/{id}/events?client_id={client_id}
 GET /v1/workspaces/{id}/sessions
 ```
 
+**查询参数**（分页，可选）：`limit`（页大小，缺省 0 = 全量）、`offset`（页偏移，按 `updated_at DESC`）。分页时返回一页；返回数小于 `limit` 即已到底。不带参数与旧版一致（全量）。
+
 **响应** `200 OK`：`Session[]`
 
 ```json
@@ -567,6 +569,8 @@ GET /v1/workspaces/{id}/sessions/{sid}/history
 ```
 GET /v1/workspaces/{id}/sessions/{sid}/messages
 ```
+
+**查询参数**（分页，可选）：`limit`（页大小，缺省 0 = 全量）、`before`（消息 ID 游标，仅返回严格早于该消息的最多 `limit` 条，升序）。`?limit=N` 返回最近 N 条；返回数小于 `limit` 即已到底；游标不存在时退化为「最近 N 条」（调用方按 id 去重）。不带参数与旧版一致（全量升序）。
 
 **响应** `200 OK`：`Message[]`
 

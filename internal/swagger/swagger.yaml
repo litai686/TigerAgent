@@ -2381,6 +2381,14 @@ paths:
         name: id
         required: true
         type: string
+      - description: Page size; 0 (default) returns all sessions
+        in: query
+        name: limit
+        type: integer
+      - description: Page offset (updated_at DESC); only used with limit
+        in: query
+        name: offset
+        type: integer
       produces:
       - application/json
       responses:
@@ -2615,6 +2623,14 @@ paths:
         in: path
         name: sid
         required: true
+        type: string
+      - description: Page size; 0 (default) returns all messages
+        in: query
+        name: limit
+        type: integer
+      - description: 'Message ID cursor: return messages older than this message'
+        in: query
+        name: before
         type: string
       produces:
       - application/json

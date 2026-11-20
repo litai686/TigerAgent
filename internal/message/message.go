@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -49,6 +50,8 @@ type Service interface {
 	Update(ctx context.Context, message Message) error
 	Get(ctx context.Context, id string) (Message, error)
 	List(ctx context.Context, sessionID string) ([]Message, error)
+	ListLast(ctx context.Context, sessionID string, limit int) ([]Message, error)
+	ListBefore(ctx context.Context, sessionID, beforeID string, limit int) ([]Message, error)
 	ListUserMessages(ctx context.Context, sessionID string) ([]Message, error)
 	ListAllUserMessages(ctx context.Context) ([]Message, error)
 	Delete(ctx context.Context, id string) error
@@ -480,6 +483,60 @@ func (s *service) List(ctx context.Context, sessionID string) ([]Message, error)
 		if err != nil {
 			return nil, err
 		}
+	}
+	return messages, nil
+}
+
+// ListLast returns the most recent `limit` messages for a session in
+// ascending order (same ordering as List). Intended for paginated UIs
+// that load the tail of a long session first.
+func (s *service) ListLast(ctx context.Context, sessionID string, limit int) ([]Message, error) {
+	dbMessages, err := s.q.ListMessagesBySessionLast(ctx, db.ListMessagesBySessionLastParams{
+		SessionID: sessionID,
+		Limit:     int64(limit),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.fromDBItemsReversed(dbMessages)
+}
+
+// ListBefore returns up to `limit` messages strictly older than the
+// message identified by beforeID, in ascending order. When beforeID no
+// longer exists (e.g. the anchor message was deleted by undo) it falls
+// back to ListLast, which may overlap messages the caller already
+// holds; callers dedupe by ID.
+func (s *service) ListBefore(ctx context.Context, sessionID, beforeID string, limit int) ([]Message, error) {
+	if beforeID == "" {
+		return s.ListLast(ctx, sessionID, limit)
+	}
+	if _, err := s.q.GetMessage(ctx, beforeID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return s.ListLast(ctx, sessionID, limit)
+		}
+		return nil, err
+	}
+	dbMessages, err := s.q.ListMessagesBySessionBefore(ctx, db.ListMessagesBySessionBeforeParams{
+		SessionID: sessionID,
+		ID:        beforeID,
+		Limit:     int64(limit),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.fromDBItemsReversed(dbMessages)
+}
+
+// fromDBItemsReversed converts a descending-ordered DB page into
+// ascending-order Messages.
+func (s *service) fromDBItemsReversed(dbMessages []db.Message) ([]Message, error) {
+	messages := make([]Message, len(dbMessages))
+	for i, dbMessage := range dbMessages {
+		msg, err := s.fromDBItem(dbMessage)
+		if err != nil {
+			return nil, err
+		}
+		messages[len(dbMessages)-1-i] = msg
 	}
 	return messages, nil
 }
