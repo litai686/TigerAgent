@@ -3,9 +3,14 @@ package managed
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/admAgent/admAgent/internal/lock"
 )
 
 func TestCatalogIsValid(t *testing.T) {
@@ -175,4 +180,109 @@ func TestUninstallActiveWithPreviousRejected(t *testing.T) {
 	if _, _, err := m.Uninstall(context.Background(), UninstallRequest{Name: "vtsls", Version: "0.3.0", Confirm: true}); err == nil {
 		t.Fatal("expected uninstall of active version to be rejected")
 	}
+}
+
+// 回归锁定：HTTP 侧 202 返回后 r.Context() 立即取消，安装 job 不得被连带取消
+//（历史 bug：job ctx 派生自请求 ctx，表现为「修复失败：canceled」）。
+// 用预持锁把 job 卡在 lock 阶段，取消请求 ctx 后 job 必须仍在运行，
+// 释放锁后继续跑到终态（fake npm 失败 → install_failed），全程不触网。
+func TestInstallJobDetachedFromRequestContext(t *testing.T) {
+	m := New(t.TempDir())
+	m.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	// 预置托管 node 二进制，避免 ensureNodeRuntime 走网络下载
+	bin := nodeBinary(filepath.Join(m.root, "runtime", "node", managedNodeVersion))
+	if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.runCmd = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "adm-agent-no-such-command")
+	}
+
+	release, err := lock.File(context.Background(), filepath.Join(m.root, ".locks", "jsonls.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	_, job, err := m.Fix(reqCtx, FixRequest{Name: "jsonls", Action: "install_server", Confirm: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job == nil {
+		t.Fatal("no job")
+	}
+	cancelReq()
+	time.Sleep(300 * time.Millisecond)
+	info, ok := m.Job(job.JobID)
+	if !ok {
+		t.Fatal("job vanished")
+	}
+	if info.Status == JobCanceled {
+		t.Fatal("job must not be canceled by the HTTP request context")
+	}
+	release()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		info, _ = m.Job(job.JobID)
+		if info.Status == JobFailed || info.Status == JobSucceeded || info.Status == JobCanceled {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if info.Status != JobFailed || info.Reason != "install_failed" {
+		t.Fatalf("status=%s reason=%s, want failed/install_failed", info.Status, info.Reason)
+	}
+}
+
+// 回归锁定：npm 首次失败（非取消）后必须用镜像 registry 重试一次，重试成功即整体成功。
+func TestNpmInstallRetriesWithMirror(t *testing.T) {
+	m := New(t.TempDir())
+	var calls [][]string
+	m.runCmd = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		calls = append(calls, append([]string{name}, args...))
+		if len(calls) == 1 {
+			return exec.CommandContext(ctx, "adm-agent-no-such-command")
+		}
+		return exitZeroCmd(ctx)
+	}
+	job := newJob("jsonls", "server", "install_server", "4.10.0")
+	if err := m.npmInstall(job, context.Background(), t.TempDir(), "pkg@1.0.0"); err != nil {
+		t.Fatalf("npmInstall should succeed via mirror retry: %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("want 2 attempts, got %d", len(calls))
+	}
+	joined := strings.Join(calls[1], " ")
+	if !strings.Contains(joined, "--registry "+npmMirrorRegistry) {
+		t.Fatalf("retry attempt missing mirror registry: %v", calls[1])
+	}
+}
+
+// 回归锁定：job ctx 已取消时不得触发镜像重试（取消不是网络故障）。
+func TestNpmInstallNoRetryAfterCancel(t *testing.T) {
+	m := New(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	m.runCmd = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		calls++
+		return exec.CommandContext(ctx, "adm-agent-no-such-command")
+	}
+	job := newJob("jsonls", "server", "install_server", "4.10.0")
+	if err := m.npmInstall(job, ctx, t.TempDir(), "pkg@1.0.0"); err == nil {
+		t.Fatal("want error from canceled install")
+	}
+	if calls != 1 {
+		t.Fatalf("canceled job must not retry, calls=%d", calls)
+	}
+}
+
+func exitZeroCmd(ctx context.Context) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		return exec.CommandContext(ctx, "cmd", "/c", "exit", "0")
+	}
+	return exec.CommandContext(ctx, "true")
 }

@@ -31,6 +31,14 @@ var ErrInvalidVersion = errors.New("version is not installed")
 
 const planTTL = 5 * time.Minute
 
+// 公共镜像：首次安装走用户自己的配置（.npmrc / pip.conf / env），
+// 失败后才回退到镜像重试一次，救活 registry.npmjs.org / pypi.org
+// 连接不稳定的机器；镜像对海外用户同样可用，只是非首选。
+const (
+	npmMirrorRegistry = "https://registry.npmmirror.com"
+	pipMirrorIndex   = "https://pypi.tuna.tsinghua.edu.cn/simple"
+)
+
 // Install starts (or previews) a server installation.
 func (m *Manager) Install(ctx context.Context, req InstallRequest) (*Plan, *JobInfo, error) {
 	target := strings.ToLower(strings.TrimSpace(req.Target))
@@ -177,7 +185,9 @@ func (m *Manager) startInstallJob(ctx context.Context, mf Manifest, action, vers
 		return nil, conflict
 	}
 	job := newJob(mf.Name, "server", action, version)
-	jobCtx, cancel := context.WithCancel(ctx)
+	// job 必须脱离调用方的请求 ctx：HTTP 侧 202 返回后 r.Context() 立即取消，
+	// 派生 ctx 会让后台安装立刻变成 canceled。取消只走显式的 CancelJob。
+	jobCtx, cancel := context.WithCancel(context.Background())
 	job.setCancel(cancel)
 	m.registerJob(job)
 	id := job.info.JobID
@@ -195,7 +205,7 @@ func (m *Manager) startRollbackJob(ctx context.Context, mf Manifest, version str
 		return nil, conflict
 	}
 	job := newJob(mf.Name, "server", "rollback", version)
-	jobCtx, cancel := context.WithCancel(ctx)
+	jobCtx, cancel := context.WithCancel(context.Background())
 	job.setCancel(cancel)
 	m.registerJob(job)
 	id := job.info.JobID
@@ -213,7 +223,7 @@ func (m *Manager) startUninstallJob(ctx context.Context, mf Manifest, version st
 		return nil, conflict
 	}
 	job := newJob(mf.Name, "server", "uninstall", version)
-	jobCtx, cancel := context.WithCancel(ctx)
+	jobCtx, cancel := context.WithCancel(context.Background())
 	job.setCancel(cancel)
 	m.registerJob(job)
 	id := job.info.JobID
@@ -364,10 +374,7 @@ func (m *Manager) installServer(ctx context.Context, job *Job, mf Manifest, vers
 
 	switch mf.Package.Registry {
 	case "npm":
-		job.setPhase("install", 20, "installing "+mf.Package.Name)
-		if _, err := m.run(job, ctx, tmp, nil, "npm", "install", "--prefix", tmp,
-			"--no-audit", "--no-fund", "--omit=dev", "--ignore-scripts",
-			mf.Package.Name+"@"+version); err != nil {
+		if err := m.npmInstall(job, ctx, tmp, mf.Package.Name+"@"+version); err != nil {
 			return ServerState{}, err
 		}
 		rel, err := nodeEntry(tmp, mf.Package.Name, mf.Package.Bin)
@@ -425,9 +432,7 @@ func (m *Manager) installServer(ctx context.Context, job *Job, mf Manifest, vers
 			rollback()
 			return ServerState{}, fmt.Errorf("virtualenv python not found")
 		}
-		job.setPhase("install", 45, "installing "+mf.Package.Name)
-		if _, err := m.run(job, ctx, target, nil, python, "-m", "pip", "install",
-			"--disable-pip-version-check", "--no-input", mf.Package.Name+"=="+version); err != nil {
+		if err := m.pipInstall(job, ctx, target, python, mf.Package.Name+"=="+version); err != nil {
 			rollback()
 			return ServerState{}, err
 		}
@@ -497,6 +502,44 @@ func (m *Manager) run(job *Job, ctx context.Context, dir string, extraEnv []stri
 		return text, fmt.Errorf("%s failed: %w", name, err)
 	}
 	return text, nil
+}
+
+// npmInstall 安装 npm 包：首次尊重用户自己的 npm 配置，失败（且非 job 被取消）
+// 时用公共镜像重试一次。两次都失败时返回首次的错误——它是用户配置环境的
+// 真实报错，镜像重试的错误只会引入镜像域名噪音。
+func (m *Manager) npmInstall(job *Job, ctx context.Context, dir, spec string) error {
+	job.setPhase("install", 20, "installing "+spec)
+	base := []string{"install", "--prefix", dir, "--no-audit", "--no-fund", "--omit=dev", "--ignore-scripts"}
+	_, firstErr := m.run(job, ctx, dir, nil, "npm", append(append([]string(nil), base...), spec)...)
+	if firstErr == nil {
+		return nil
+	}
+	if ctx.Err() != nil || errors.Is(firstErr, context.Canceled) {
+		return firstErr
+	}
+	job.setPhase("retry", 30, "retrying via mirror "+npmMirrorRegistry)
+	if _, err := m.run(job, ctx, dir, nil, "npm", append(append(append([]string(nil), base...), "--registry", npmMirrorRegistry), spec)...); err != nil {
+		return firstErr
+	}
+	return nil
+}
+
+// pipInstall 安装 PyPI 包，镜像回退策略同 npmInstall。
+func (m *Manager) pipInstall(job *Job, ctx context.Context, dir, python, spec string) error {
+	job.setPhase("install", 45, "installing "+spec)
+	base := []string{"-m", "pip", "install", "--disable-pip-version-check", "--no-input"}
+	_, firstErr := m.run(job, ctx, dir, nil, python, append(append([]string(nil), base...), spec)...)
+	if firstErr == nil {
+		return nil
+	}
+	if ctx.Err() != nil || errors.Is(firstErr, context.Canceled) {
+		return firstErr
+	}
+	job.setPhase("retry", 55, "retrying via mirror "+pipMirrorIndex)
+	if _, err := m.run(job, ctx, dir, nil, python, append(append(append([]string(nil), base...), "-i", pipMirrorIndex), spec)...); err != nil {
+		return firstErr
+	}
+	return nil
 }
 
 func nodeEntry(prefix, pkg, bin string) (string, error) {
