@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -249,6 +250,84 @@ func (c *controllerV1) handleGetWorkspaceFileContent(w http.ResponseWriter, r *h
 	}
 	result.Content = string(data)
 	jsonEncode(w, result)
+}
+
+// handleGetWorkspaceFileRaw streams one workspace file as-is with an
+// attachment disposition, backing the desktop client's "download to local"
+// action. Unlike files/content there is no size cap and no UTF-8 check:
+// the bytes must arrive intact, including binary and oversized files.
+//
+//	@Summary		Download workspace file
+//	@Description	Raw file bytes as an attachment (no size cap, binary-safe).
+//	@Tags			files
+//	@Produce		octet-stream
+//	@Param			id		path	string	true	"Workspace ID"
+//	@Param			path	query	string	true	"Workspace relative file path"
+//	@Success		200		{string}	string
+//	@Failure		400		{object}	proto.Error
+//	@Failure		403		{object}	proto.Error
+//	@Failure		404		{object}	proto.Error
+//	@Router			/workspaces/{id}/files/raw [get]
+func (c *controllerV1) handleGetWorkspaceFileRaw(w http.ResponseWriter, r *http.Request) {
+	ws, err := c.backend.GetWorkspace(r.PathValue("id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	relPath := r.URL.Query().Get("path")
+	if strings.TrimSpace(relPath) == "" {
+		jsonError(w, http.StatusBadRequest, "缺少 path 参数")
+		return
+	}
+	root, err := backend.WorkspaceRoot(ws.Path)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "无法解析项目目录: "+err.Error())
+		return
+	}
+	cleaned, err := backend.CleanWorkspaceRel(relPath)
+	if err != nil {
+		jsonError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	abs, err := backend.ResolveWorkspacePath(root, cleaned)
+	if err != nil {
+		jsonError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			jsonError(w, http.StatusNotFound, "文件不存在")
+			return
+		}
+		jsonError(w, http.StatusBadRequest, "读取文件失败: "+err.Error())
+		return
+	}
+	if info.IsDir() {
+		jsonError(w, http.StatusBadRequest, "目标是目录")
+		return
+	}
+	file, err := os.Open(abs)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "读取文件失败: "+err.Error())
+		return
+	}
+	defer file.Close()
+
+	// cleaned is a slash-separated logical path; strip characters that
+	// would break the quoted header value.
+	name := strings.Map(func(r rune) rune {
+		if r == '"' || r == '\\' || r < 0x20 {
+			return -1
+		}
+		return r
+	}, path.Base(cleaned))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, file)
 }
 
 // validUTF8Prefix trims a byte slice that was cut in the middle of a

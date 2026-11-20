@@ -186,6 +186,46 @@ func TestWorkspaceFilesUnknownWorkspace(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, code)
 }
 
+// getWorkspaceRaw issues a GET and returns (status, headers, body bytes).
+func getWorkspaceRaw(t *testing.T, h *e2eHarness, path string) (int, http.Header, []byte) {
+	t.Helper()
+	resp, err := h.httpSrv.Client().Get(h.httpSrv.URL + path)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, resp.Header, body
+}
+
+func TestWorkspaceFileRaw(t *testing.T) {
+	h := newE2EHarness(t)
+	root := h.workspace.Path
+	bin := "abc\xff\xfedef\x00tail"
+	writeTestFile(t, root, "bin.dat", bin)
+	writeTestFile(t, root, "sub/note.txt", "hello")
+
+	code, header, body := getWorkspaceRaw(t, h, "/v1/workspaces/"+h.workspace.ID+"/files/raw?path="+url.QueryEscape("sub/note.txt"))
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "hello", string(body))
+	require.Equal(t, `attachment; filename="note.txt"`, header.Get("Content-Disposition"))
+	require.Equal(t, "application/octet-stream", header.Get("Content-Type"))
+
+	// Binary files download intact (files/content would refuse them).
+	_, _, body = getWorkspaceRaw(t, h, "/v1/workspaces/"+h.workspace.ID+"/files/raw?path=bin.dat")
+	require.Equal(t, bin, string(body))
+
+	code, _, _ = getWorkspaceRaw(t, h, "/v1/workspaces/"+h.workspace.ID+"/files/raw?path="+url.QueryEscape("sub"))
+	require.Equal(t, http.StatusBadRequest, code)
+	code, _, _ = getWorkspaceRaw(t, h, "/v1/workspaces/"+h.workspace.ID+"/files/raw?path=missing.txt")
+	require.Equal(t, http.StatusNotFound, code)
+	code, _, _ = getWorkspaceRaw(t, h, "/v1/workspaces/"+h.workspace.ID+"/files/raw")
+	require.Equal(t, http.StatusBadRequest, code)
+	code, _, _ = getWorkspaceRaw(t, h, "/v1/workspaces/"+h.workspace.ID+"/files/raw?path="+url.QueryEscape(".git/config"))
+	require.Equal(t, http.StatusForbidden, code)
+	code, _, _ = getWorkspaceRaw(t, h, "/v1/workspaces/"+h.workspace.ID+"/files/raw?path="+url.QueryEscape("../"))
+	require.Equal(t, http.StatusForbidden, code)
+}
+
 func TestWorkspaceFilesDirectoryNotReadable(t *testing.T) {
 	h := newE2EHarness(t)
 	code, _ := getWorkspaceJSON[proto.DirListing](t, h, "/v1/workspaces/"+h.workspace.ID+"/files?path=nope")

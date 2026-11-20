@@ -4,6 +4,8 @@
 >
 > 后续变更（2026-11-14）：项目管理视图已移除 `Git 命令` 面板，右侧 TAB 收敛为 `预览 / 差异`，默认显示源文件内容（差异 TAB 仅对有 Git 变更的文件出现）；受控执行能力只保留在源码管理视图。主题文档见 [`desktop/doc/frontend-architecture.md`](../desktop/doc/frontend-architecture.md)。
 >
+> 后续变更（2026-11-20）：新增文件下载到本机——服务端 `GET /v1/workspaces/{id}/files/raw`（原始字节、无大小上限，契约见 [`docs/server-api.md`](server-api.md) §12.2.1），桌面端「预览」旁新增「下载」按钮与文件树右键「下载到本地」（Rust `download_workspace_file` 先弹保存对话框再流式传输，按 `workspace-download-progress` 事件在按钮上显示百分比进度）；项目管理视图空白区禁用浏览器默认右键菜单。
+>
 > 范围：**跨端**。桌面端（`desktop/src/`）新增视图与底部 TAB；服务端（仓库根 `internal/`）新增只读文件/Git 查询接口 + **受控 Git 命令执行接口**（白名单 + 结构化参数）。
 > 仓库约定：`internal/`（Agent 源码）当前为**只读**，服务端改动需先审核再实施（`desktop/doc/conventions.md` 第一条）。
 > 审核时请重点看 [§12 需审核的决策点](#12-需审核的决策点) 与 [§4 服务端 API](#4-服务端-api需审核)。

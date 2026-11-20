@@ -287,6 +287,7 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("GET /v1/workspaces/{id}/git-info", c.handleGetWorkspaceGitInfo)
 	mux.HandleFunc("GET /v1/workspaces/{id}/files", c.handleGetWorkspaceFiles)
 	mux.HandleFunc("GET /v1/workspaces/{id}/files/content", c.handleGetWorkspaceFileContent)
+	mux.HandleFunc("GET /v1/workspaces/{id}/files/raw", c.handleGetWorkspaceFileRaw)
 	mux.HandleFunc("GET /v1/workspaces/{id}/git/status", c.handleGetWorkspaceGitStatus)
 	mux.HandleFunc("GET /v1/workspaces/{id}/git/diff", c.handleGetWorkspaceGitDiff)
 	mux.HandleFunc("GET /v1/workspaces/{id}/git/commands", c.handleGetWorkspaceGitCommands)
