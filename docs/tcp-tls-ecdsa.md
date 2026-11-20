@@ -154,7 +154,7 @@ tigerAgent://[host][:port]?fp=<sha256:…>&token=<…>
 
 - 由服务端生成：启动时打印到 **stderr**（不写入日志文件），或 `tigerAgent --print-connection` 重新打印。
 - 值为 `host:port`、`sha256:`+base64url、base64url，均为安全字符，**不做百分号编码**；Go 与 Rust 用同一格式手工拼接/解析。
-- **端口可省略**：省略时默认 443，适用于域名 / 反向代理 / 隧道预览域名部署（如 `tigerAgent://8000-xxx.preview.example.com?fp=…&token=…`）；此时客户端直连 443，要求代理**透传 TCP/TLS**（代理终止 TLS 会使 pin 校验失败），由代理转发到服务端实际监听端口。
+- **端口可省略**：省略时默认 443，适用于域名 / 反向代理 / 隧道预览域名部署（如 `tigerAgent://8000-xxx.preview.example.com?fp=…&token=…`）。代理可**透传 TCP/TLS**（端到端 pin 生效），也可**终止 TLS**：桌面端会改用公共根证书 + 主机名校验代理证书，pin 只用于直连，身份最终由 Bearer token 证明（见 §7.6）。
 - 监听 host 留空 / `0.0.0.0` / `::` 时，打印的 host 取本机第一个非环回 IPv4（没有则 `127.0.0.1`），需要公网/域名时手动替换 host 部分。
 - 连接串含 token，**不要**做二维码、贴到公开渠道或写进日志。
 
@@ -282,6 +282,15 @@ tigerAgent --host tcp://:18471 --tls=off --allow-plaintext-tcp
 ### 7.5 本地传输
 
 `unix` / `npipe` 依赖 OS 权限，不启用 TLS 与 token（`AuthMode()` 返回 `none`）。
+
+### 7.6 反向代理终止 TLS（桌面端）
+
+域名 / 隧道预览域名（如 `tigerAgent://8000-xxx.preview.example.com?fp=…&token=…`）由代理在边缘终止 TLS 时，客户端看到的是代理证书，端到端 pin 不可能命中。桌面端（`desktop/`）的处理：
+
+- 先按 `fp` 做 pin 握手；失败且代理证书能被**公共根证书**验过主机名时，改用标准 HTTPS 信任模型重连（TLS 1.3 + `webpki-roots` + 主机名校验），`fp` 在该拓扑下不参与校验，身份由 Bearer token 证明。
+- 直连自签服务端的错误 `fp` 仍然硬失败：自签证书不在公共根信任库，回退必然失败，错误信息会同时给出 pin 与代理校验两段原因。
+- 该模式等价于普通 HTTPS：代理运营商可见明文并可能篡改流量；需要端到端 pin 时请让代理**透传 TCP/TLS**（如 frp / nginx stream）。Go 客户端（`internal/client`）仍只支持 pin 模式。
+- 客户端带真实 `Host`（连接串 host[:port]），代理按域名做虚拟主机路由时依赖它。
 
 ---
 

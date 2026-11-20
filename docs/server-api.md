@@ -95,7 +95,7 @@ Authorization: Bearer <token>
 tigerAgent://192.168.1.20:18471?fp=sha256:…&token=…
 ```
 
-客户端解析格式为 `tigerAgent://[host][:port]?fp=…&token=…`：省略端口时默认 443，适用于域名 / 反向代理部署（如 `tigerAgent://8000-xxx.preview.example.com?fp=…&token=…`，要求代理透传 TCP/TLS）。
+客户端解析格式为 `tigerAgent://[host][:port]?fp=…&token=…`：省略端口时默认 443，适用于域名 / 反向代理部署（如 `tigerAgent://8000-xxx.preview.example.com?fp=…&token=…`）。代理可透传 TCP/TLS（端到端 pin 生效），也可终止 TLS：桌面端会改用公共根证书校验代理证书，pin 只用于直连，身份由 Bearer token 证明。
 
 可用 `tigerAgent --print-connection` 重新打印，`tigerAgent --rotate-token` 轮换全部 token（打印新连接串后退出，运行中的服务端 1 秒内重新加载）。
 
