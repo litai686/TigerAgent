@@ -13,7 +13,6 @@ import (
 	mcptools "github.com/tigerAgent/tigerAgent/internal/agent/tools/mcp"
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	"github.com/tigerAgent/tigerAgent/internal/history"
-	"github.com/tigerAgent/tigerAgent/internal/lsp"
 	"github.com/tigerAgent/tigerAgent/internal/message"
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 	"github.com/tigerAgent/tigerAgent/internal/proto"
@@ -70,36 +69,6 @@ type ConnectionEvent struct {
 	// recovery attempts. The loop keeps retrying regardless; the UI
 	// should escalate from a transient notice to a persistent error.
 	Stuck bool
-}
-
-// LSPClientInfo holds information about an LSP client's state. This is
-// the frontend-facing type; implementations translate from the
-// underlying app or proto representation.
-type LSPClientInfo struct {
-	Name            string
-	State           lsp.ServerState
-	Error           error
-	ErrorType       string
-	DiagnosticCount int
-	ConnectedAt     time.Time
-}
-
-// LSPEventType represents the type of LSP event.
-type LSPEventType string
-
-const (
-	LSPEventStateChanged       LSPEventType = "state_changed"
-	LSPEventDiagnosticsChanged LSPEventType = "diagnostics_changed"
-)
-
-// LSPEvent represents an LSP event forwarded to the TUI.
-type LSPEvent struct {
-	Type            LSPEventType
-	Name            string
-	State           lsp.ServerState
-	Error           error
-	ErrorType       string
-	DiagnosticCount int
 }
 
 // AgentModel holds the model information exposed to the UI.
@@ -171,12 +140,6 @@ type Workspace interface {
 
 	// History
 	ListSessionHistory(ctx context.Context, sessionID string) ([]history.File, error)
-
-	// LSP
-	LSPStart(ctx context.Context, path string)
-	LSPStopAll(ctx context.Context)
-	LSPGetStates() map[string]LSPClientInfo
-	LSPGetDiagnosticCounts(name string) lsp.DiagnosticCounts
 
 	// Config (read-only data)
 	Config() *config.Config

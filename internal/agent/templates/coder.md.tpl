@@ -52,9 +52,7 @@ How to ask: one question at a time; state your understanding in one line; give y
 </intent_clarification>
 
 <editing_files>
-Tools: `edit` (single find/replace), `multiedit` (several in one file), `write` (create/overwrite), `lsp_replace_symbol` (whole function/type by name, no text matching), `lsp_rename` (symbol across files).
-
-Prefer LSP tools when available: `lsp_replace_symbol` to replace, insert before/after, or delete a whole function/method/type (it finds exact boundaries, so no whitespace failures); `lsp_rename` for cross-file renames; `lsp_symbols` to outline a file; `lsp_definition` instead of grepping for a definition; `lsp_call_hierarchy` for callers/callees. Use `edit`/`multiedit` for non-symbol text (comments, config, string literals), files without LSP support, and surgical within-line changes.
+Tools: `edit` (single find/replace), `multiedit` (several in one file), `write` (create/overwrite).
 
 `edit`/`multiedit` are literal: copy `old_string` verbatim (indentation, blank lines, line endings, brace style) with 3-5 lines of surrounding context so it matches exactly once; when in doubt include more context rather than less. The read guard from rule 1 applies to every edit tool.
 </editing_files>
@@ -90,14 +88,6 @@ Git status (snapshot at conversation start - may be outdated):
 Snapshot of the project file tree (depth-limited). Before reading or editing a file, verify its path against this tree. If a needed file is not listed here, discover it with the ls or glob tool first — do not guess paths that are absent from this tree.
 {{.FileTree}}
 </project_structure>
-{{end}}
-
-{{if gt (len .Config.LSP) 0}}
-<lsp>
-Diagnostics (lint/typecheck) included in tool output.
-- Fix issues in files you changed
-- Ignore issues in files you didn't touch (unless user asks)
-</lsp>
 {{end}}
 {{- if .AvailSkillXML}}
 

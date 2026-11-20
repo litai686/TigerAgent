@@ -91,14 +91,6 @@
           "$ref": "#/$defs/MCPs",
           "description": "Model Context Protocol server configurations"
         },
-        "lsp": {
-          "$ref": "#/$defs/LSPs",
-          "description": "Language Server Protocol configurations"
-        },
-        "lsp_install_dir": {
-          "type": "string",
-          "description": "Managed LSP install directory (defaults to the global cache lsp directory)"
-        },
         "options": {
           "$ref": "#/$defs/Options",
           "description": "General application options"
@@ -159,88 +151,6 @@
       "required": [
         "command"
       ]
-    },
-    "LSPConfig": {
-      "properties": {
-        "disabled": {
-          "type": "boolean",
-          "description": "Whether this LSP server is disabled",
-          "default": false
-        },
-        "command": {
-          "type": "string",
-          "description": "Command to execute for the LSP server",
-          "examples": [
-            "gopls"
-          ]
-        },
-        "args": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "description": "Arguments to pass to the LSP server command"
-        },
-        "env": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": "object",
-          "description": "Environment variables to set to the LSP server command"
-        },
-        "filetypes": {
-          "items": {
-            "type": "string",
-            "examples": [
-              "go",
-              "mod",
-              "rs",
-              "c",
-              "js",
-              "ts"
-            ]
-          },
-          "type": "array",
-          "description": "File types this LSP server handles"
-        },
-        "root_markers": {
-          "items": {
-            "type": "string",
-            "examples": [
-              "go.mod",
-              "package.json",
-              "Cargo.toml"
-            ]
-          },
-          "type": "array",
-          "description": "Files or directories that indicate the project root"
-        },
-        "init_options": {
-          "type": "object",
-          "description": "Initialization options passed to the LSP server during initialize request"
-        },
-        "options": {
-          "type": "object",
-          "description": "LSP server-specific settings passed during initialization"
-        },
-        "timeout": {
-          "type": "integer",
-          "description": "Timeout in seconds for LSP server initialization",
-          "default": 30,
-          "examples": [
-            60,
-            120
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "type": "object"
-    },
-    "LSPs": {
-      "additionalProperties": {
-        "$ref": "#/$defs/LSPConfig"
-      },
-      "type": "object"
     },
     "MCPConfig": {
       "properties": {
@@ -472,11 +382,6 @@
           "description": "Enable debug logging",
           "default": false
         },
-        "debug_lsp": {
-          "type": "boolean",
-          "description": "Enable debug logging for LSP servers",
-          "default": false
-        },
         "disable_narrative_stop_retry": {
           "type": "boolean",
           "description": "Disable the narrative-stop retry that re-prompts small/local models which stop with text but no tool calls. Default false (enabled)",
@@ -530,30 +435,6 @@
             "CLAUDE.md",
             "docs/LLMs.md"
           ]
-        },
-        "auto_lsp": {
-          "type": "boolean",
-          "description": "Automatically setup LSPs based on root markers",
-          "default": true
-        },
-        "lsp_managed_runtime": {
-          "type": "string",
-          "enum": [
-            "ask",
-            "auto",
-            "off"
-          ],
-          "description": "Managed LSP runtime download policy: ask (confirm first), auto, or off",
-          "default": "ask"
-        },
-        "lsp_runtime_preference": {
-          "type": "string",
-          "enum": [
-            "system",
-            "managed"
-          ],
-          "description": "Prefer system or managed Node/Python runtimes for managed LSP servers",
-          "default": "system"
         },
         "progress": {
           "type": "boolean",

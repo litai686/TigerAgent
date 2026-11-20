@@ -43,7 +43,6 @@ func prefixTestCatalogue(t *testing.T) (sysPrompt string, coderCfg config.Agent,
 	cfg.Config().Options.SkillsPaths = nil
 	cfg.Config().Options.ContextPaths = nil
 	cfg.Config().Options.GlobalContextPaths = nil
-	cfg.Config().LSP = nil
 
 	allSkills, activeSkills := discoverSkills(cfg)
 	coord = &coordinator{

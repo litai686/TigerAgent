@@ -14,13 +14,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/tigerAgent/tigerAgent/internal/filepathext"
 	"github.com/tigerAgent/tigerAgent/internal/filetracker"
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
-	"github.com/tigerAgent/tigerAgent/internal/lsp"
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 	"github.com/tigerAgent/tigerAgent/internal/skills"
 	"github.com/tigerAgent/tigerAgent/internal/vision"
@@ -153,7 +151,6 @@ func imageViewResponse(
 type ImageDescriber func(ctx context.Context, imagePath, hint string) (string, error)
 
 func NewViewTool(
-	lspManager *lsp.Manager,
 	permissions permission.Service,
 	filetracker filetracker.Service,
 	skillTracker *skills.Tracker,
@@ -271,8 +268,6 @@ func NewViewTool(
 					return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
 				}
 
-				openInLSPs(ctx, lspManager, targetPath)
-				waitForLSPDiagnostics(ctx, lspManager, targetPath, 300*time.Millisecond)
 				output := note + "<file>\n"
 				output += addLineNumbers(content, params.Offset+1)
 				if hasMore {
@@ -280,7 +275,6 @@ func NewViewTool(
 						params.Offset+len(strings.Split(content, "\n")))
 				}
 				output += "\n</file>\n"
-				output += getDiagnostics(targetPath, lspManager)
 				filetracker.RecordRead(ctx, sessionID, targetPath)
 
 				meta := ViewResponseMetadata{
@@ -456,8 +450,6 @@ func NewViewTool(
 				return fantasy.NewTextErrorResponse("File content is not valid UTF-8 text and cannot be read with view: this binary format is not supported. Tell the user it cannot be read as text."), nil
 			}
 
-			openInLSPs(ctx, lspManager, filePath)
-			waitForLSPDiagnostics(ctx, lspManager, filePath, 300*time.Millisecond)
 			output := "<file>\n"
 			output += addLineNumbers(content, params.Offset+1)
 
@@ -466,7 +458,6 @@ func NewViewTool(
 					params.Offset+len(strings.Split(content, "\n")))
 			}
 			output += "\n</file>\n"
-			output += getDiagnostics(filePath, lspManager)
 			filetracker.RecordRead(ctx, sessionID, filePath)
 
 			meta := ViewResponseMetadata{

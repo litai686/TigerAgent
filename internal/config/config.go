@@ -173,18 +173,6 @@ type MCPConfig struct {
 	Headers map[string]string `json:"headers,omitempty" jsonschema:"description=HTTP headers for HTTP/SSE MCP servers"`
 }
 
-type LSPConfig struct {
-	Disabled    bool              `json:"disabled,omitempty" jsonschema:"description=Whether this LSP server is disabled,default=false"`
-	Command     string            `json:"command,omitempty" jsonschema:"description=Command to execute for the LSP server,example=gopls"`
-	Args        []string          `json:"args,omitempty" jsonschema:"description=Arguments to pass to the LSP server command"`
-	Env         map[string]string `json:"env,omitempty" jsonschema:"description=Environment variables to set to the LSP server command"`
-	FileTypes   []string          `json:"filetypes,omitempty" jsonschema:"description=File types this LSP server handles,example=go,example=mod,example=rs,example=c,example=js,example=ts"`
-	RootMarkers []string          `json:"root_markers,omitempty" jsonschema:"description=Files or directories that indicate the project root,example=go.mod,example=package.json,example=Cargo.toml"`
-	InitOptions map[string]any    `json:"init_options,omitempty" jsonschema:"description=Initialization options passed to the LSP server during initialize request"`
-	Options     map[string]any    `json:"options,omitempty" jsonschema:"description=LSP server-specific settings passed during initialization"`
-	Timeout     int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for LSP server initialization,default=30,example=60,example=120"`
-}
-
 type TUIOptions struct {
 	CompactMode bool   `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
 	DiffMode    string `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
@@ -256,7 +244,6 @@ type Options struct {
 	SkillsPaths        []string    `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/tigerAgent/skills,example=./skills"`
 	TUI                *TUIOptions `json:"tui,omitempty" jsonschema:"description=Terminal user interface options"`
 	Debug              bool        `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
-	DebugLSP           bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
 	// Anti "narrate-and-stop" resilience for small/local models: if the model
 	// returns a non-empty finish_reason="stop" with no tool calls and never used
 	// any tool this run, retry with a nudge that forces it to act.
@@ -272,16 +259,10 @@ type Options struct {
 	Attribution             *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
 	DisableMetrics          bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
 	InitializeAs            string       `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=TIGERAGENT.md,example=CLAUDE.md,example=docs/LLMs.md"`
-	AutoLSP                 *bool        `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
-	// LSPManagedRuntime controls on-demand LSP runtime/server downloads:
-	// ask (default), auto, or off.
-	LSPManagedRuntime string `json:"lsp_managed_runtime,omitempty" jsonschema:"description=Managed LSP runtime download policy: ask (confirm first)\\, auto\\, or off,enum=ask,enum=auto,enum=off,default=ask"`
-	// LSPRuntimePreference chooses between system and managed runtimes.
-	LSPRuntimePreference string   `json:"lsp_runtime_preference,omitempty" jsonschema:"description=Prefer system or managed Node/Python runtimes for managed LSP servers,enum=system,enum=managed,default=system"`
-	Progress             *bool    `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
-	DisableNotifications bool     `json:"disable_notifications,omitempty" jsonschema:"description=Deprecated: Use notification_style instead. Disable desktop notifications,default=false"`
-	NotificationStyle    string   `json:"notification_style,omitempty" jsonschema:"description=Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
-	DisabledSkills       []string `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=tigerAgent-config"`
+	Progress                *bool        `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
+	DisableNotifications    bool         `json:"disable_notifications,omitempty" jsonschema:"description=Deprecated: Use notification_style instead. Disable desktop notifications,default=false"`
+	NotificationStyle       string       `json:"notification_style,omitempty" jsonschema:"description=Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
+	DisabledSkills          []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=tigerAgent-config"`
 	// BashAllowAll disables the bash command deny-list (sudo, apt, systemctl,
 	// curl, ...), so the agent can run privileged and package-manager commands.
 	// Off by default: the deny-list is the last guard rail against a model
@@ -394,27 +375,6 @@ func (c *Config) EnabledMCPNames() []string {
 	return names
 }
 
-type LSPs map[string]LSPConfig
-
-type LSP struct {
-	Name string    `json:"name"`
-	LSP  LSPConfig `json:"lsp"`
-}
-
-func (l LSPs) Sorted() []LSP {
-	sorted := make([]LSP, 0, len(l))
-	for k, v := range l {
-		sorted = append(sorted, LSP{
-			Name: k,
-			LSP:  v,
-		})
-	}
-	slices.SortFunc(sorted, func(a, b LSP) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	return sorted
-}
-
 // ResolvedEnv returns m.Env with every value expanded through the
 // given resolver. The returned slice is of the form "KEY=value" sorted
 // by key so callers get deterministic output; the receiver's Env map is
@@ -510,73 +470,6 @@ func (m MCPConfig) ResolvedHeaders(r VariableResolver) (map[string]string, error
 		}
 		if v == "" {
 			continue
-		}
-		out[k] = v
-	}
-	return out, nil
-}
-
-// ResolvedArgs returns l.Args with every element expanded through the
-// given resolver. A fresh slice is allocated; l.Args is never mutated.
-// On the first resolution failure it returns nil and an error
-// identifying the offending positional index; the inner resolver error
-// is already sanitized by ResolveValue and is wrapped with %w so
-// errors.Is/As continues to work.
-//
-// Empty resolved values are kept (a deliberate "empty positional arg"
-// like --flag "" is sometimes valid), matching MCPConfig.ResolvedArgs.
-//
-// The resolver choice matters: in server mode pass the shell resolver
-// so $VAR / $(cmd) expand; in client mode pass IdentityResolver so the
-// template is forwarded verbatim.
-func (l LSPConfig) ResolvedArgs(r VariableResolver) ([]string, error) {
-	if len(l.Args) == 0 {
-		return nil, nil
-	}
-	out := make([]string, len(l.Args))
-	for i, a := range l.Args {
-		v, err := r.ResolveValue(a)
-		if err != nil {
-			return nil, fmt.Errorf("arg %d: %w", i, err)
-		}
-		out[i] = v
-	}
-	return out, nil
-}
-
-// ResolvedEnv returns l.Env with every value expanded through the
-// given resolver. A fresh map is allocated; l.Env is never mutated.
-// On the first resolution failure it returns nil and an error that
-// identifies the offending key; the inner resolver error is already
-// sanitized by ResolveValue and is wrapped with %w so errors.Is/As
-// continues to work.
-//
-// Empty resolved values are kept ("FOO=" is a legitimate request;
-// opt out via ${VAR:+...}), matching MCPConfig.ResolvedEnv.
-//
-// Shape note: this returns map[string]string rather than the []string
-// shape MCPConfig.ResolvedEnv uses because the consumer
-// (powernap.ClientConfig.Environment in internal/lsp/client.go) takes
-// a map directly — returning a []string here would only force a
-// round-trip back to a map at the call site.
-//
-// See ResolvedArgs for guidance on picking a resolver.
-func (l LSPConfig) ResolvedEnv(r VariableResolver) (map[string]string, error) {
-	if len(l.Env) == 0 {
-		return map[string]string{}, nil
-	}
-	out := make(map[string]string, len(l.Env))
-	// Sort keys so failures are reported deterministically when more
-	// than one value would fail.
-	keys := make([]string, 0, len(l.Env))
-	for k := range l.Env {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		v, err := r.ResolveValue(l.Env[k])
-		if err != nil {
-			return nil, fmt.Errorf("env %q: %w", k, err)
 		}
 		out[k] = v
 	}
@@ -719,12 +612,6 @@ type Config struct {
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`
 
 	MCP MCPs `json:"mcp,omitempty" jsonschema:"description=Model Context Protocol server configurations"`
-
-	LSP LSPs `json:"lsp,omitempty" jsonschema:"description=Language Server Protocol configurations"`
-
-	// LSPInstallDir overrides the managed LSP install directory. Empty uses
-	// <GlobalCacheDir>/lsp.
-	LSPInstallDir string `json:"lsp_install_dir,omitempty" jsonschema:"description=Managed LSP install directory (defaults to the global cache lsp directory)"`
 
 	Options *Options `json:"options,omitempty" jsonschema:"description=General application options"`
 
@@ -885,12 +772,6 @@ func allToolNames() []string {
 		"download",
 		"edit",
 		"multiedit",
-		"lsp_diagnostics",
-		"lsp_references",
-		"lsp_restart",
-		"lsp_symbols",
-		"lsp_definition",
-		"lsp_call_hierarchy",
 		"fetch",
 		"web_search",
 		"agentic_fetch",
@@ -915,7 +796,7 @@ func resolveAllowedTools(allTools []string, disabledTools []string) []string {
 }
 
 func resolveReadOnlyTools(tools []string) []string {
-	readOnlyTools := []string{"glob", "grep", "ls", "lsp_call_hierarchy", "lsp_definition", "lsp_symbols", "sourcegraph", "view"}
+	readOnlyTools := []string{"glob", "grep", "ls", "sourcegraph", "view"}
 	// filter to only include tools that are in allowedtools (include mode)
 	return filterSlice(tools, readOnlyTools, true)
 }
@@ -949,7 +830,7 @@ func (c *Config) SetupAgents() {
 			Description:  "An agent that helps with searching for context and finding implementation details.",
 			ContextPaths: c.Options.ContextPaths,
 			AllowedTools: resolveReadOnlyTools(allowedTools),
-			// NO MCPs or LSPs by default
+			// NO MCPs by default
 			AllowedMCP: map[string][]string{},
 		},
 	}

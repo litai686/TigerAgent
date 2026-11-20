@@ -62,7 +62,7 @@ func init() {
 var rootCmd = &cobra.Command{
 	Use:   "tigerAgent",
 	Short: "API server for tigerAgent",
-	Long:  "Start the tigerAgent API server. It exposes workspaces, sessions, agents, LSP, MCP, skills, and more over a Unix socket (or Windows named pipe), so any client can drive tigerAgent through the HTTP API.",
+	Long:  "Start the tigerAgent API server. It exposes workspaces, sessions, agents, MCP, skills, and more over a Unix socket (or Windows named pipe), so any client can drive tigerAgent through the HTTP API.",
 	Example: `
 # Start the API server on the default host
 tigerAgent

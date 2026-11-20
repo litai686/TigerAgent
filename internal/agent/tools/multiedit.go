@@ -15,7 +15,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/fsext"
 	"github.com/tigerAgent/tigerAgent/internal/history"
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
-	"github.com/tigerAgent/tigerAgent/internal/lsp"
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 )
 
@@ -57,7 +56,6 @@ const MultiEditToolName = "multiedit"
 var multieditDescription string
 
 func NewMultiEditTool(
-	lspManager *lsp.Manager,
 	permissions permission.Service,
 	files history.Service,
 	filetracker filetracker.Service,
@@ -122,12 +120,7 @@ func NewMultiEditTool(
 
 			filetracker.RecordWrite(sessionID, params.FilePath)
 
-			// Notify LSP clients about the change
-			notifyLSPs(ctx, lspManager, params.FilePath)
-
-			// Wait for LSP diagnostics and add them to the response
 			text := fmt.Sprintf("<result>\n%s\n</result>\n", response.Content)
-			text += getDiagnostics(params.FilePath, lspManager)
 			text += parallelNote
 			response.Content = text
 			return response, nil

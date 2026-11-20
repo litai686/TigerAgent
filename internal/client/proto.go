@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	"github.com/tigerAgent/tigerAgent/internal/message"
 	"github.com/tigerAgent/tigerAgent/internal/proto"
@@ -169,10 +168,6 @@ func (c *Client) SubscribeEvents(ctx context.Context, id string) (<-chan any, er
 			}
 
 			switch p.Type {
-			case pubsub.PayloadTypeLSPEvent:
-				if !sendEventPayload[proto.LSPEvent](ctx, events, p.Payload) {
-					return
-				}
 			case pubsub.PayloadTypeMCPEvent:
 				if !sendEventPayload[proto.MCPEvent](ctx, events, p.Payload) {
 					return
@@ -247,40 +242,6 @@ func sendEvent(ctx context.Context, evc chan any, ev any) bool {
 	case <-ctx.Done():
 		return false
 	}
-}
-
-// GetLSPDiagnostics retrieves LSP diagnostics for a specific LSP client.
-func (c *Client) GetLSPDiagnostics(ctx context.Context, id string, lspName string) (map[protocol.DocumentURI][]protocol.Diagnostic, error) {
-	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/lsps/%s/diagnostics", id, lspName), nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get LSP diagnostics: %w", err)
-	}
-	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get LSP diagnostics: status code %d", rsp.StatusCode)
-	}
-	var diagnostics map[protocol.DocumentURI][]protocol.Diagnostic
-	if err := json.NewDecoder(rsp.Body).Decode(&diagnostics); err != nil {
-		return nil, fmt.Errorf("failed to decode LSP diagnostics: %w", err)
-	}
-	return diagnostics, nil
-}
-
-// GetLSPs retrieves the LSP client states for a workspace.
-func (c *Client) GetLSPs(ctx context.Context, id string) (map[string]proto.LSPClientInfo, error) {
-	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/lsps", id), nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get LSPs: %w", err)
-	}
-	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get LSPs: status code %d", rsp.StatusCode)
-	}
-	var lsps map[string]proto.LSPClientInfo
-	if err := json.NewDecoder(rsp.Body).Decode(&lsps); err != nil {
-		return nil, fmt.Errorf("failed to decode LSPs: %w", err)
-	}
-	return lsps, nil
 }
 
 // MCPGetStates retrieves the MCP client states for a workspace.
@@ -811,32 +772,4 @@ func (c *Client) FileTrackerListReadFiles(ctx context.Context, id string, sessio
 		return nil, fmt.Errorf("failed to decode read files: %w", err)
 	}
 	return files, nil
-}
-
-// LSPStart starts an LSP server for a path.
-func (c *Client) LSPStart(ctx context.Context, id string, path string) error {
-	rsp, err := c.postJSON(ctx, fmt.Sprintf("/workspaces/%s/lsps/start", id), nil, struct {
-		Path string `json:"path"`
-	}{Path: path})
-	if err != nil {
-		return fmt.Errorf("failed to start LSP: %w", err)
-	}
-	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to start LSP: status code %d", rsp.StatusCode)
-	}
-	return nil
-}
-
-// LSPStopAll stops all LSP servers for a workspace.
-func (c *Client) LSPStopAll(ctx context.Context, id string) error {
-	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/lsps/stop", id), nil, nil, nil)
-	if err != nil {
-		return fmt.Errorf("failed to stop LSPs: %w", err)
-	}
-	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to stop LSPs: status code %d", rsp.StatusCode)
-	}
-	return nil
 }

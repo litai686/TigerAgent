@@ -17,14 +17,12 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/clipboard"
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	railctx "github.com/tigerAgent/tigerAgent/internal/context"
-	"github.com/tigerAgent/tigerAgent/internal/csync"
 	"github.com/tigerAgent/tigerAgent/internal/db"
 	"github.com/tigerAgent/tigerAgent/internal/event"
 	"github.com/tigerAgent/tigerAgent/internal/filetracker"
 	"github.com/tigerAgent/tigerAgent/internal/herdr"
 	"github.com/tigerAgent/tigerAgent/internal/history"
 	"github.com/tigerAgent/tigerAgent/internal/log"
-	"github.com/tigerAgent/tigerAgent/internal/lsp"
 	"github.com/tigerAgent/tigerAgent/internal/message"
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
@@ -43,8 +41,6 @@ type App struct {
 
 	AgentCoordinator agent.Coordinator
 
-	LSPManager *lsp.Manager
-
 	Skills *skills.Manager
 
 	config *config.ConfigStore
@@ -53,13 +49,6 @@ type App struct {
 	eventsCtx       context.Context
 	events          *pubsub.Broker[tea.Msg]
 	tuiWG           *sync.WaitGroup
-
-	// lspStates / lspBroker are scoped per application (workspace)
-	// instance: each workspace's LSP manager publishes to its own
-	// broker, so workspace SSE streams never receive other
-	// workspaces' LSP events.
-	lspStates *csync.Map[string, LSPClientInfo]
-	lspBroker *pubsub.Broker[LSPEvent]
 
 	// global context and cleanup functions
 	globalCtx          context.Context
@@ -116,7 +105,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		History:     files,
 		Permissions: permission.NewPermissionService(store.WorkingDir(), skipPermissionsRequests, allowedTools),
 		FileTracker: filetracker.NewService(q),
-		LSPManager:  lsp.NewManager(store),
 		Skills:      skillsMgr,
 
 		globalCtx: ctx,
@@ -124,8 +112,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		config: store,
 
 		events:             pubsub.NewBroker[tea.Msg](),
-		lspStates:          csync.NewMap[string, LSPClientInfo](),
-		lspBroker:          pubsub.NewBroker[LSPEvent](),
 		serviceEventsWG:    &sync.WaitGroup{},
 		tuiWG:              &sync.WaitGroup{},
 		agentNotifications: pubsub.NewBroker[notify.Notification](),
@@ -168,21 +154,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	if err := app.InitCoderAgent(ctx); err != nil {
 		return nil, fmt.Errorf("failed to initialize coder agent: %w", err)
 	}
-
-	// Set up callback for LSP state updates.
-	app.LSPManager.SetCallback(func(name string, client *lsp.Client, err error, errType string) {
-		if client == nil {
-			state := lsp.StateUnstarted
-			if err != nil {
-				state = lsp.StateError
-			}
-			app.updateLSPState(name, state, err, errType, nil, 0)
-			return
-		}
-		client.SetDiagnosticsCallback(app.updateLSPDiagnostics)
-		app.updateLSPState(name, client.GetServerState(), err, errType, client, 0)
-	})
-	go app.LSPManager.TrackConfigured()
 
 	return app, nil
 }
@@ -248,7 +219,6 @@ func (app *App) setupEvents() {
 	setupSubscriber(ctx, app.serviceEventsWG, "agent-notifications", app.agentNotifications.Subscribe, app.events)
 	setupSubscriberMustDeliver(ctx, app.serviceEventsWG, "run-completions", app.runCompletions.Subscribe, app.events)
 	setupSubscriber(ctx, app.serviceEventsWG, "mcp", mcp.SubscribeEvents, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "lsp", app.SubscribeLSPEvents, app.events)
 	if app.Skills != nil {
 		setupSubscriber(ctx, app.serviceEventsWG, "skills", app.Skills.SubscribeEvents, app.events)
 	}
@@ -256,7 +226,6 @@ func (app *App) setupEvents() {
 		cancel()
 		app.serviceEventsWG.Wait()
 		app.events.Shutdown()
-		app.lspBroker.Shutdown()
 		return nil
 	}
 	app.cleanupFuncs = append(app.cleanupFuncs, cleanupFunc)
@@ -333,7 +302,6 @@ func (app *App) InitCoderAgent(ctx context.Context) error {
 		app.Permissions,
 		app.History,
 		app.FileTracker,
-		app.LSPManager,
 		app.agentNotifications,
 		app.runCompletions,
 		app.Skills,
@@ -428,11 +396,6 @@ func (app *App) Shutdown() {
 
 	// Close herdr client to stop its background writer.
 	app.herdrClient.Close()
-
-	// Shutdown all LSP clients.
-	wg.Go(func() {
-		app.LSPManager.KillAll(shutdownCtx)
-	})
 
 	// Call all cleanup functions.
 	for _, cleanup := range app.cleanupFuncs {

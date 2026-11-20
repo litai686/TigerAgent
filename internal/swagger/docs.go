@@ -301,28 +301,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/lsp/fix-targets": {
-            "get": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "lsp"
-                ],
-                "summary": "List LSP repair targets",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "array",
-                            "items": {
-                                "$ref": "#/definitions/proto.LSPFixTarget"
-                            }
-                        }
-                    }
-                }
-            }
-        },
         "/settings": {
             "get": {
                 "produces": [
@@ -1807,268 +1785,6 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    }
-                }
-            }
-        },
-        "/workspaces/{id}/lsps": {
-            "get": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "lsp"
-                ],
-                "summary": "List LSP clients",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Workspace ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "$ref": "#/definitions/proto.LSPClientInfo"
-                            }
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    }
-                }
-            }
-        },
-        "/workspaces/{id}/lsps/start": {
-            "post": {
-                "consumes": [
-                    "application/json"
-                ],
-                "tags": [
-                    "lsp"
-                ],
-                "summary": "Start LSP server",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Workspace ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "LSP start request",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/proto.LSPStartRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK"
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    }
-                }
-            }
-        },
-        "/workspaces/{id}/lsps/stop": {
-            "post": {
-                "tags": [
-                    "lsp"
-                ],
-                "summary": "Stop all LSP servers",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Workspace ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK"
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    }
-                }
-            }
-        },
-        "/workspaces/{id}/lsps/{lsp}/diagnostics": {
-            "get": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "lsp"
-                ],
-                "summary": "Get LSP diagnostics",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Workspace ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "LSP client name",
-                        "name": "lsp",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "object"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    }
-                }
-            }
-        },
-        "/workspaces/{id}/lsps/{lsp}/fix": {
-            "get": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "lsp"
-                ],
-                "summary": "Get LSP repair status",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Workspace ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "LSP client name",
-                        "name": "lsp",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/proto.LSPFixResult"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    }
-                }
-            },
-            "post": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "lsp"
-                ],
-                "summary": "Repair (install + start) an LSP server",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Workspace ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "LSP client name",
-                        "name": "lsp",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/proto.LSPFixResult"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/proto.Error"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/proto.Error"
                         }
@@ -3794,58 +3510,6 @@ const docTemplate = `{
                 }
             }
         },
-        "config.LSPConfig": {
-            "type": "object",
-            "properties": {
-                "args": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "command": {
-                    "type": "string"
-                },
-                "disabled": {
-                    "type": "boolean"
-                },
-                "env": {
-                    "type": "object",
-                    "additionalProperties": {
-                        "type": "string"
-                    }
-                },
-                "filetypes": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "init_options": {
-                    "type": "object",
-                    "additionalProperties": {}
-                },
-                "options": {
-                    "type": "object",
-                    "additionalProperties": {}
-                },
-                "root_markers": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "timeout": {
-                    "type": "integer"
-                }
-            }
-        },
-        "config.LSPs": {
-            "type": "object",
-            "additionalProperties": {
-                "$ref": "#/definitions/config.LSPConfig"
-            }
-        },
         "config.MCPConfig": {
             "type": "object",
             "properties": {
@@ -4345,9 +4009,6 @@ const docTemplate = `{
                         }
                     }
                 },
-                "lsp": {
-                    "$ref": "#/definitions/config.LSPs"
-                },
                 "mcp": {
                     "$ref": "#/definitions/config.MCPs"
                 },
@@ -4398,9 +4059,6 @@ const docTemplate = `{
                 "attribution": {
                     "$ref": "#/definitions/config.Attribution"
                 },
-                "auto_lsp": {
-                    "type": "boolean"
-                },
                 "bash_allow_all": {
                     "description": "BashAllowAll disables the bash command deny-list (sudo, apt, systemctl,\ncurl, ...), so the agent can run privileged and package-manager commands.\nOff by default: the deny-list is the last guard rail against a model\nrunning privileged or destructive commands unattended.",
                     "type": "boolean"
@@ -4416,9 +4074,6 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "debug": {
-                    "type": "boolean"
-                },
-                "debug_lsp": {
                     "type": "boolean"
                 },
                 "disable_default_providers": {
@@ -4516,25 +4171,6 @@ const docTemplate = `{
             "x-enum-varnames": [
                 "ScopeGlobal",
                 "ScopeWorkspace"
-            ]
-        },
-        "lsp.ServerState": {
-            "type": "integer",
-            "enum": [
-                0,
-                1,
-                2,
-                3,
-                4,
-                5
-            ],
-            "x-enum-varnames": [
-                "StateUnstarted",
-                "StateStarting",
-                "StateReady",
-                "StateError",
-                "StateStopped",
-                "StateDisabled"
             ]
         },
         "proto.APIKeyKind": {
@@ -4803,75 +4439,6 @@ const docTemplate = `{
                 "is_repo": {
                     "type": "boolean"
                 },
-                "path": {
-                    "type": "string"
-                }
-            }
-        },
-        "proto.LSPClientInfo": {
-            "type": "object",
-            "properties": {
-                "connected_at": {
-                    "type": "string"
-                },
-                "diagnostic_count": {
-                    "type": "integer"
-                },
-                "error": {},
-                "error_type": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "state": {
-                    "$ref": "#/definitions/lsp.ServerState"
-                }
-            }
-        },
-        "proto.LSPFixResult": {
-            "type": "object",
-            "properties": {
-                "error": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "output": {
-                    "type": "string"
-                },
-                "running": {
-                    "type": "boolean"
-                },
-                "state": {
-                    "$ref": "#/definitions/lsp.ServerState"
-                }
-            }
-        },
-        "proto.LSPFixTarget": {
-            "type": "object",
-            "properties": {
-                "command": {
-                    "type": "string"
-                },
-                "hint": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "requires": {
-                    "type": "string"
-                },
-                "url": {
-                    "type": "string"
-                }
-            }
-        },
-        "proto.LSPStartRequest": {
-            "type": "object",
-            "properties": {
                 "path": {
                     "type": "string"
                 }
@@ -5586,7 +5153,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/v1",
 	Schemes:          []string{},
 	Title:            "tigerAgent API",
-	Description:      "tigerAgent is an AI coding assistant server. This API is served over a Unix socket (or Windows named pipe) and provides programmatic access to workspaces, sessions, agents, LSP, MCP, and more.",
+	Description:      "tigerAgent is an AI coding assistant server. This API is served over a Unix socket (or Windows named pipe) and provides programmatic access to workspaces, sessions, agents, MCP, and more.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

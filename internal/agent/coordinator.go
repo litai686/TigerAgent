@@ -27,7 +27,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/hooks"
 	"github.com/tigerAgent/tigerAgent/internal/llm"
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
-	"github.com/tigerAgent/tigerAgent/internal/lsp"
 	"github.com/tigerAgent/tigerAgent/internal/message"
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
@@ -126,7 +125,6 @@ type coordinator struct {
 	permissions permission.Service
 	history     history.Service
 	filetracker filetracker.Service
-	lspManager  *lsp.Manager
 	notify      pubsub.Publisher[notify.Notification]
 	runComplete pubsub.Publisher[notify.RunComplete]
 	snapshotter *undo.Snapshotter
@@ -174,7 +172,6 @@ func NewCoordinator(
 	permissions permission.Service,
 	history history.Service,
 	filetracker filetracker.Service,
-	lspManager *lsp.Manager,
 	notify pubsub.Publisher[notify.Notification],
 	runComplete pubsub.Publisher[notify.RunComplete],
 	skillsMgr *skills.Manager,
@@ -199,7 +196,6 @@ func NewCoordinator(
 		permissions:  permissions,
 		history:      history,
 		filetracker:  filetracker,
-		lspManager:   lspManager,
 		notify:       notify,
 		runComplete:  runComplete,
 		projectStore: railctx.NewProjectStore(cfg.Config().Options.DataDirectory),
@@ -754,13 +750,13 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	allTools = append(
 		allTools,
 		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.BashAllowAll, c.filetracker),
-		tools.NewTigerAgentInfoTool(c.cfg, c.lspManager, c.allSkills, c.activeSkills, c.skillTracker),
+		tools.NewTigerAgentInfoTool(c.cfg, c.allSkills, c.activeSkills, c.skillTracker),
 		tools.NewTigerAgentLogsTool(logFile),
 		tools.NewJobOutputTool(),
 		tools.NewJobKillTool(),
 		tools.NewDownloadTool(c.permissions, c.cfg.WorkingDir(), nil),
-		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
-		tools.NewMultiEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
+		tools.NewEditTool(c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
+		tools.NewMultiEditTool(c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 		tools.NewFetchTool(c.permissions, c.cfg.WorkingDir(), nil),
 		tools.NewWebSearchTool(nil),
 		tools.NewGlobTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Glob),
@@ -769,26 +765,12 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewSourcegraphTool(nil),
 		tools.NewTodosTool(c.sessions),
 		tools.NewViewTool(
-			c.lspManager, c.permissions, c.filetracker, c.skillTracker, c.cfg.WorkingDir(),
+			c.permissions, c.filetracker, c.skillTracker, c.cfg.WorkingDir(),
 			supportsImageViewing(c.cfg), visionDescriber(c.cfg),
 			c.cfg.Config().Options.SkillsPaths...,
 		),
-		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
+		tools.NewWriteTool(c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 	)
-
-	// Add LSP tools if user has configured LSPs or auto_lsp is enabled (nil or true).
-	if len(c.cfg.Config().LSP) > 0 || c.cfg.Config().Options.AutoLSP == nil || *c.cfg.Config().Options.AutoLSP {
-		allTools = append(allTools,
-			tools.NewDiagnosticsTool(c.lspManager),
-			tools.NewReferencesTool(c.lspManager),
-			tools.NewLSPRestartTool(c.lspManager),
-			tools.NewSymbolsTool(c.lspManager, c.cfg.WorkingDir()),
-			tools.NewDefinitionTool(c.lspManager, c.cfg.WorkingDir()),
-			tools.NewCallHierarchyTool(c.lspManager, c.cfg.WorkingDir()),
-			tools.NewRenameTool(c.lspManager, c.permissions, c.history, c.filetracker),
-			tools.NewReplaceSymbolTool(c.lspManager, c.permissions, c.history, c.filetracker),
-		)
-	}
 
 	if len(c.cfg.Config().EnabledMCPNames()) > 0 {
 		allTools = append(

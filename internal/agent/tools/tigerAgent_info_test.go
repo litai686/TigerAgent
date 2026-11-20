@@ -12,7 +12,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/agent/tools/mcp"
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	"github.com/tigerAgent/tigerAgent/internal/csync"
-	"github.com/tigerAgent/tigerAgent/internal/lsp"
 	"github.com/tigerAgent/tigerAgent/internal/skills"
 )
 
@@ -22,9 +21,8 @@ func TestTigerAgentInfo_MinimalConfig(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.NotContains(t, output, "[providers]")
-	require.NotContains(t, output, "[lsp]")
 	require.NotContains(t, output, "[mcp]")
 	require.NotContains(t, output, "[permissions]")
 	require.NotContains(t, output, "[tools]")
@@ -38,7 +36,7 @@ func TestTigerAgentInfo_ConfigFiles(t *testing.T) {
 		"/home/user/.config/tigerAgent/tigerAgent.json",
 		"/project/.tigerAgent/tigerAgent.json",
 	)
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "[config_files]")
 	require.Contains(t, output, "/home/user/.config/tigerAgent/tigerAgent.json")
 	require.Contains(t, output, "/project/.tigerAgent/tigerAgent.json")
@@ -51,7 +49,7 @@ func TestTigerAgentInfo_Models(t *testing.T) {
 		ActiveModel: config.SelectedModel{Model: "claude-sonnet-4-20250514", Provider: "anthropic"},
 		Providers:   csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "[model]")
 	require.Contains(t, output, "active = claude-sonnet-4-20250514 (anthropic)")
 }
@@ -64,7 +62,7 @@ func TestTigerAgentInfo_Providers(t *testing.T) {
 	providers.Set("anthropic", config.ProviderConfig{Models: make([]config.ModelInfo, 12)})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "[providers]")
 	anthropicIdx := strings.Index(output, "anthropic = enabled")
 	openaiIdx := strings.Index(output, "openai = enabled")
@@ -83,33 +81,9 @@ func TestTigerAgentInfo_DisabledProvidersOmitted(t *testing.T) {
 	providers.Set("anthropic", config.ProviderConfig{Models: make([]config.ModelInfo, 12)})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "anthropic = enabled")
 	require.NotContains(t, output, "openai")
-}
-
-func TestTigerAgentInfo_LSPStates(t *testing.T) {
-	t.Parallel()
-
-	mgr := lsp.NewManager(config.NewTestStore(&config.Config{
-		Providers: csync.NewMap[string, config.ProviderConfig](),
-	}))
-	readyClient := &lsp.Client{}
-	readyClient.SetServerState(lsp.StateReady)
-	mgr.Clients().Set("gopls", readyClient)
-
-	errorClient := &lsp.Client{}
-	errorClient.SetServerState(lsp.StateError)
-	mgr.Clients().Set("pyright", errorClient)
-
-	cfg := config.NewTestStore(&config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()})
-	output := buildTigerAgentInfo(cfg, mgr, nil, nil, nil)
-	require.Contains(t, output, "[lsp]")
-	require.Contains(t, output, "gopls = ready")
-	require.Contains(t, output, "pyright = error")
-	goplsIdx := strings.Index(output, "gopls = ready")
-	pyrightIdx := strings.Index(output, "pyright = error")
-	require.Less(t, goplsIdx, pyrightIdx, "gopls should appear before pyright")
 }
 
 func TestTigerAgentInfo_MCPStates(t *testing.T) {
@@ -154,7 +128,7 @@ func TestTigerAgentInfo_YoloMode(t *testing.T) {
 	})
 	cfg.Overrides().SkipPermissionRequests = true
 
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "[permissions]")
 	require.Contains(t, output, "mode = yolo")
 }
@@ -167,7 +141,7 @@ func TestTigerAgentInfo_AllowedTools(t *testing.T) {
 		Permissions: &config.Permissions{AllowedTools: []string{"edit:write", "bash"}},
 	})
 
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "[permissions]")
 	require.Contains(t, output, "allowed_tools = bash, edit:write")
 }
@@ -180,7 +154,7 @@ func TestTigerAgentInfo_DisabledTools(t *testing.T) {
 		Options:   &config.Options{DisabledTools: []string{"sourcegraph", "agentic_fetch"}},
 	})
 
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "[tools]")
 	require.Contains(t, output, "disabled = agentic_fetch, sourcegraph")
 }
@@ -196,9 +170,8 @@ func TestTigerAgentInfo_Options(t *testing.T) {
 		},
 	})
 
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "[options]")
-	require.Contains(t, output, "auto_lsp = true")
 	require.Contains(t, output, "auto_summarize = true")
 	require.Contains(t, output, "data_directory = /Users/user/project/.tigerAgent")
 	require.Contains(t, output, "debug = true")
@@ -211,7 +184,7 @@ func TestTigerAgentInfo_AutoSummarizeAlwaysOn(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{},
 	})
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "auto_summarize = true")
 }
 
@@ -225,7 +198,7 @@ func TestTigerAgentInfo_NoSecrets(t *testing.T) {
 	})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.NotContains(t, output, "sk-super-secret-key-12345")
 	require.NotContains(t, output, "secret")
 	require.Contains(t, output, "openai = enabled (8 models)")
@@ -261,7 +234,7 @@ func TestTigerAgentInfo_DeterministicOrdering(t *testing.T) {
 	zMcpIdx := strings.Index(mcpOutput, "z-mcp = connected")
 	require.Less(t, aMcpIdx, zMcpIdx)
 
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 
 	alphaIdx := strings.Index(output, "alpha = enabled")
 	middleIdx := strings.Index(output, "middle = enabled")
@@ -282,10 +255,9 @@ func TestTigerAgentInfo_EmptySectionsOmitted(t *testing.T) {
 		Options:     &config.Options{},
 	})
 
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.NotContains(t, output, "[tools]")
 	require.NotContains(t, output, "[permissions]")
-	require.NotContains(t, output, "[lsp]")
 	require.NotContains(t, output, "[mcp]")
 	require.NotContains(t, output, "[skills]")
 }
@@ -304,7 +276,7 @@ func TestTigerAgentInfo_ConfigStaleness_Clean(t *testing.T) {
 	// Capture snapshot (normally done in Load)
 	store.CaptureStalenessSnapshot([]string{configPath})
 
-	output := buildTigerAgentInfo(store, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(store, nil, nil, nil)
 	require.Contains(t, output, "[config]")
 	require.Contains(t, output, "dirty = false")
 	require.NotContains(t, output, "changed_paths")
@@ -329,7 +301,7 @@ func TestTigerAgentInfo_ConfigStaleness_Dirty(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"debug": true}`), 0o600))
 
-	output := buildTigerAgentInfo(store, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(store, nil, nil, nil)
 	require.Contains(t, output, "[config]")
 	require.Contains(t, output, "dirty = true")
 	require.Contains(t, output, "changed_paths")
@@ -353,7 +325,7 @@ func TestTigerAgentInfo_ConfigStaleness_MissingPath(t *testing.T) {
 	// Delete file to trigger missing state
 	require.NoError(t, os.Remove(configPath))
 
-	output := buildTigerAgentInfo(store, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(store, nil, nil, nil)
 	require.Contains(t, output, "[config]")
 	require.Contains(t, output, "dirty = true")
 	require.Contains(t, output, "missing_paths")
@@ -366,7 +338,7 @@ func TestTigerAgentInfo_Skills_NoSkills(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.NotContains(t, output, "[skills]")
 }
 
@@ -387,7 +359,7 @@ func TestTigerAgentInfo_Skills_MixedLoadedUnloaded(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildTigerAgentInfo(cfg, nil, allSkills, activeSkills, tracker)
+	output := buildTigerAgentInfo(cfg, allSkills, activeSkills, tracker)
 	require.Contains(t, output, "[skills]")
 	require.Contains(t, output, "bash = user, loaded")
 	require.Contains(t, output, "tigerAgent-config = builtin, loaded")
@@ -413,7 +385,7 @@ func TestTigerAgentInfo_Skills_DisabledSkills(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisabledSkills: []string{"image-convert"}},
 	})
-	output := buildTigerAgentInfo(cfg, nil, allSkills, activeSkills, tracker)
+	output := buildTigerAgentInfo(cfg, allSkills, activeSkills, tracker)
 	require.Contains(t, output, "[skills]")
 	require.Contains(t, output, "bash = user, unloaded")
 	require.Contains(t, output, "tigerAgent-config = builtin, unloaded")
@@ -434,7 +406,7 @@ func TestTigerAgentInfo_Skills_Ordering(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildTigerAgentInfo(cfg, nil, allSkills, activeSkills, tracker)
+	output := buildTigerAgentInfo(cfg, allSkills, activeSkills, tracker)
 
 	aIdx := strings.Index(output, "a-skill")
 	mIdx := strings.Index(output, "m-skill")
@@ -456,7 +428,7 @@ func TestTigerAgentInfo_Skills_BuiltinOrigin(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildTigerAgentInfo(cfg, nil, allSkills, activeSkills, tracker)
+	output := buildTigerAgentInfo(cfg, allSkills, activeSkills, tracker)
 	require.Contains(t, output, "tigerAgent-config = builtin, unloaded")
 	require.Contains(t, output, "my-skill = user, unloaded")
 }
@@ -474,7 +446,7 @@ func TestTigerAgentInfo_Hooks(t *testing.T) {
 		},
 	})
 
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "[hooks]")
 	require.Contains(t, output, "PreToolUse (matcher: edit|write) = check-privates.sh")
 	require.Contains(t, output, "PreToolUse = audit.sh")
@@ -487,6 +459,6 @@ func TestTigerAgentInfo_Hooks_NoHooks(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
 
-	output := buildTigerAgentInfo(cfg, nil, nil, nil, nil)
+	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.NotContains(t, output, "[hooks]")
 }

@@ -360,7 +360,7 @@ func newViewToolForTest(workingDir string) fantasy.AgentTool {
 
 func newViewToolForTestWithVision(workingDir string, supportsImages bool, describeImage ImageDescriber) fantasy.AgentTool {
 	permissions := &mockViewPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, supportsImages, describeImage)
+	return NewViewTool(permissions, mockFileTracker{}, nil, workingDir, supportsImages, describeImage)
 }
 
 func runViewTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params ViewParams) fantasy.ToolResponse {

@@ -224,8 +224,7 @@ func todosProgressedSince(snapshot, current []session.Todo) bool {
 func isMutatingToolName(name string) bool {
 	switch name {
 	case tools.EditToolName, tools.MultiEditToolName, tools.WriteToolName,
-		tools.BashToolName, tools.ReplaceSymbolToolName, tools.RenameToolName,
-		tools.DownloadToolName:
+		tools.BashToolName, tools.DownloadToolName:
 		return true
 	}
 	return false
@@ -1770,8 +1769,8 @@ type toolExecResult struct {
 // them mutates working-tree or session state, so overlapping a run of them
 // preserves every ordering guarantee the serial path had. Anything absent
 // from this set — mutating tools (edit/write/bash/download/agent), stateful
-// tools (todos/job_kill/lsp_restart/lsp_rename/lsp_replace_symbol) and every
-// MCP tool, whose names are dynamic — executes serially.
+// tools (todos/job_kill) and every MCP tool, whose names are dynamic —
+// executes serially.
 var parallelSafeTools = map[string]bool{
 	tools.ViewToolName:             true,
 	tools.GrepToolName:             true,
@@ -1784,11 +1783,6 @@ var parallelSafeTools = map[string]bool{
 	tools.TigerAgentInfoToolName:   true,
 	tools.TigerAgentLogsToolName:   true,
 	tools.JobOutputToolName:        true,
-	tools.DiagnosticsToolName:      true,
-	tools.ReferencesToolName:       true,
-	tools.SymbolsToolName:          true,
-	tools.DefinitionToolName:       true,
-	tools.CallHierarchyToolName:    true,
 	tools.ReadMCPResourceToolName:  true,
 	tools.ListMCPResourcesToolName: true,
 	RecallToolName:                 true,

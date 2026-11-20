@@ -21,8 +21,7 @@ Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、�
 **Agent 侧（服务端）**
 
 - **自主回合循环**：观察 → 规划 → 执行 → 校验；空输出重试、重复调用检测、假完成检测，长任务不会莫名中断。
-- **内置工具集**：27 个内置工具（bash、view / edit / multiedit / write、grep / glob / ls、todos、job_output / job_kill、fetch / web_search / download、sourcegraph、recall、子代理，含 8 个 LSP 工具），MCP 工具按配置动态追加。
-- **LSP 代码智能**：诊断、定义、引用、符号、调用层次、跨文件重命名与按符号替换，直接对接项目自己的语言服务器。
+- **内置工具集**：内置 bash、view / edit / multiedit / write、grep / glob / ls、todos、job_output / job_kill、fetch / web_search / download、sourcegraph、recall、子代理等工具，MCP 工具按配置动态追加。
 - **Skills 按需加载**：内置 skill 嵌入二进制分发，仓库级 skill 放在 `.agents/skills/`，同一套流程写一次、跨会话复用。
 - **MCP 直连**：接入任意 MCP 服务器，工具 JSON Schema 原样透传（`$ref` 与组合关键字不丢）。
 - **长上下文不崩**：自动压缩 + 确定性事实块 + 归档编号 `#N`，需要细节时用 `recall` 取回，128k 窗口也能跑完整段重构。
@@ -57,7 +56,7 @@ tigerAgent 服务端（Go 单二进制）
 模型（云端 API 或本机推理服务，OpenAI 兼容协议）
 ```
 
-服务端同时支持 Unix Socket / Windows 命名管道 / TCP 三种宿主方式，多台设备可各用一条连接串接入；回合循环、上下文压缩、撤销、权限、hooks、会话持久化、LSP、MCP、Skills 全部在服务端完成。
+服务端同时支持 Unix Socket / Windows 命名管道 / TCP 三种宿主方式，多台设备可各用一条连接串接入；回合循环、上下文压缩、撤销、权限、hooks、会话持久化、MCP、Skills 全部在服务端完成。
 
 ### 支持的主机协议
 

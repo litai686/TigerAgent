@@ -17,8 +17,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/fsext"
 	"github.com/tigerAgent/tigerAgent/internal/history"
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
-
-	"github.com/tigerAgent/tigerAgent/internal/lsp"
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 )
 
@@ -70,7 +68,6 @@ type editContext struct {
 }
 
 func NewEditTool(
-	lspManager *lsp.Manager,
 	permissions permission.Service,
 	files history.Service,
 	filetracker filetracker.Service,
@@ -116,16 +113,12 @@ func NewEditTool(
 			}
 			if response.IsError {
 				// Return early if there was an error during content replacement
-				// This prevents unnecessary LSP diagnostics processing
 				return response, nil
 			}
 
 			filetracker.RecordWrite(sessionID, params.FilePath)
 
-			notifyLSPs(ctx, lspManager, params.FilePath)
-
 			text := fmt.Sprintf("<result>\n%s\n</result>\n", response.Content)
-			text += getDiagnostics(params.FilePath, lspManager)
 			text += parallelNote
 			response.Content = text
 			return response, nil

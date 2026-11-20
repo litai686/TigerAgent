@@ -10,6 +10,11 @@ description: Use when syncing upstream admAgent (Go server) commits into tigerAg
 桌面端 `desktop/` 独立实现）。上游仓库定义、已同步基线、分叉清单以 `AGENTS.md` 的
 「上游同步」一节为准，动手前先读那一节。
 
+> **LSP 已从本仓库整体移除**：`internal/lsp/`（含 `managed/`）、LSP 工具（`lsp_*` /
+> `diagnostics` / `references`）、`/v1/lsp/*` 与 `/lsps*` 接口、`lsp` 子命令、配置键和
+> 桌面端 LSP 面板都不存在。上游涉及 LSP 的提交（`internal/lsp/**`、LSP 工具/接口/文档）
+> **一律跳过**，不要把 LSP 代码重新引回来；混在其它功能里的 LSP 片段按同样原则剔除。
+
 ## 输入
 
 | 项 | 来源 |
@@ -84,7 +89,6 @@ git apply -3 .adm-sync/<sha>.patch
 | `internal/agent/agent_loop_llm.go` | `parallelSafeTools` 等引用 `AdmAgentInfoToolName/AdmAgentLogsToolName` | 改为 `TigerAgentInfoToolName/TigerAgentLogsToolName` |
 | `internal/agent/coordinator.go` | `TigerAgentInfoTool` 命名、ProjectMemory、桌面端字段 | 手工合并，不覆盖 |
 | `internal/agent/tools/bash.go` | shell denylist、`BashAllowAll` | 手工合并 |
-| `internal/lsp/manager.go` | 本地 `StartNamed`（强制启动）vs 上游 `StartByName`/`RestartByName` | 以上游结构为准（带 `lockStart` 启动锁），调用方 `internal/backend/events.go` 同步改名；本地"清除冷却"逻辑并入 `startByNameLocked` |
 | `internal/server/*.go` | 本地新增辅助函数（如 `decodeOptionalJSON` 已在 `terminal.go`） | 上游新文件重复声明时删新文件里的那份，保留已有的 |
 | `internal/config/config.go` | `example=tigerAgent-config` 等本地文案 | 保留本地文案，只并入新字段 |
 
@@ -98,7 +102,7 @@ git apply -3 .adm-sync/<sha>.patch
 gofmt -w <每个改动的 .go 文件或新目录/>
 go build ./...
 go test ./internal/agent/... ./internal/config/... ./internal/llm/agent/... \
-  ./internal/lsp/... ./internal/proto/... ./internal/app/... ./internal/backend/... -count=1
+  ./internal/proto/... ./internal/app/... ./internal/backend/... -count=1
 ```
 
 已知环境抖动（可在未改动的 HEAD 上复现，不算回归）：Windows 上 `internal/shell` 的
@@ -126,8 +130,7 @@ git show <docs-sha> -- doc/admAgent-server.md
 | `example=admAgent-config` | 保留（builtin skill 名未改） |
 
 **b. HTTP 契约文档**：新增/变更端点、事件类型、结构体字段 → 更新 `docs/server-api.md`
-（LSP 托管接口在 §6.7 的写法可直接复用：目录/体检/install-fix-uninstall/jobs/按名启动，
-以及 `lsp_event` 的 `install_progress`/`job_finished`）。
+（本仓库已无 LSP 接口/事件；上游 LSP 相关文档段落不同步，其余按实际新增端点补写）。
 
 **c. JSON Schema**：`internal/config/config.go` 新增字段后重新生成根目录 `schema.json`：
 
@@ -153,12 +156,12 @@ differs 时确认差异只包含本次新增字段（顺带修补旧遗漏也可
 1. **找上游消费方提交**（桌面端改动在 ADM 仓库 `src/`、`src-tauri/`）：
    ```bash
    cd F:/trae/adm && git log --oneline <桌面端基线>..HEAD -- src/views/agent/ src-tauri/src/
-   git show <sha> -- src/views/agent/lsp_fix.js src-tauri/src/pages/agent.rs   # 看具体 diff
+   git show <sha> -- src/views/agent/tools.js src-tauri/src/pages/agent.rs   # 看具体 diff（LSP 相关文件已删除，跳过）
    ```
 2. **逐段移植，禁止整文件复制**：本地 `desktop/` 是独立实现（命名/i18n/模块拆分不同，还有
    `desktop/doc/` 自有文档），以上游 diff 为参考手工 `multiedit`。常改落点：
    - `desktop/src-tauri/src/pages/*.rs`：传输层语义（如 `agent_http_request` 的 2xx/202 响应体解析）；
-   - `desktop/src/views/agent/*.js`：`api`/`lsp_fix`/`tools`/`sse`/`template`/`i18n` 等消费方；
+   - `desktop/src/views/agent/*.js`：`api`/`tools`/`sse`/`template`/`i18n` 等消费方（LSP 相关消费方已删除，跳过）；
    - `desktop/doc/`：见第 3 条。
 3. **契约必须端到端验证**：新接口在 Rust 传输层透传 body（如 202 + job JSON）、SSE 新字段透传
    （如 `state_changed` 的 `reason`/`fix`/`guide`）、面板 gating 按新字段更新（如 `state=1/2`
@@ -167,9 +170,8 @@ differs 时确认差异只包含本次新增字段（顺带修补旧遗漏也可
    （映射见 `desktop/doc/conventions.md`）。
 4. **验证**：`cd desktop && pnpm typecheck`；改了 Rust 跑 `cd desktop/src-tauri && cargo check`。
    前端无测试框架，不要新增。
-5. **实例（2026-11-20 托管 LSP）**：ADM `0238b1e`（LSP 修复改由托管接口驱动）、`9c2992f`
-   （`state=1/2` 不展示安装）、`ff3c2e4`（202 body/真实错误/进度展示）→ 本地同步了
-   `lsp_fix.js`/`tools.js`/`sse.js`/`template.js`/`i18n.js`/`agent.rs` 与四份 desktop 文档。
+5. **LSP 例外**：本仓库已删除全部 LSP 消费方（`lsp_fix.js`、LSP 工具面板、`lsp_event`），上游 LSP 相关
+   的桌面端改动一律跳过，不再移植（包括 `/v1/lsp/*` 的 202 job 轮询、`state` 面板逻辑等）。
 
 ### 9. 更新基线
 
@@ -199,8 +201,10 @@ git status --short                       # 确认只剩本次改动
 
 ## 常见坑
 
-- 上游大 feature 补丁（如托管 LSP，20+ 文件）通常整单 3-way 失败：拆 `--include`
+- 上游大 feature 补丁（20+ 文件）通常整单 3-way 失败：拆 `--include`
   先落干净文件，再手合并 3–5 个冲突文件是最快路径。
+- 上游 LSP 提交（即使是大 feature）整单跳过：本仓库无 `internal/lsp`、无 LSP 工具/接口/事件，
+  不要为了“补齐上游”把 LSP 引回来。
 - `git apply` 在 Windows 上把新文件写成 CRLF，`gofmt -l` 会整文件报；`gofmt -w` 后
   git 按 `* text=auto` 正常只显示内容差异。
 - 上游补丁里的 `doc/`、`docs/` 引用路径与本地文档命名不同，移植文档时逐句适配，

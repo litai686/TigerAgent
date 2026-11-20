@@ -1,7 +1,7 @@
-Get tigerAgent（Auto Deploy Model）'s current runtime state: active model, provider, LSP/MCP status, skills, hooks, permissions, and disabled tools. No parameters needed.
+Get tigerAgent（Auto Deploy Model）'s current runtime state: active model, provider, MCP status, skills, hooks, permissions, and disabled tools. No parameters needed.
 
 <usage>
-- Shows active model and provider, LSP/MCP server status, skills,
+- Shows active model and provider, MCP server status, skills,
   hooks, permissions mode, disabled tools, and key options
 - Use when diagnosing why something isn't working (missing diagnostics,
   provider errors, MCP disconnections)
@@ -9,7 +9,7 @@ Get tigerAgent（Auto Deploy Model）'s current runtime state: active model, pro
 </usage>
 
 <tips>
-- Check [lsp] and [mcp] sections for service health
+- Check [mcp] sections for service health
 - Check [providers] to see which providers are enabled and available
 - Check [skills] to see which skills are available and whether they have been
   loaded this session

@@ -20,7 +20,7 @@ func TestEditToolRejectsIdenticalStrings(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "f.go")
 	require.NoError(t, os.WriteFile(path, []byte("x := 1\n"), 0o644))
-	tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, &mockFileTrackerService{}, dir)
+	tool := NewEditTool(&mockPermissionService{}, &mockHistoryService{}, &mockFileTrackerService{}, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, EditToolName, EditParams{
@@ -47,7 +47,7 @@ func TestEditToolReportsAlreadyAppliedNoop(t *testing.T) {
 	path := filepath.Join(dir, "f.go")
 	require.NoError(t, os.WriteFile(path, []byte("alpha\nbeta\n"), 0o644))
 	tracker := &staleTracker{reads: map[string]time.Time{path: time.Now()}}
-	tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, tracker, dir)
+	tool := NewEditTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, EditToolName, EditParams{

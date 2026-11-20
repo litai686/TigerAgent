@@ -29,7 +29,6 @@ import (
 // Common errors returned by backend operations.
 var (
 	ErrWorkspaceNotFound       = errors.New("workspace not found")
-	ErrLSPClientNotFound       = errors.New("LSP client not found")
 	ErrAgentNotInitialized     = errors.New("agent coordinator not initialized")
 	ErrPathRequired            = errors.New("path is required")
 	ErrInvalidPermissionAction = errors.New("invalid permission action")
@@ -113,12 +112,6 @@ type Backend struct {
 	shutdownFn  ShutdownFunc
 	createGrace time.Duration
 	detachGrace time.Duration
-
-	// lspFixes holds install-and-start repairs keyed by
-	// "<workspaceID>\x00<lsp name>". Installing a language server can take
-	// minutes, so the HTTP request only schedules the work and callers poll
-	// the job instead of holding a request open past client timeouts.
-	lspFixes *csync.Map[string, *LSPFixJob]
 
 	// gitCmdMu guards gitCmdLocks, the per-directory write mutexes used by
 	// the Git command panel (keyed by resolved workspace root so a re-created
@@ -227,7 +220,7 @@ func (w *Workspace) invokeShutdown() {
 //  3. Cancel active coordinator work for runs that already
 //     registered their per-session cancel function.
 //  4. Wait for dispatched agent goroutines to return.
-//  5. Run the embedded [app.App.Shutdown] cleanup (DB, LSP, etc).
+//  5. Run the embedded [app.App.Shutdown] cleanup (DB, MCP, etc).
 //
 // CancelAll is idempotent, so the second call inside app.App.Shutdown
 // is harmless; the important guarantee is that cancel -> CancelAll ->
@@ -260,7 +253,6 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 		shutdownFn:  shutdownFn,
 		createGrace: DefaultCreateGrace,
 		detachGrace: durationFromEnv("TIGERAGENT_SERVER_DETACH_GRACE", DefaultDetachGrace),
-		lspFixes:    csync.NewMap[string, *LSPFixJob](),
 		gitCmdLocks: make(map[string]*sync.Mutex),
 	}
 }

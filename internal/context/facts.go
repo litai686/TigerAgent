@@ -37,9 +37,8 @@ const (
 // Tool names whose call means "this file was modified". Matched
 // case-insensitively; tigerAgent's editing tools all take a "file_path" arg.
 var factModifyTools = map[string]bool{
-	"edit":               true,
-	"multiedit":          true,
-	"lsp_replace_symbol": true,
+	"edit":      true,
+	"multiedit": true,
 }
 
 // Tool names whose call means "this file was written" (created or overwritten).

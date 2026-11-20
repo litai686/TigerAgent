@@ -67,7 +67,7 @@ func TestWriteToolNotesOtherSessionWrite(t *testing.T) {
 		lastWrite:  time.Now().Add(-time.Second),
 		hasMark:    true,
 	}
-	tool := NewWriteTool(nil, &mockPermissionService{}, &mockHistoryService{}, tracker, workingDir)
+	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, tracker, workingDir)
 
 	input, err := json.Marshal(WriteParams{FilePath: "shared.go", Content: "package main\n"})
 	require.NoError(t, err)
@@ -90,7 +90,7 @@ func TestEditToolRecordsWrite(t *testing.T) {
 	workingDir := t.TempDir()
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "session-1")
 	tracker := &noteTracker{}
-	tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, tracker, workingDir)
+	tool := NewEditTool(&mockPermissionService{}, &mockHistoryService{}, tracker, workingDir)
 
 	input, err := json.Marshal(EditParams{FilePath: "new.txt", NewString: "hello\n"})
 	require.NoError(t, err)

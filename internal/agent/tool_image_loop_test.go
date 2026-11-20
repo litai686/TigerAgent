@@ -77,7 +77,7 @@ func TestAgentLoopSendsViewedImageToVisionModel(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	client := llm.New(srv.URL, "")
-	viewTool := tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, true, nil)
+	viewTool := tools.NewViewTool(env.permissions, *env.filetracker, nil, env.workingDir, true, nil)
 	model := Model{
 		Client: client,
 		ModelInfo: config.ModelInfo{
@@ -154,7 +154,7 @@ func TestAgentLoopSendsImageDescriptionToTextOnlyModel(t *testing.T) {
 		require.Equal(t, imagePath, path)
 		return "DESCRIBED: a tiny PNG logo", nil
 	}
-	viewTool := tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, false, describe)
+	viewTool := tools.NewViewTool(env.permissions, *env.filetracker, nil, env.workingDir, false, describe)
 	model := Model{
 		Client: client,
 		ModelInfo: config.ModelInfo{

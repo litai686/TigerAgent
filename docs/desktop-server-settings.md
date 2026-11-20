@@ -104,7 +104,7 @@
 | 自动压缩开关 | `POST /v1/workspaces/{id}/config/compact`（`workspace.js:21`） |
 | provider 内存同步 / 删除 | `config/set`、`config/remove`（`settings_dialog.js:476`、`:334`、`:426`、`model.js:144`） |
 | MCP 重载触发 | `config/set` 写无害标量（`mcp_dialog.js:152`） |
-| 会话 / 事件 / LSP / MCP 状态 / 技能读取 | 其余 `/v1/workspaces/{id}/*` |
+| 会话 / 事件 / MCP 状态 / 技能读取 | 其余 `/v1/workspaces/{id}/*` |
 
 ### 3.2 仍写桌面本机 `tigerAgent.json` 的能力（本次要迁移的）
 

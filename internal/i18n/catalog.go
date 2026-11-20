@@ -78,8 +78,7 @@ var catalog = map[Language]map[string]string{
 		"Failed to mark project as initialized: %v": "标记项目已初始化失败：%v",
 		"Failed to initialize project: %v":          "初始化项目失败：%v",
 
-		// --- LSP (model/lsp.go) ---
-		"LSPs":         "LSP",
+		// --- Shared status values ---
 		"unstarted":    "未启动",
 		"stopped":      "已停止",
 		"starting...":  "启动中…",

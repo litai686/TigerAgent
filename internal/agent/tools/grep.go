@@ -574,8 +574,8 @@ func dropGrepSkipped(matches []grepMatch, rootPath string) []grepMatch {
 	return kept
 }
 
-// searchFiles is the legacy entry point kept for the LSP fallbacks
-// (lsp_helpers.go, references.go). Unlike the tool, these callers cannot
+// searchFiles is the legacy entry point kept for internal callers.
+// Unlike the tool, these callers cannot
 // report partial results, so a timed-out search is returned as an error.
 func searchFiles(ctx context.Context, pattern, rootPath, include string, limit int) ([]grepMatch, bool, error) {
 	result, err := searchFilesWithOptions(ctx, pattern, rootPath, grepOptions{include: include}.normalized(), limit)

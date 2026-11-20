@@ -2,7 +2,7 @@
 //
 //	@title			tigerAgent API
 //	@version		1.0
-//	@description	tigerAgent is an AI coding assistant server. This API is served over a Unix socket (or Windows named pipe) and provides programmatic access to workspaces, sessions, agents, LSP, MCP, and more.
+//	@description	tigerAgent is an AI coding assistant server. This API is served over a Unix socket (or Windows named pipe) and provides programmatic access to workspaces, sessions, agents, MCP, and more.
 //	@contact.name	Charm
 //	@contact.url	https://charm.sh
 //	@license.name	MIT

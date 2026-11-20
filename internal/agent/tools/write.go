@@ -15,8 +15,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/fsext"
 	"github.com/tigerAgent/tigerAgent/internal/history"
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
-
-	"github.com/tigerAgent/tigerAgent/internal/lsp"
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 )
 
@@ -43,7 +41,6 @@ type WriteResponseMetadata struct {
 const WriteToolName = "write"
 
 func NewWriteTool(
-	lspManager *lsp.Manager,
 	permissions permission.Service,
 	files history.Service,
 	filetracker filetracker.Service,
@@ -183,15 +180,8 @@ func NewWriteTool(
 
 			filetracker.RecordRead(ctx, sessionID, filePath)
 
-			// Notify with the resolved path, matching what edit/multiedit do:
-			// lsp.Client.HandlesFile requires the workspace-absolute path, so
-			// the raw relative params.FilePath would be rejected and the
-			// diagnostics read just below would describe the pre-write file.
-			notifyLSPs(ctx, lspManager, filePath)
-
 			result := fmt.Sprintf("File successfully written: %s", filePath)
 			result = fmt.Sprintf("<result>\n%s\n</result>", result)
-			result += getDiagnostics(filePath, lspManager)
 			// parallelNote was captured before this write replaced the tracker
 			// mark (see filetracker.RecordWrite below).
 			result += parallelNote

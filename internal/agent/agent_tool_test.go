@@ -10,8 +10,8 @@ import (
 func TestRenderAgentToolDescriptionUsesAllowedTools(t *testing.T) {
 	t.Parallel()
 
-	desc := renderAgentToolDescription([]string{"glob", "lsp_symbols", "sourcegraph"})
-	require.Contains(t, desc, "glob, lsp_symbols, sourcegraph")
+	desc := renderAgentToolDescription([]string{"glob", "todos", "sourcegraph"})
+	require.Contains(t, desc, "glob, todos, sourcegraph")
 	require.NotContains(t, desc, "edit", "description must not advertise tools the Task agent cannot call")
 }
 

@@ -9,7 +9,6 @@ import (
 
 	"github.com/tigerAgent/tigerAgent/internal/agent/notify"
 	"github.com/tigerAgent/tigerAgent/internal/agent/tools/mcp"
-	"github.com/tigerAgent/tigerAgent/internal/app"
 	"github.com/tigerAgent/tigerAgent/internal/backend"
 	"github.com/tigerAgent/tigerAgent/internal/history"
 	"github.com/tigerAgent/tigerAgent/internal/message"
@@ -27,25 +26,6 @@ import (
 // proper JSON tags. Returns nil if the event type is unrecognized.
 func wrapEvent(ev any) *pubsub.Payload {
 	switch e := ev.(type) {
-	case pubsub.Event[app.LSPEvent]:
-		return envelope(pubsub.PayloadTypeLSPEvent, pubsub.Event[proto.LSPEvent]{
-			Type: e.Type,
-			Payload: proto.LSPEvent{
-				Type:            proto.LSPEventType(e.Payload.Type),
-				Name:            e.Payload.Name,
-				State:           e.Payload.State,
-				Error:           e.Payload.Error,
-				ErrorType:       e.Payload.ErrorType,
-				Reason:          e.Payload.Reason,
-				Fix:             e.Payload.Fix,
-				Guide:           e.Payload.Guide,
-				Runtime:         e.Payload.Runtime,
-				ServerVersion:   e.Payload.ServerVersion,
-				Managed:         e.Payload.Managed,
-				Job:             e.Payload.Job,
-				DiagnosticCount: e.Payload.DiagnosticCount,
-			},
-		})
 	case pubsub.Event[mcp.Event]:
 		return envelope(pubsub.PayloadTypeMCPEvent, pubsub.Event[proto.MCPEvent]{
 			Type: e.Type,

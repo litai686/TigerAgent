@@ -367,142 +367,6 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 	}
 }
 
-// handleGetWorkspaceLSPs lists LSP clients for a workspace.
-//
-//	@Summary		List LSP clients
-//	@Tags			lsp
-//	@Produce		json
-//	@Param			id	path		string							true	"Workspace ID"
-//	@Success		200	{object}	map[string]proto.LSPClientInfo
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/lsps [get]
-func (c *controllerV1) handleGetWorkspaceLSPs(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	states, err := c.backend.GetLSPStates(id)
-	if err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	result := make(map[string]proto.LSPClientInfo, len(states))
-	for k, v := range states {
-		result[k] = proto.LSPClientInfo{
-			Name:            v.Name,
-			State:           v.State,
-			Error:           v.Error,
-			ErrorType:       v.ErrorType,
-			Reason:          v.Reason,
-			Fix:             v.Fix,
-			Guide:           v.Guide,
-			Runtime:         v.Runtime,
-			ServerVersion:   v.ServerVersion,
-			Managed:         v.Managed,
-			DiagnosticCount: v.DiagnosticCount,
-			ConnectedAt:     v.ConnectedAt,
-		}
-	}
-	jsonEncode(w, result)
-}
-
-// handleGetWorkspaceLSPDiagnostics returns diagnostics for an LSP client.
-//
-//	@Summary		Get LSP diagnostics
-//	@Tags			lsp
-//	@Produce		json
-//	@Param			id	path		string	true	"Workspace ID"
-//	@Param			lsp	path		string	true	"LSP client name"
-//	@Success		200	{object}	object
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/lsps/{lsp}/diagnostics [get]
-func (c *controllerV1) handleGetWorkspaceLSPDiagnostics(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	lspName := r.PathValue("lsp")
-	diagnostics, err := c.backend.GetLSPDiagnostics(id, lspName)
-	if err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	jsonEncode(w, diagnostics)
-}
-
-// handleGetLSPFixTargets lists the language servers the server can install
-// itself, plus manual-install hints for the ones it cannot. Keeping the table
-// server-side means the client only ever displays it.
-//
-//	@Summary		List LSP repair targets
-//	@Tags			lsp
-//	@Produce		json
-//	@Success		200	{array}	proto.LSPFixTarget
-//	@Router			/lsp/fix-targets [get]
-func (c *controllerV1) handleGetLSPFixTargets(w http.ResponseWriter, _ *http.Request) {
-	targets := c.backend.LSPFixTargets()
-	out := make([]proto.LSPFixTarget, 0, len(targets))
-	for _, t := range targets {
-		out = append(out, proto.LSPFixTarget{
-			Name:     t.Name,
-			Command:  t.Command,
-			Requires: t.Requires,
-			Hint:     t.Hint,
-			URL:      t.URL,
-		})
-	}
-	jsonEncode(w, out)
-}
-
-// handlePostWorkspaceLSPFix schedules an install-and-start repair for a
-// language server on the host running the server process. Installing takes
-// minutes (npm/cargo), far past any client HTTP timeout, so the request only
-// schedules the job and returns its state; the caller polls
-// handleGetWorkspaceLSPFix.
-//
-//	@Summary		Repair (install + start) an LSP server
-//	@Tags			lsp
-//	@Produce		json
-//	@Param			id	path		string	true	"Workspace ID"
-//	@Param			lsp	path		string	true	"LSP client name"
-//	@Success		200	{object}	proto.LSPFixResult
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/lsps/{lsp}/fix [post]
-func (c *controllerV1) handlePostWorkspaceLSPFix(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	name := r.PathValue("lsp")
-	result, err := c.backend.LSPFixStart(id, name)
-	if err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	jsonEncode(w, lspFixResultToProto(result))
-}
-
-// handleGetWorkspaceLSPFix returns the state of a repair job.
-//
-//	@Summary		Get LSP repair status
-//	@Tags			lsp
-//	@Produce		json
-//	@Param			id	path		string	true	"Workspace ID"
-//	@Param			lsp	path		string	true	"LSP client name"
-//	@Success		200	{object}	proto.LSPFixResult
-//	@Failure		404	{object}	proto.Error
-//	@Router			/workspaces/{id}/lsps/{lsp}/fix [get]
-func (c *controllerV1) handleGetWorkspaceLSPFix(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	name := r.PathValue("lsp")
-	result, _ := c.backend.LSPFixStatus(id, name)
-	jsonEncode(w, lspFixResultToProto(result))
-}
-
-func lspFixResultToProto(result backend.LSPFixResult) proto.LSPFixResult {
-	return proto.LSPFixResult{
-		Name:    result.Name,
-		Running: result.Running,
-		State:   result.State,
-		Output:  result.Output,
-		Error:   result.Error,
-	}
-}
-
 // handleGetWorkspaceProjectMemory returns the workspace's cross-session
 // project memory (durable constraints/decisions).
 //
@@ -932,53 +796,6 @@ func (c *controllerV1) handleGetWorkspaceFileTrackerLastRead(w http.ResponseWrit
 	jsonEncode(w, t)
 }
 
-// handlePostWorkspaceLSPStart starts an LSP server for a path.
-//
-//	@Summary		Start LSP server
-//	@Tags			lsp
-//	@Accept			json
-//	@Param			id		path	string					true	"Workspace ID"
-//	@Param			request	body	proto.LSPStartRequest	true	"LSP start request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/lsps/start [post]
-func (c *controllerV1) handlePostWorkspaceLSPStart(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-
-	var req proto.LSPStartRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
-		return
-	}
-
-	if err := c.backend.LSPStart(r.Context(), id, req.Path); err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-}
-
-// handlePostWorkspaceLSPStopAll stops all LSP servers.
-//
-//	@Summary		Stop all LSP servers
-//	@Tags			lsp
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/lsps/stop [post]
-func (c *controllerV1) handlePostWorkspaceLSPStopAll(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := c.backend.LSPStopAll(r.Context(), id); err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-}
-
 // handleGetWorkspaceAgent returns agent info for a workspace.
 //
 //	@Summary		Get agent info
@@ -1362,8 +1179,6 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	status := http.StatusInternalServerError
 	switch {
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
-		status = http.StatusNotFound
-	case errors.Is(err, backend.ErrLSPClientNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, backend.ErrAgentNotInitialized):
 		status = http.StatusBadRequest

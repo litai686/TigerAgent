@@ -120,7 +120,7 @@ func TestEditToolAppliesStaleMatchingEdit(t *testing.T) {
 	dir := t.TempDir()
 	path, lastRead := writeStaleFile(t, dir, "a.go", "line1\nline2\n")
 	tracker := &staleTracker{reads: map[string]time.Time{path: lastRead}}
-	tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, tracker, dir)
+	tool := NewEditTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, EditToolName, EditParams{
@@ -146,7 +146,7 @@ func TestEditToolRejectsStaleMismatchedEdit(t *testing.T) {
 	dir := t.TempDir()
 	path, lastRead := writeStaleFile(t, dir, "b.go", "lineA\nlineB\n")
 	tracker := &staleTracker{reads: map[string]time.Time{path: lastRead}}
-	tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, tracker, dir)
+	tool := NewEditTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, EditToolName, EditParams{
@@ -179,7 +179,7 @@ func TestMultiEditToolStaleBatch(t *testing.T) {
 	dir := t.TempDir()
 	path, lastRead := writeStaleFile(t, dir, "c.go", "one\ntwo\nthree\n")
 	tracker := &staleTracker{reads: map[string]time.Time{path: lastRead}}
-	tool := NewMultiEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, tracker, dir)
+	tool := NewMultiEditTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, MultiEditToolName, MultiEditParams{
@@ -203,7 +203,7 @@ func TestMultiEditToolAppliesStaleMatchingBatch(t *testing.T) {
 	dir := t.TempDir()
 	path, lastRead := writeStaleFile(t, dir, "c.go", "one\ntwo\nthree\n")
 	tracker := &staleTracker{reads: map[string]time.Time{path: lastRead}}
-	tool := NewMultiEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, tracker, dir)
+	tool := NewMultiEditTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, MultiEditToolName, MultiEditParams{
@@ -227,7 +227,7 @@ func TestWriteToolStaleRead(t *testing.T) {
 	dir := t.TempDir()
 	path, lastRead := writeStaleFile(t, dir, "d.go", "package d\n")
 	tracker := &staleTracker{reads: map[string]time.Time{path: lastRead}}
-	tool := NewWriteTool(nil, &mockPermissionService{}, &mockHistoryService{}, tracker, dir)
+	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, WriteToolName, WriteParams{FilePath: path, Content: "package d\n\nvar x = 1\n"})
@@ -249,7 +249,7 @@ func TestWriteToolRequiresReadForExistingFile(t *testing.T) {
 
 	dir := t.TempDir()
 	path, _ := writeStaleFile(t, dir, "e.go", "package e\n")
-	tool := NewWriteTool(nil, &mockPermissionService{}, &mockHistoryService{}, &staleTracker{}, dir)
+	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, &staleTracker{}, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, WriteToolName, WriteParams{FilePath: path, Content: "package e\n\nvar y = 2\n"})
@@ -278,7 +278,7 @@ func TestEditToolAppliesUnreadMatchingEdit(t *testing.T) {
 	path := filepath.Join(dir, "f.go")
 	require.NoError(t, os.WriteFile(path, []byte("line1\nline2\n"), 0o644))
 	tracker := &staleTracker{}
-	tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, tracker, dir)
+	tool := NewEditTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, EditToolName, EditParams{
@@ -304,7 +304,7 @@ func TestEditToolRejectsUnreadMismatchedEdit(t *testing.T) {
 	path := filepath.Join(dir, "g.go")
 	require.NoError(t, os.WriteFile(path, []byte("lineA\nlineB\n"), 0o644))
 	tracker := &staleTracker{}
-	tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, tracker, dir)
+	tool := NewEditTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, EditToolName, EditParams{
@@ -336,7 +336,7 @@ func TestMultiEditToolRejectsUnreadMismatchedBatch(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "h.go")
 	require.NoError(t, os.WriteFile(path, []byte("one\ntwo\n"), 0o644))
-	tool := NewMultiEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, &staleTracker{}, dir)
+	tool := NewMultiEditTool(&mockPermissionService{}, &mockHistoryService{}, &staleTracker{}, dir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, MultiEditToolName, MultiEditParams{
@@ -379,7 +379,7 @@ func TestGuardWithholdsContentOutsideWorkingDir(t *testing.T) {
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	unread := &staleTracker{}
-	tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, unread, workingDir)
+	tool := NewEditTool(&mockPermissionService{}, &mockHistoryService{}, unread, workingDir)
 	resp := runTool(t, tool, ctx, EditToolName, EditParams{
 		FilePath:  path,
 		OldString: "not-there\n",
@@ -392,7 +392,7 @@ func TestGuardWithholdsContentOutsideWorkingDir(t *testing.T) {
 	require.Empty(t, unread.recorded, "an outside path must not be registered as read")
 
 	stale := &staleTracker{reads: map[string]time.Time{path: lastRead}}
-	tool = NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, stale, workingDir)
+	tool = NewEditTool(&mockPermissionService{}, &mockHistoryService{}, stale, workingDir)
 	resp = runTool(t, tool, ctx, EditToolName, EditParams{
 		FilePath:  path,
 		OldString: "not-there\n",
@@ -404,7 +404,7 @@ func TestGuardWithholdsContentOutsideWorkingDir(t *testing.T) {
 	require.NotContains(t, resp.Content, "<actual_file_content>")
 	require.Empty(t, stale.recorded, "an outside path must not be registered as read")
 
-	writeTool := NewWriteTool(nil, &mockPermissionService{}, &mockHistoryService{}, &staleTracker{}, workingDir)
+	writeTool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, &staleTracker{}, workingDir)
 	resp = runTool(t, writeTool, ctx, WriteToolName, WriteParams{FilePath: path, Content: "x\n"})
 	require.True(t, resp.IsError)
 	require.NotContains(t, resp.Content, "TOP_SECRET")

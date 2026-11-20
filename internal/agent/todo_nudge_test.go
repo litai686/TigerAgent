@@ -194,8 +194,7 @@ func TestIsMutatingToolName(t *testing.T) {
 	t.Parallel()
 	mutating := []string{
 		tools.EditToolName, tools.MultiEditToolName, tools.WriteToolName,
-		tools.BashToolName, tools.ReplaceSymbolToolName, tools.RenameToolName,
-		tools.DownloadToolName,
+		tools.BashToolName, tools.DownloadToolName,
 	}
 	for _, name := range mutating {
 		if !isMutatingToolName(name) {
@@ -204,7 +203,7 @@ func TestIsMutatingToolName(t *testing.T) {
 	}
 	readOnly := []string{
 		tools.GrepToolName, tools.ViewToolName, tools.LSToolName,
-		tools.GlobToolName, tools.TodosToolName, "lsp_diagnostics",
+		tools.GlobToolName, tools.TodosToolName,
 	}
 	for _, name := range readOnly {
 		if isMutatingToolName(name) {

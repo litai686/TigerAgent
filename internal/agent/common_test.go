@@ -13,13 +13,11 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/agent/prompt"
 	"github.com/tigerAgent/tigerAgent/internal/agent/tools"
 	"github.com/tigerAgent/tigerAgent/internal/config"
-	"github.com/tigerAgent/tigerAgent/internal/csync"
 	"github.com/tigerAgent/tigerAgent/internal/db"
 	"github.com/tigerAgent/tigerAgent/internal/filetracker"
 	"github.com/tigerAgent/tigerAgent/internal/history"
 	"github.com/tigerAgent/tigerAgent/internal/llm"
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
-	"github.com/tigerAgent/tigerAgent/internal/lsp"
 	"github.com/tigerAgent/tigerAgent/internal/message"
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 	"github.com/tigerAgent/tigerAgent/internal/session"
@@ -36,7 +34,6 @@ type fakeEnv struct {
 	permissions permission.Service
 	history     history.Service
 	filetracker *filetracker.Service
-	lspClients  *csync.Map[string, *lsp.Client]
 }
 
 type builderFunc func(t *testing.T, r *vcr.Recorder) (llm.ModelRunner, error)
@@ -71,7 +68,6 @@ func testEnv(t *testing.T) fakeEnv {
 	permissions := permission.NewPermissionService(workingDir, true, []string{})
 	history := history.NewService(q, conn)
 	filetrackerService := filetracker.NewService(q)
-	lspClients := csync.NewMap[string, *lsp.Client]()
 
 	t.Cleanup(func() {
 		conn.Close()
@@ -86,7 +82,6 @@ func testEnv(t *testing.T) fakeEnv {
 		permissions,
 		history,
 		&filetrackerService,
-		lspClients,
 	}
 }
 
@@ -150,7 +145,6 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small llm.ModelRunner) (Ses
 	cfg.Config().Options.DisabledSkills = []string{"tigerAgent-config"}
 	cfg.Config().Options.ContextPaths = nil
 	cfg.Config().Options.GlobalContextPaths = nil
-	cfg.Config().LSP = nil
 
 	// large/small are now llm.ModelRunner fakes or a real *llm.Client; they do
 	// not expose provider/model metadata, so supply placeholders for the
@@ -171,15 +165,15 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small llm.ModelRunner) (Ses
 	allTools := []fantasy.AgentTool{
 		tools.NewBashTool(env.permissions, env.workingDir, cfg.Config().Options.Attribution, modelName, cfg.Config().Options.BashAllowAll, *env.filetracker),
 		tools.NewDownloadTool(env.permissions, env.workingDir, r.GetDefaultClient()),
-		tools.NewEditTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
-		tools.NewMultiEditTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
+		tools.NewEditTool(env.permissions, env.history, *env.filetracker, env.workingDir),
+		tools.NewMultiEditTool(env.permissions, env.history, *env.filetracker, env.workingDir),
 		tools.NewFetchTool(env.permissions, env.workingDir, r.GetDefaultClient()),
 		tools.NewGlobTool(env.workingDir, cfg.Config().Tools.Glob),
 		tools.NewGrepTool(env.workingDir, cfg.Config().Tools.Grep),
 		tools.NewLsTool(env.permissions, env.workingDir, cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(r.GetDefaultClient()),
-		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, supportsImageViewing(cfg), visionDescriber(cfg)),
-		tools.NewWriteTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
+		tools.NewViewTool(env.permissions, *env.filetracker, nil, env.workingDir, supportsImageViewing(cfg), visionDescriber(cfg)),
+		tools.NewWriteTool(env.permissions, env.history, *env.filetracker, env.workingDir),
 	}
 
 	return testSessionAgent(env, large, small, systemPrompt, allTools...), nil
