@@ -15,13 +15,14 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 )
 
-// Server log viewing API.
+// Server log management API.
 //
 // The desktop client may run on a different host than the server (remote
 // deployment over TCP+TLS), so "open the log file" is not an option for it:
-// the server has to stream the content. These endpoints are read-only and
-// restricted to the server's own log files (tigerAgent.log / panic dumps)
-// — arbitrary path reads would turn the API into a filesystem browser.
+// the server has to stream the content, and clearing logs has to go through
+// the API as well. Every endpoint is restricted to the server's own log
+// files (tigerAgent.log / panic dumps / rotated backups) — arbitrary path
+// access would turn the API into a filesystem browser.
 const (
 	// defaultLogTailLines matches `tigerAgent logs` so the API view and the
 	// CLI show the same window.
@@ -220,4 +221,55 @@ func (c *controllerV1) handleGetLogFile(w http.ResponseWriter, r *http.Request) 
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+// clearLogFiles empties every log file the API exposes. The active log is
+// truncated instead of removed: the process's rotating writer keeps it open
+// for its whole lifetime, so deleting it fails on Windows and would leave
+// the writer on an orphaned inode on Unix. Everything else (panic dumps,
+// .prev, rotated backups) is unlinked; panic writes recreate their file on
+// demand, so the server keeps logging without a restart.
+func clearLogFiles(dir string) (proto.LogClearResult, error) {
+	result := proto.LogClearResult{Dir: dir, Truncated: []string{}, Removed: []string{}}
+	active := filepath.Base(config.GlobalLogPath())
+	files, err := listLogFiles(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return result, nil
+		}
+		return result, err
+	}
+	for _, f := range files {
+		path := filepath.Join(dir, f.Name)
+		if f.Name == active {
+			if truncateErr := os.Truncate(path, 0); truncateErr != nil {
+				return result, fmt.Errorf("truncate %s: %w", f.Name, truncateErr)
+			}
+			result.Truncated = append(result.Truncated, f.Name)
+			continue
+		}
+		if removeErr := os.Remove(path); removeErr != nil && !os.IsNotExist(removeErr) {
+			return result, fmt.Errorf("remove %s: %w", f.Name, removeErr)
+		}
+		result.Removed = append(result.Removed, f.Name)
+	}
+	return result, nil
+}
+
+// handleDeleteLogs clears the server's log files.
+//
+//	@Summary		Clear server log files
+//	@Description	Truncates the active log in place and deletes panic dumps / rotated backups; logging continues without a restart.
+//	@Tags			system
+//	@Produce		json
+//	@Success		200	{object}	proto.LogClearResult
+//	@Failure		500	{object}	proto.Error
+//	@Router			/logs [delete]
+func (c *controllerV1) handleDeleteLogs(w http.ResponseWriter, _ *http.Request) {
+	result, err := clearLogFiles(logFilesDir())
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	jsonEncode(w, result)
 }

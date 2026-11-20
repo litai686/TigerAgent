@@ -214,6 +214,7 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("GET /v1/system/info", c.handleGetSystemInfo)
 	mux.HandleFunc("GET /v1/logs", c.handleGetLogs)
 	mux.HandleFunc("GET /v1/logs/{name}", c.handleGetLogFile)
+	mux.HandleFunc("DELETE /v1/logs", c.handleDeleteLogs)
 	mux.HandleFunc("GET /v1/lsp/fix-targets", c.handleGetLSPFixTargets)
 	mux.HandleFunc("GET /v1/fs/list", c.handleGetFSList)
 	mux.HandleFunc("POST /v1/fs/validate", c.handlePostFSValidate)

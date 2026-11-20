@@ -510,9 +510,10 @@ GET  /v1/skills/installed        # 扫描已安装技能
 GET /v1/logs                        # 列出日志文件
 GET /v1/logs/{name}?tail=1000       # 读取文本（tail=0 = 整个文件）
 GET /v1/logs/{name}?download=1      # 原样下载（附件）
+DELETE /v1/logs                     # 清空全部日志
 ```
 
-远程部署下客户端与 service 不在同一台机器，桌面端无法直接打开 `tigerAgent.log`，只能通过这些接口取回内容（桌面端入口：设置 → 服务端日志 → 查看/下载）。
+远程部署下客户端与 service 不在同一台机器，桌面端无法直接打开 `tigerAgent.log`，只能通过这些接口取回内容（桌面端入口：设置 → 服务端日志 → 查看/下载/清空）。
 
 **`GET /v1/logs`** 响应 `200 OK`：
 
@@ -543,6 +544,24 @@ GET /v1/logs/{name}?download=1      # 原样下载（附件）
 | `download=1` | 加 `Content-Disposition: attachment; filename="<name>"`，且**缺省 `tail=0`**（下载默认整文件） |
 
 **安全边界**：`name` 只接受日志文件本身——必须是裸文件名（拒绝路径分隔符与 `..`），且以 `tigerAgent` 开头、以 `.log` 或 `.log.prev` 结尾；其它名字返回 `400`，允许但不存在的文件返回 `404`。正文非下载模式上限 4MB（超出时从末尾截取并对齐到行首），下载不限。日志每次进程启动被截断，读到的就是当前运行的内容。
+
+**`DELETE /v1/logs`** 清空全部日志（与 `GET /v1/logs` 同一白名单），返回 `200 OK`：
+
+```json
+{
+  "dir": "/home/u/.cache/tigerAgent",
+  "truncated": ["tigerAgent.log"],
+  "removed": ["tigerAgent-panic.log", "tigerAgent-2026-11-20T10-00-00.000.log"]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `dir` | string | 被清理的日志目录 |
+| `truncated` | string[] | 原地截断为 0 字节的文件（正在写入的主日志，服务端持有其句柄） |
+| `removed` | string[] | 从磁盘删除的文件（panic 转储、`.prev`、轮转文件） |
+
+正在写入的 `tigerAgent.log` **只截断不删除**：服务端进程对它有写句柄，删除在 Windows 上会失败、在 Unix 上会让后续写入落到已删除的 inode。其它日志文件直接删除，panic 日志在下次写入时自动重新创建；服务端不需要重启，日志继续写回同一文件。目录不存在时同样返回 `200`（两个数组为空）；单个文件清理失败返回 `500`。
 
 ---
 

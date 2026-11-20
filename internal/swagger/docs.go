@@ -216,6 +216,30 @@ const docTemplate = `{
                         }
                     }
                 }
+            },
+            "delete": {
+                "description": "Truncates the active log in place and deletes panic dumps / rotated backups; logging continues without a restart.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "Clear server log files",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.LogClearResult"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
             }
         },
         "/logs/{name}": {
@@ -4850,6 +4874,29 @@ const docTemplate = `{
             "properties": {
                 "path": {
                     "type": "string"
+                }
+            }
+        },
+        "proto.LogClearResult": {
+            "type": "object",
+            "properties": {
+                "dir": {
+                    "description": "Dir is the server-side directory whose logs were cleared.",
+                    "type": "string"
+                },
+                "removed": {
+                    "description": "Removed lists files deleted from disk (panic dumps, rotated logs).",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                },
+                "truncated": {
+                    "description": "Truncated lists files emptied in place. The active log is truncated\nrather than removed because the server keeps it open for writing.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
                 }
             }
         },

@@ -22,3 +22,14 @@ type LogFileList struct {
 	Dir   string        `json:"dir"`
 	Files []LogFileInfo `json:"files"`
 }
+
+// LogClearResult is the response body of DELETE /v1/logs.
+type LogClearResult struct {
+	// Dir is the server-side directory whose logs were cleared.
+	Dir string `json:"dir"`
+	// Truncated lists files emptied in place. The active log is truncated
+	// rather than removed because the server keeps it open for writing.
+	Truncated []string `json:"truncated"`
+	// Removed lists files deleted from disk (panic dumps, rotated logs).
+	Removed []string `json:"removed"`
+}

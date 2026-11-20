@@ -110,3 +110,60 @@ func TestHandleGetLogFile(t *testing.T) {
 	rec = doGet("tigerAgent-panic.log.prev", "")
 	require.Equal(t, http.StatusNotFound, rec.Code, "allowed name that does not exist")
 }
+
+func TestHandleDeleteLogs(t *testing.T) {
+	dir := setupLogDir(t)
+	write := func(name, content string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	active := write("tigerAgent.log", "line1\nline2\n")
+	panicLog := write("tigerAgent-panic.log", "boom\n")
+	prev := write("tigerAgent-panic.log.prev", "older\n")
+	rotated := write("tigerAgent-2026-11-20T10-00-00.000.log", "old\n")
+	config := write("config.json", "{}")
+
+	c := &controllerV1{server: &Server{}}
+	rec := httptest.NewRecorder()
+	c.handleDeleteLogs(rec, httptest.NewRequest(http.MethodDelete, "/v1/logs", nil))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var result proto.LogClearResult
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	require.Equal(t, dir, result.Dir)
+	require.Equal(t, []string{"tigerAgent.log"}, result.Truncated,
+		"the active log is truncated in place, not removed")
+	require.ElementsMatch(t,
+		[]string{"tigerAgent-panic.log", "tigerAgent-panic.log.prev", "tigerAgent-2026-11-20T10-00-00.000.log"},
+		result.Removed)
+
+	info, err := os.Stat(active)
+	require.NoError(t, err, "the writer keeps its handle, so the file must stay")
+	require.Zero(t, info.Size())
+	for _, path := range []string{panicLog, prev, rotated} {
+		_, statErr := os.Stat(path)
+		require.True(t, os.IsNotExist(statErr), "removed: %s", path)
+	}
+	_, err = os.Stat(config)
+	require.NoError(t, err, "files outside the log allowlist are never touched")
+
+	// Clearing again succeeds and only re-truncates the still-open active log.
+	rec = httptest.NewRecorder()
+	c.handleDeleteLogs(rec, httptest.NewRequest(http.MethodDelete, "/v1/logs", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	result = proto.LogClearResult{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	require.Equal(t, []string{"tigerAgent.log"}, result.Truncated)
+	require.Empty(t, result.Removed)
+}
+
+func TestClearLogFilesMissingDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("TIGERAGENT_CACHE_DIR", dir)
+	result, err := clearLogFiles(dir)
+	require.NoError(t, err, "nothing to clear is not an error")
+	require.Empty(t, result.Truncated)
+	require.Empty(t, result.Removed)
+}
