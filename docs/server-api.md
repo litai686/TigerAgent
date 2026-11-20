@@ -95,6 +95,8 @@ Authorization: Bearer <token>
 tigerAgent://192.168.1.20:18471?fp=sha256:…&token=…
 ```
 
+客户端解析格式为 `tigerAgent://[host][:port]?fp=…&token=…`：省略端口时默认 443，适用于域名 / 反向代理部署（如 `tigerAgent://8000-xxx.preview.example.com?fp=…&token=…`，要求代理透传 TCP/TLS）。
+
 可用 `tigerAgent --print-connection` 重新打印，`tigerAgent --rotate-token` 轮换全部 token（打印新连接串后退出，运行中的服务端 1 秒内重新加载）。
 
 未被 token 保护的匿名端点（不含用户数据）：
