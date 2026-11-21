@@ -35,6 +35,7 @@ type PromptDat struct {
 	Config             config.Config
 	WorkingDir         string
 	IsGitRepo          bool
+	LSPEnabled         bool
 	Platform           string
 	Date               string
 	GitStatus          string
@@ -206,15 +207,18 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		availSkillXML = skills.ToPromptXML(allSkills)
 	}
 
-	isGit := isGitRepo(store.WorkingDir())
+	isGit := isGitRepo(ctx, workingDir)
 	data := PromptDat{
 		Provider:      provider,
 		Model:         model,
 		Config:        *cfg,
 		WorkingDir:    filepath.ToSlash(workingDir),
 		IsGitRepo:     isGit,
+		LSPEnabled:    cfg.LSPToolsEnabled(),
 		Platform:      platform,
-		Date:          p.now().Format("1/2/2006"),
+		// ISO-8601: the old "1/2/2006" layout renders day and month in an
+		// order the model has to guess, which shows up in wrong date math.
+		Date:          p.now().Format("2006-01-02"),
 		AvailSkillXML: availSkillXML,
 	}
 
@@ -234,7 +238,7 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 
 	if isGit {
 		var err error
-		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())
+		data.GitStatus, err = getGitStatus(ctx, workingDir)
 		if err != nil {
 			return PromptDat{}, err
 		}
@@ -249,9 +253,16 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	return data, nil
 }
 
-func isGitRepo(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, ".git"))
-	return err == nil
+// isGitRepo reports whether dir is inside a git working tree. It asks git
+// instead of stat-ing .git so a workspace opened on a subdirectory of a
+// repository (or a linked worktree) is still detected; the old os.Stat probe
+// answered "no" there, which silently dropped the whole <env> git snapshot.
+func isGitRepo(ctx context.Context, dir string) bool {
+	sh := shell.NewShell(&shell.Options{
+		WorkingDir: dir,
+	})
+	out, _, err := sh.Exec(ctx, "git rev-parse --is-inside-work-tree 2>/dev/null")
+	return err == nil && strings.TrimSpace(out) == "true"
 }
 
 // projectTreeMaxFiles bounds how many entries the <project_structure> snapshot
@@ -310,8 +321,15 @@ func getGitBranch(ctx context.Context, sh *shell.Shell) (string, error) {
 	return fmt.Sprintf("Current branch: %s\n", out), nil
 }
 
+// gitStatusMaxLines bounds the status snapshot injected into the prompt so a
+// huge dirty tree cannot grow the fixed prefix without bound.
+const gitStatusMaxLines = 20
+
 func getGitStatusSummary(ctx context.Context, sh *shell.Shell) (string, error) {
-	out, _, err := sh.Exec(ctx, "git status --short 2>/dev/null | head -20")
+	// Truncate in Go instead of piping to "head": head comes from PATH and is
+	// missing on Windows installs without external coreutils, which made the
+	// whole snapshot silently disappear there (the error is swallowed below).
+	out, _, err := sh.Exec(ctx, "git status --short 2>/dev/null")
 	if err != nil {
 		return "", nil
 	}
@@ -319,7 +337,17 @@ func getGitStatusSummary(ctx context.Context, sh *shell.Shell) (string, error) {
 	if out == "" {
 		return "Status: clean\n", nil
 	}
-	return fmt.Sprintf("Status:\n%s\n", out), nil
+	return fmt.Sprintf("Status:\n%s\n", firstLines(out, gitStatusMaxLines)), nil
+}
+
+// firstLines keeps the first n lines of s and returns s unchanged when it is
+// already short enough.
+func firstLines(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) <= n {
+		return s
+	}
+	return strings.Join(lines[:n], "\n")
 }
 
 func getGitRecentCommits(ctx context.Context, sh *shell.Shell) (string, error) {

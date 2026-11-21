@@ -360,6 +360,19 @@ func (c *Config) EnabledMCPNames() []string {
 	return names
 }
 
+// LSPToolsEnabled reports whether LSP tooling is active for this config:
+// explicit server entries always count, and auto_lsp defaults to on when the
+// option is unset (servers are then started from project root markers).
+// Both the tool catalogue and the system prompt gate on this one predicate so
+// the model can never end up with lsp_* tools (and diagnostics in tool output)
+// but no instruction about them, or vice versa.
+func (c *Config) LSPToolsEnabled() bool {
+	if len(c.LSP) > 0 {
+		return true
+	}
+	return c.Options == nil || c.Options.AutoLSP == nil || *c.Options.AutoLSP
+}
+
 type LSPs map[string]LSPConfig
 
 type LSP struct {

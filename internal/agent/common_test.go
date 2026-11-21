@@ -122,7 +122,7 @@ func testSessionAgent(env fakeEnv, large, small llm.ModelRunner, systemPrompt st
 
 func coderAgent(r *vcr.Recorder, env fakeEnv, large, small llm.ModelRunner) (SessionAgent, error) {
 	fixedTime := func() time.Time {
-		t, _ := time.Parse("1/2/2006", "1/1/2025")
+		t, _ := time.Parse("2006-01-02", "2025-01-01")
 		return t
 	}
 	prompt, err := coderPrompt(

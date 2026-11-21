@@ -156,12 +156,12 @@ const recommendedContextWindow = 128_000
 //
 // The budget exists because that text drifts up invisibly: the bash tool once
 // carried a 5.2k-char commit/PR playbook (67% of its description) that now
-// lives in the git-commit skill. Measured default catalogue after that move
-// and the shallow project-tree snapshot: ~8.9k tokens over 27 tools, largest
-// single tool (bash) ~0.9k. The headroom above that is small on purpose — a
-// re-added playbook (~1.3k tokens) must fail TestPrefixBudget instead of
-// silently eating the work window.
-const prefixBudgetTokens = 9_200
+// lives in the git-commit skill. Measured default catalogue (2026-11, 25
+// tools): ~9.2k tokens, roughly 3.3k system prompt + 5.9k tool schemas,
+// largest single tool (bash) ~0.9k. The headroom above that is small on
+// purpose — a re-added playbook (~1.3k tokens) must fail TestPrefixBudget
+// instead of silently eating the work window.
+const prefixBudgetTokens = 9_400
 
 // maxToolPrefixTokens caps what ONE tool may cost, description and schema
 // together. A single tool that outgrows this is a playbook that belongs in a

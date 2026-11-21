@@ -3,7 +3,7 @@ Execute shell commands; long-running commands automatically move to background a
 <cross_platform>
 Uses mvdan/sh interpreter (Bash-compatible on all platforms including Windows).
 Use forward slashes for paths: "ls C:/foo/bar" not "ls C:\foo\bar".
-Common shell builtins and core utils available on Windows.
+On Windows these ship built in: cat, chmod, cp, find, gzip, jq, ls, mkdir, mktemp, mv, rm, shasum, tar, touch, xargs. sed/awk/head/tail/wc come from PATH and are often missing - use `node -e` or the grep/view tools instead.
 </cross_platform>
 
 <execution_steps>
