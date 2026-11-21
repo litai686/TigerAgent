@@ -73,6 +73,21 @@ func IsDotGitName(segment string) bool {
 	return segment == ".git"
 }
 
+// ProjectDataDirName is the default per-workspace data directory name. It
+// holds tigerAgent's own state (config snapshot, sessions DB, undo), so the
+// projects file tree never lists it.
+const ProjectDataDirName = ".tigerAgent"
+
+// IsProjectDataDirName reports whether a single path segment names the
+// workspace data directory. Same Windows normalization as IsDotGitName.
+func IsProjectDataDirName(segment string) bool {
+	if runtime.GOOS == "windows" {
+		segment = strings.TrimRight(segment, ". ")
+		return strings.EqualFold(segment, ProjectDataDirName)
+	}
+	return segment == ProjectDataDirName
+}
+
 // ResolveWorkspacePath maps a workspace relative path to the physical
 // absolute path inside root, rejecting anything that escapes it. Symlinks are
 // resolved, both for the target (when it exists) and for its nearest existing

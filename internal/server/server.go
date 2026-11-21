@@ -217,6 +217,7 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("DELETE /v1/logs", c.handleDeleteLogs)
 	mux.HandleFunc("GET /v1/fs/list", c.handleGetFSList)
 	mux.HandleFunc("POST /v1/fs/validate", c.handlePostFSValidate)
+	mux.HandleFunc("POST /v1/fs/mkdir", c.handlePostFSMkdir)
 	mux.HandleFunc("GET /v1/skills/installed", c.handleGetSkillsInstalled)
 	mux.HandleFunc("POST /v1/skills/install", c.handlePostSkillsInstall)
 	mux.HandleFunc("POST /v1/skills/install-zip", c.handlePostSkillsInstallZip)
@@ -273,6 +274,9 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("GET /v1/workspaces/{id}/files/content", c.handleGetWorkspaceFileContent)
 	mux.HandleFunc("PUT /v1/workspaces/{id}/files/content", c.handlePutWorkspaceFileContent)
 	mux.HandleFunc("POST /v1/workspaces/{id}/files/rename", c.handlePostWorkspaceFileRename)
+	mux.HandleFunc("POST /v1/workspaces/{id}/files/delete", c.handlePostWorkspaceFileDelete)
+	mux.HandleFunc("POST /v1/workspaces/{id}/files/create", c.handlePostWorkspaceFileCreate)
+	mux.HandleFunc("POST /v1/workspaces/{id}/files/upload", c.handlePostWorkspaceFileUpload)
 	mux.HandleFunc("GET /v1/workspaces/{id}/files/raw", c.handleGetWorkspaceFileRaw)
 	mux.HandleFunc("GET /v1/workspaces/{id}/git/status", c.handleGetWorkspaceGitStatus)
 	mux.HandleFunc("GET /v1/workspaces/{id}/git/diff", c.handleGetWorkspaceGitDiff)
@@ -313,14 +317,24 @@ func (s *Server) installHandler() {
 const maxRequestBodyBytes = 128 << 20
 
 // bodyLimitHandler wraps r.Body in http.MaxBytesReader so oversized payloads
-// fail the decode instead of being read whole.
+// fail the decode instead of being read whole. The upload endpoint is exempt:
+// it streams the body straight to disk (bounded by disk space, not memory), so
+// the in-memory cap would reject large files for no reason.
 func bodyLimitHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil {
+		if r.Body != nil && !isStreamingUpload(r) {
 			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isStreamingUpload matches POST /v1/workspaces/{id}/files/upload, the only
+// handler that never buffers its request body.
+func isStreamingUpload(r *http.Request) bool {
+	return r.Method == http.MethodPost &&
+		strings.HasPrefix(r.URL.Path, "/v1/workspaces/") &&
+		strings.HasSuffix(r.URL.Path, "/files/upload")
 }
 
 // Handler returns the server's HTTP handler. Exposed so test harnesses

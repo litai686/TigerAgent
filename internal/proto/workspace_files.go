@@ -78,6 +78,52 @@ type FileWriteResult struct {
 	ModTime int64  `json:"mtime"`
 }
 
+// FileDeleteRequest is the body of POST /v1/workspaces/{id}/files/delete.
+type FileDeleteRequest struct {
+	// Path is the workspace relative path of the entry to delete. An empty
+	// path (or ".") deletes the workspace root itself. Directories are
+	// always removed together with their whole subtree.
+	Path string `json:"path"`
+}
+
+// FileDeleteResult is the payload of POST /v1/workspaces/{id}/files/delete.
+type FileDeleteResult struct {
+	// Path is the deleted workspace relative path ("" for the root).
+	Path string `json:"path"`
+	// Name is the deleted entry basename.
+	Name string `json:"name"`
+	// IsDir reports whether a directory (or a symlink to one) was removed.
+	IsDir bool `json:"is_dir"`
+}
+
+// FileCreateRequest is the body of POST /v1/workspaces/{id}/files/create.
+type FileCreateRequest struct {
+	// Path is the workspace relative parent directory ("" = root); it must
+	// already exist.
+	Path string `json:"path"`
+	// Name is the new entry basename (single path segment).
+	Name string `json:"name"`
+	// IsDir creates a directory instead of an empty file.
+	IsDir bool `json:"is_dir"`
+}
+
+// FileCreateResult is the payload of POST /v1/workspaces/{id}/files/create.
+type FileCreateResult struct {
+	// Path is the new workspace relative path ("/" separated).
+	Path  string `json:"path"`
+	Name  string `json:"name"`
+	IsDir bool   `json:"is_dir"`
+}
+
+// FileUploadResult is the payload of POST /v1/workspaces/{id}/files/upload.
+type FileUploadResult struct {
+	// Path is the workspace relative path of the written file.
+	Path    string `json:"path"`
+	Name    string `json:"name"`
+	Size    int64  `json:"size"`
+	ModTime int64  `json:"mtime"`
+}
+
 // GitStatusEntry is one `git status --porcelain=v1` record.
 type GitStatusEntry struct {
 	// Path is the workspace relative path ("/" separated).

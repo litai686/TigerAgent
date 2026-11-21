@@ -901,6 +901,8 @@ func (b *Backend) VersionInfo() proto.VersionInfo {
 			"skills_install",
 			"workspace_files",
 			"workspace_files_write",
+			"workspace_files_delete",
+			"workspace_files_create",
 			"workspace_git",
 		},
 	}
@@ -980,16 +982,24 @@ func validateClientID(id string) (string, error) {
 }
 
 func workspaceToProto(ws *Workspace) proto.Workspace {
-	cfg := ws.Cfg.Config()
 	out := proto.Workspace{
 		ID:      ws.ID,
 		Path:    ws.Path,
-		YOLO:    ws.Cfg.Overrides().SkipPermissionRequests,
-		DataDir: cfg.Options.DataDirectory,
-		Debug:   cfg.Options.Debug,
-		Config:  cfg,
 		Env:     ws.Env,
 		Version: version.Version,
+	}
+	if info, err := os.Stat(ws.Path); err == nil && info.IsDir() {
+		out.Exists = true
+	}
+	// Synthetic workspaces (tests) may carry no config store; the list
+	// endpoint must still answer instead of panicking.
+	if ws.Cfg != nil {
+		if cfg := ws.Cfg.Config(); cfg != nil {
+			out.Config = cfg
+			out.YOLO = ws.Cfg.Overrides().SkipPermissionRequests
+			out.DataDir = cfg.Options.DataDirectory
+			out.Debug = cfg.Options.Debug
+		}
 	}
 	if ws.Skills != nil {
 		out.Skills = skillStatesToProto(ws.Skills.States())

@@ -203,41 +203,6 @@ definitions:
         description: Timeout in seconds. Default 30.
         type: integer
     type: object
-  config.LSPConfig:
-    properties:
-      args:
-        items:
-          type: string
-        type: array
-      command:
-        type: string
-      disabled:
-        type: boolean
-      env:
-        additionalProperties:
-          type: string
-        type: object
-      filetypes:
-        items:
-          type: string
-        type: array
-      init_options:
-        additionalProperties: {}
-        type: object
-      options:
-        additionalProperties: {}
-        type: object
-      root_markers:
-        items:
-          type: string
-        type: array
-      timeout:
-        type: integer
-    type: object
-  config.LSPs:
-    additionalProperties:
-      $ref: '#/definitions/config.LSPConfig'
-    type: object
   config.MCPConfig:
     properties:
       args:
@@ -662,8 +627,6 @@ definitions:
             $ref: '#/definitions/config.HookConfig'
           type: array
         type: object
-      lsp:
-        $ref: '#/definitions/config.LSPs'
       mcp:
         $ref: '#/definitions/config.MCPs'
       model:
@@ -702,8 +665,6 @@ definitions:
     properties:
       attribution:
         $ref: '#/definitions/config.Attribution'
-      auto_lsp:
-        type: boolean
       bash_allow_all:
         description: |-
           BashAllowAll disables the bash command deny-list (sudo, apt, systemctl,
@@ -723,8 +684,6 @@ definitions:
           verbatim. After defaulting the stored value is always absolute.
         type: string
       debug:
-        type: boolean
-      debug_lsp:
         type: boolean
       disable_default_providers:
         type: boolean
@@ -826,22 +785,6 @@ definitions:
     x-enum-varnames:
     - ScopeGlobal
     - ScopeWorkspace
-  lsp.ServerState:
-    enum:
-    - 0
-    - 1
-    - 2
-    - 3
-    - 4
-    - 5
-    type: integer
-    x-enum-varnames:
-    - StateUnstarted
-    - StateStarting
-    - StateReady
-    - StateError
-    - StateStopped
-    - StateDisabled
   proto.APIKeyKind:
     enum:
     - string
@@ -981,6 +924,47 @@ definitions:
           answer, not an execution).
         type: string
     type: object
+  proto.DirEntry:
+    properties:
+      external:
+        description: |-
+          External marks symlinks whose target escapes the workspace. The UI
+          disables expanding and previewing them.
+        type: boolean
+      hidden:
+        description: Hidden marks entries whose name starts with ".".
+        type: boolean
+      is_dir:
+        description: |-
+          IsDir is true for directories, including symlinks that resolve to a
+          directory inside the workspace.
+        type: boolean
+      mtime:
+        type: integer
+      name:
+        type: string
+      path:
+        description: |-
+          Path is the logical workspace relative path ("/" separated). It is not
+          the symlink-resolved physical path: the file tree keys on it.
+        type: string
+      size:
+        type: integer
+      symlink:
+        description: Symlink marks entries that are symbolic links.
+        type: boolean
+    type: object
+  proto.DirListing:
+    properties:
+      entries:
+        items:
+          $ref: '#/definitions/proto.DirEntry'
+        type: array
+      path:
+        type: string
+      truncated:
+        type: boolean
+    type: object
   proto.Error:
     properties:
       message:
@@ -1003,12 +987,153 @@ definitions:
       version:
         type: integer
     type: object
+  proto.FileContent:
+    properties:
+      binary:
+        description: |-
+          Binary is true when the bytes are not valid UTF-8. Content is empty
+          and Encoding is "" in that case.
+        type: boolean
+      content:
+        type: string
+      encoding:
+        description: Encoding is "utf-8" or "utf-8-bom".
+        type: string
+      line_count:
+        type: integer
+      mtime:
+        description: ModTime is the file mtime in Unix seconds at stat time.
+        type: integer
+      path:
+        type: string
+      size:
+        type: integer
+      truncated:
+        description: Truncated reports that bytes remain unread past the max_bytes
+          limit.
+        type: boolean
+    type: object
+  proto.FileCreateRequest:
+    properties:
+      is_dir:
+        description: IsDir creates a directory instead of an empty file.
+        type: boolean
+      name:
+        description: Name is the new entry basename (single path segment).
+        type: string
+      path:
+        description: |-
+          Path is the workspace relative parent directory ("" = root); it must
+          already exist.
+        type: string
+    type: object
+  proto.FileCreateResult:
+    properties:
+      is_dir:
+        type: boolean
+      name:
+        type: string
+      path:
+        description: Path is the new workspace relative path ("/" separated).
+        type: string
+    type: object
+  proto.FileDeleteRequest:
+    properties:
+      path:
+        description: |-
+          Path is the workspace relative path of the entry to delete. An empty
+          path (or ".") deletes the workspace root itself. Directories are
+          always removed together with their whole subtree.
+        type: string
+    type: object
+  proto.FileDeleteResult:
+    properties:
+      is_dir:
+        description: IsDir reports whether a directory (or a symlink to one) was removed.
+        type: boolean
+      name:
+        description: Name is the deleted entry basename.
+        type: string
+      path:
+        description: Path is the deleted workspace relative path ("" for the root).
+        type: string
+    type: object
+  proto.FileRenameRequest:
+    properties:
+      name:
+        description: Name is the new basename; it must not contain path separators.
+        type: string
+      path:
+        description: |-
+          Path is the workspace relative path of the entry to rename. The
+          workspace root itself cannot be renamed.
+        type: string
+    type: object
+  proto.FileRenameResult:
+    properties:
+      name:
+        type: string
+      path:
+        description: Path is the new workspace relative path ("/" separated).
+        type: string
+    type: object
   proto.FileTrackerReadRequest:
     properties:
       path:
         type: string
       session_id:
         type: string
+    type: object
+  proto.FileUploadResult:
+    properties:
+      mtime:
+        type: integer
+      name:
+        type: string
+      path:
+        description: Path is the workspace relative path of the written file.
+        type: string
+      size:
+        type: integer
+    type: object
+  proto.FileWriteRequest:
+    properties:
+      content:
+        type: string
+      expected_mtime:
+        description: |-
+          ExpectedMTime and ExpectedSize are optional optimistic-concurrency
+          guards: when set and the file changed since the client read it, the
+          write is rejected with 409 instead of silently overwriting.
+        type: integer
+      expected_size:
+        type: integer
+      path:
+        type: string
+    type: object
+  proto.FileWriteResult:
+    properties:
+      mtime:
+        type: integer
+      path:
+        type: string
+      size:
+        type: integer
+    type: object
+  proto.GitDiff:
+    properties:
+      binary:
+        type: boolean
+      diff:
+        type: string
+      path:
+        type: string
+      staged:
+        type: boolean
+      truncated:
+        type: boolean
+      untracked:
+        type: boolean
     type: object
   proto.GitInfo:
     properties:
@@ -1021,49 +1146,54 @@ definitions:
       path:
         type: string
     type: object
-  proto.LSPClientInfo:
+  proto.GitStatus:
     properties:
-      connected_at:
-        type: string
-      diagnostic_count:
+      ahead:
         type: integer
-      error: {}
-      error_type:
+      behind:
+        type: integer
+      branch:
         type: string
-      name:
-        type: string
-      state:
-        $ref: '#/definitions/lsp.ServerState'
-    type: object
-  proto.LSPFixResult:
-    properties:
-      error:
-        type: string
-      name:
-        type: string
-      output:
-        type: string
-      running:
+      detached:
         type: boolean
-      state:
-        $ref: '#/definitions/lsp.ServerState'
+      entries:
+        items:
+          $ref: '#/definitions/proto.GitStatusEntry'
+        type: array
+      exists:
+        type: boolean
+      git_installed:
+        type: boolean
+      head:
+        type: string
+      is_repo:
+        type: boolean
+      nested_repos:
+        description: |-
+          NestedRepos lists workspace relative roots of git repositories found
+          below a workspace that is not itself a repository (e.g. "pi"). Empty
+          when the workspace root is a repository.
+        items:
+          type: string
+        type: array
+      truncated:
+        type: boolean
     type: object
-  proto.LSPFixTarget:
+  proto.GitStatusEntry:
     properties:
-      command:
+      ignored:
+        type: boolean
+      index:
         type: string
-      hint:
+      orig_path:
+        description: OrigPath is the pre-rename path for R/C entries, "" otherwise.
         type: string
-      name:
-        type: string
-      requires:
-        type: string
-      url:
-        type: string
-    type: object
-  proto.LSPStartRequest:
-    properties:
       path:
+        description: Path is the workspace relative path ("/" separated).
+        type: string
+      untracked:
+        type: boolean
+      worktree:
         type: string
     type: object
   proto.LogClearResult:
@@ -1072,8 +1202,7 @@ definitions:
         description: Dir is the server-side directory whose logs were cleared.
         type: string
       removed:
-        description: Removed lists files deleted from disk (panic dumps, rotated
-          logs).
+        description: Removed lists files deleted from disk (panic dumps, rotated logs).
         items:
           type: string
         type: array
@@ -1395,7 +1524,6 @@ definitions:
   proto.TLSInfo:
     properties:
       auth:
-        description: 'Auth is "token" (Authorization: Bearer required) or "none".'
         type: string
       fingerprint:
         type: string
@@ -1422,6 +1550,9 @@ definitions:
     type: object
   proto.VersionInfo:
     properties:
+      auth:
+        description: 'Auth is "token" (Authorization: Bearer required) or "none".'
+        type: string
       build_id:
         type: string
       capabilities:
@@ -1432,9 +1563,6 @@ definitions:
         items:
           type: string
         type: array
-      auth:
-        description: 'Auth is "token" (Authorization: Bearer required) or "none".'
-        type: string
       commit:
         type: string
       go_version:
@@ -1470,6 +1598,14 @@ definitions:
         items:
           type: string
         type: array
+      exists:
+        description: |-
+          Exists reports whether Path still resolves to a directory on the
+          server host. It is computed on every response (live stat): a
+          workspace whose directory was deleted stays alive until its last SSE
+          stream detaches, and clients use this flag to hide it instead of
+          surfacing a project that can no longer be opened.
+        type: boolean
       id:
         type: string
       path:
@@ -1507,6 +1643,7 @@ definitions:
       cpu_physical_cores:
         type: integer
       cpu_usage:
+        description: 0..1；0 也可能是真的空闲，未知平台恒为 0
         type: number
       disk_available:
         type: integer
@@ -1568,7 +1705,7 @@ info:
     url: https://charm.sh
   description: tigerAgent is an AI coding assistant server. This API is served over
     a Unix socket (or Windows named pipe) and provides programmatic access to workspaces,
-    sessions, agents, LSP, MCP, and more.
+    sessions, agents, MCP, and more.
   license:
     name: MIT
     url: https://tigerAgent/blob/main/LICENSE
@@ -1653,6 +1790,31 @@ paths:
           schema:
             $ref: '#/definitions/proto.Error'
       summary: List server directory
+      tags:
+      - fs
+  /fs/mkdir:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Folder name
+        in: body
+        name: request
+        required: true
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Create a folder under the server home directory
       tags:
       - fs
   /fs/validate:
@@ -1757,20 +1919,6 @@ paths:
       summary: Read a server log file
       tags:
       - system
-  /lsp/fix-targets:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            items:
-              $ref: '#/definitions/proto.LSPFixTarget'
-            type: array
-      summary: List LSP repair targets
-      tags:
-      - lsp
   /settings:
     get:
       produces:
@@ -2652,6 +2800,335 @@ paths:
       summary: Stream workspace events (SSE)
       tags:
       - workspaces
+  /workspaces/{id}/files:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Workspace relative directory (default root)
+        in: query
+        name: path
+        type: string
+      - description: Set 0 to filter dot entries (default 1)
+        in: query
+        name: show_hidden
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.DirListing'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List workspace directory
+      tags:
+      - files
+  /workspaces/{id}/files/content:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Workspace relative file path
+        in: query
+        name: path
+        required: true
+        type: string
+      - description: Read limit (default 1 MiB, 4 KiB..8 MiB)
+        in: query
+        name: max_bytes
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.FileContent'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Read workspace file
+      tags:
+      - files
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Relative path and new content
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.FileWriteRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.FileWriteResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Write workspace file content
+      tags:
+      - files
+  /workspaces/{id}/files/create:
+    post:
+      consumes:
+      - application/json
+      description: Creates an empty file or a directory under path.
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Parent directory, name and kind
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.FileCreateRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.FileCreateResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Create workspace entry
+      tags:
+      - files
+  /workspaces/{id}/files/delete:
+    post:
+      consumes:
+      - application/json
+      description: Deletes a file, a directory subtree, or the workspace root.
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Relative path (empty = workspace root)
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.FileDeleteRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.FileDeleteResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Delete workspace entry
+      tags:
+      - files
+  /workspaces/{id}/files/raw:
+    get:
+      description: Raw file bytes as an attachment (no size cap, binary-safe).
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Workspace relative file path
+        in: query
+        name: path
+        required: true
+        type: string
+      produces:
+      - application/octet-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Download workspace file
+      tags:
+      - files
+  /workspaces/{id}/files/rename:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Relative path and new name
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.FileRenameRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.FileRenameResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Rename workspace entry
+      tags:
+      - files
+  /workspaces/{id}/files/upload:
+    post:
+      consumes:
+      - application/octet-stream
+      description: Streams the raw request body into a file inside path (temp file
+        + atomic rename).
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Workspace relative target directory (default root)
+        in: query
+        name: path
+        type: string
+      - description: Target file name
+        in: query
+        name: name
+        required: true
+        type: string
+      - description: Set 1 to replace an existing file
+        in: query
+        name: overwrite
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.FileUploadResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Upload workspace file
+      tags:
+      - files
   /workspaces/{id}/filetracker/lastread:
     get:
       parameters:
@@ -2743,7 +3220,7 @@ paths:
       summary: Get workspace git info
       tags:
       - system
-  /workspaces/{id}/lsps:
+  /workspaces/{id}/git/diff:
     get:
       parameters:
       - description: Workspace ID
@@ -2751,38 +3228,14 @@ paths:
         name: id
         required: true
         type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties:
-              $ref: '#/definitions/proto.LSPClientInfo'
-            type: object
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/proto.Error'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/proto.Error'
-      summary: List LSP clients
-      tags:
-      - lsp
-  /workspaces/{id}/lsps/{lsp}/diagnostics:
-    get:
-      parameters:
-      - description: Workspace ID
-        in: path
-        name: id
+      - description: Workspace relative file path
+        in: query
+        name: path
         required: true
         type: string
-      - description: LSP client name
-        in: path
-        name: lsp
-        required: true
+      - description: 1 = diff index against HEAD
+        in: query
+        name: staged
         type: string
       produces:
       - application/json
@@ -2790,98 +3243,15 @@ paths:
         "200":
           description: OK
           schema:
-            type: object
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/proto.Error'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/proto.Error'
-      summary: Get LSP diagnostics
-      tags:
-      - lsp
-  /workspaces/{id}/lsps/{lsp}/fix:
-    get:
-      parameters:
-      - description: Workspace ID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: LSP client name
-        in: path
-        name: lsp
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/proto.LSPFixResult'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/proto.Error'
-      summary: Get LSP repair status
-      tags:
-      - lsp
-    post:
-      parameters:
-      - description: Workspace ID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: LSP client name
-        in: path
-        name: lsp
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/proto.LSPFixResult'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/proto.Error'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/proto.Error'
-      summary: Repair (install + start) an LSP server
-      tags:
-      - lsp
-  /workspaces/{id}/lsps/start:
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: Workspace ID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: LSP start request
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/proto.LSPStartRequest'
-      responses:
-        "200":
-          description: OK
+            $ref: '#/definitions/proto.GitDiff'
         "400":
           description: Bad Request
           schema:
             $ref: '#/definitions/proto.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/proto.Error'
         "404":
           description: Not Found
           schema:
@@ -2890,20 +3260,24 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/proto.Error'
-      summary: Start LSP server
+      summary: Get workspace git diff
       tags:
-      - lsp
-  /workspaces/{id}/lsps/stop:
-    post:
+      - git
+  /workspaces/{id}/git/status:
+    get:
       parameters:
       - description: Workspace ID
         in: path
         name: id
         required: true
         type: string
+      produces:
+      - application/json
       responses:
         "200":
           description: OK
+          schema:
+            $ref: '#/definitions/proto.GitStatus'
         "404":
           description: Not Found
           schema:
@@ -2912,9 +3286,9 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/proto.Error'
-      summary: Stop all LSP servers
+      summary: Get workspace git status
       tags:
-      - lsp
+      - git
   /workspaces/{id}/mcp/docker/disable:
     post:
       parameters:

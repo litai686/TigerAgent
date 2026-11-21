@@ -6,6 +6,12 @@
 >
 > 后续变更（2026-11-20）：新增文件下载到本机——服务端 `GET /v1/workspaces/{id}/files/raw`（原始字节、无大小上限，契约见 [`docs/server-api.md`](server-api.md) §12.2.1），桌面端「预览」旁新增「下载」按钮与文件树右键「下载到本地」（Rust `download_workspace_file` 先弹保存对话框再流式传输，按 `workspace-download-progress` 事件在按钮上显示百分比进度）；项目管理视图空白区禁用浏览器默认右键菜单。
 >
+> 后续变更（2026-11-21）：项目管理新增**新建与上传**——服务端 `POST /v1/workspaces/{id}/files/create`（`{path, name, is_dir}`，新建空文件/文件夹，同名 409，`.git`/`.tigerAgent` 保留名 403）与 `POST /v1/workspaces/{id}/files/upload`（原始字节体 + `path`/`name`/`overwrite` 查询参数，流式落盘、不设大小上限，契约见 [`docs/server-api.md`](server-api.md) §11.2.5/§11.2.6），capability `workspace_files_create`；桌面端文件区「＋」与目录行右键「新建文件 / 新建文件夹 / 上传文件」，新建走视图内名称输入弹窗，上传走 Rust `upload_workspace_files` 原生多选对话框（流式请求体，按 64 KiB 块读盘，不整文件读入内存、不设大小上限；上传期间预览按钮栏显示实时进度，切换页面不中断）。
+>
+> 后续变更（2026-11-21）：项目文件树固定隐藏 `.tigerAgent` 目录（tigerAgent 自己的数据目录：配置快照、会话库、撤销快照），与 `.git` 一样由服务端目录列表直接过滤（`internal/backend.IsProjectDataDirName`，契约见 [`docs/server-api.md`](server-api.md) §11.1）。
+>
+> 后续变更（2026-11-21）：项目管理新增**删除能力**——服务端 `POST /v1/workspaces/{id}/files/delete`（`{path}`，空串即项目根目录；目录连同整棵子树一次性删除；文件系统根目录与服务端用户 home 目录返回 `403`；符号链接只删链接本身），capability `workspace_files_delete`（契约见 [`docs/server-api.md`](server-api.md) §11.2.4）；桌面端文件树右键「删除」、文件头「删除」按钮与工作目录下拉每行的「✕」（或右键该行）「删除项目根目录」，全部先弹视图内确认遮罩（Enter 删除 / Esc 取消）；**项目根目录是物理删除**（整个目录及其中所有文件，当前选中的项目也可删，删完自动切到下一个项目），成功后调用 Rust `remove_workdir` 同步移除 Agent 工作目录列表；服务端 `GET /v1/workspaces` 新增 `exists` 字段（目录已删但工作区未销毁时为 `false`），项目管理只并入 `exists≠false` 的工作区，避免删完根目录切页回来又出现打不开的项目。Agent 页自身的「移除」只从列表移除、不删磁盘文件，当前选中（`is_default`）不能移除。项目管理里只剩最后一个工作目录时不允许删除（✕ 置灰），保证始终有一个可用工作目录。删除项目根目录时优先复用 `GET /v1/workspaces` 里已知的 `workspace.id`（`project.wsId`）直接删；列表里没有时才 `create_workspace`，并在删除成功后用 Rust `stop_workspace_session` 停掉这条为删除临时建立的会话，避免常驻 SSE 指向已删目录。
+>
 > 后续变更（2026-11-20）：项目管理新增**写能力**——服务端 `POST /v1/workspaces/{id}/files/rename`（同父目录改名，文件/目录，目录改名带整棵子树）与 `PUT /v1/workspaces/{id}/files/content`（覆盖已存在的文本文件，`expected_mtime`/`expected_size` 乐观锁，保留 UTF-8 BOM，临时文件 + rename 落盘），capability `workspace_files_write`（契约见 [`docs/server-api.md`](server-api.md) §11.2.2/§11.2.3）；桌面端文件树右键或右侧文件头「重命名」进入内联改名（Enter 提交、Esc 取消），预览头「编辑」进入 textarea 编辑（Ctrl/Cmd+S 保存，409 提示刷新后重试，保存成功后保留编辑态与光标/滚动位置），二进制与被截断文件不可编辑。
 >
 > 后续变更（2026-11-20）：服务端首次启动（从未配置过 `work_directories`）自动创建 `~/tiger` 并初始化为默认工作目录（`config.EnsureDefaultWorkDir`，契约见 [`docs/server-api.md`](server-api.md) §1.5）；「项目管理」进入时默认选中默认工作目录（当前工作目录），不再恢复上次浏览的项目。桌面端行为见 [`desktop/doc/frontend-architecture.md`](../desktop/doc/frontend-architecture.md)。

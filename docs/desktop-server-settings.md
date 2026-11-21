@@ -265,6 +265,7 @@
 | --- | --- |
 | `GET /v1/fs/list?path=/srv` | 列出服务端目录（`{name, path, is_dir, size, mtime}`）；`path` 为空时返回服务端默认根（家目录） |
 | `POST /v1/fs/validate` | body `{ "paths": ["/srv/proj/a"] }` → `{ "results": [{ "path": …, "exists": …, "is_dir": …, "writable": … }] }` |
+| `POST /v1/fs/mkdir` | body `{ "name": "my-project" }` → 在服务端**用户主目录**下创建同名文件夹，返回 `{ "path", "name", "created" }`（单段名称；已存在则 `created=false` 复用）；桌面端「添加工作目录」只填名称后调它 |
 | `GET/POST /v1/settings` 的 `work_directories` 字段 | 持久化列表 + 默认项 |
 
 持久化位置：**新的顶层键 `work_directories`**。不要用 `options.work_directories`——`internal/config/load.go:793 removeLegacyWorkDirectories()` 每次启动都会删它（`load.go:39-41`）。

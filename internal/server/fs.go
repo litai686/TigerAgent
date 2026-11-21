@@ -122,6 +122,58 @@ func (c *controllerV1) handlePostFSValidate(w http.ResponseWriter, r *http.Reque
 	jsonEncode(w, map[string]any{"results": results})
 }
 
+// handlePostFSMkdir creates a folder under the server user home directory and
+// returns its absolute path. The desktop "add work directory" dialog only asks
+// for a name because the client cannot create folders on a remote host.
+//
+//	@Summary		Create a folder under the server home directory
+//	@Tags			fs
+//	@Accept			json
+//	@Produce		json
+//	@Param			request	body	object	true	"Folder name"
+//	@Success		200		{object}	object
+//	@Failure		400		{object}	proto.Error
+//	@Router			/fs/mkdir [post]
+func (c *controllerV1) handlePostFSMkdir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		jsonError(w, http.StatusBadRequest, "工作目录名称不能为空")
+		return
+	}
+	// Only a single path segment is accepted: the folder is always created
+	// directly under the user home directory, never somewhere else.
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
+		jsonError(w, http.StatusBadRequest, "工作目录名称不能包含路径分隔符")
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "无法确定服务端用户主目录")
+		return
+	}
+	target := filepath.Join(home, name)
+	if info, statErr := os.Stat(target); statErr == nil {
+		if !info.IsDir() {
+			jsonError(w, http.StatusBadRequest, "服务端主目录下已存在同名文件: "+name)
+			return
+		}
+		jsonEncode(w, map[string]any{"path": target, "name": name, "created": false})
+		return
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		jsonError(w, http.StatusBadRequest, "创建目录失败: "+err.Error())
+		return
+	}
+	jsonEncode(w, map[string]any{"path": target, "name": name, "created": true})
+}
+
 // resolveAllowedPath normalises path and rejects anything outside the roots a
 // remote client may browse: the user home directory, the server working
 // directory and the configured work directories. Symlinks are resolved first

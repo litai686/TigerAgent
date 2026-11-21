@@ -8,8 +8,14 @@ import (
 // Workspace represents a running app.App workspace with its associated
 // resources and state.
 type Workspace struct {
-	ID       string         `json:"id"`
-	Path     string         `json:"path"`
+	ID   string `json:"id"`
+	Path string `json:"path"`
+	// Exists reports whether Path still resolves to a directory on the
+	// server host. It is computed on every response (live stat): a
+	// workspace whose directory was deleted stays alive until its last SSE
+	// stream detaches, and clients use this flag to hide it instead of
+	// surfacing a project that can no longer be opened.
+	Exists   bool           `json:"exists"`
 	YOLO     bool           `json:"yolo,omitempty"`
 	Debug    bool           `json:"debug,omitempty"`
 	DataDir  string         `json:"data_dir,omitempty"`

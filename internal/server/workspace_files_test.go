@@ -45,6 +45,9 @@ func TestWorkspaceFilesList(t *testing.T) {
 	writeTestFile(t, root, "src/deep/c.txt", "c")
 	writeTestFile(t, root, ".hidden", "h")
 	writeTestFile(t, root, ".git/config", "[core]")
+	// The agent data dir is never part of the tree (root and nested).
+	writeTestFile(t, root, ".tigerAgent/tigerAgent.json", "{}")
+	writeTestFile(t, root, "src/.tigerAgent/tigerAgent.json", "{}")
 
 	code, listing := getWorkspaceJSON[proto.DirListing](t, h, "/v1/workspaces/"+h.workspace.ID+"/files")
 	require.Equal(t, http.StatusOK, code)
@@ -53,7 +56,8 @@ func TestWorkspaceFilesList(t *testing.T) {
 	for _, entry := range listing.Entries {
 		names = append(names, entry.Name)
 	}
-	// Directories first, then case-insensitive names; ".git" never appears.
+	// Directories first, then case-insensitive names; ".git" and ".tigerAgent"
+	// never appear.
 	require.Equal(t, []string{"src", ".hidden", "A.txt", "b.txt"}, names)
 	require.True(t, listing.Entries[0].IsDir)
 	require.True(t, listing.Entries[1].Hidden)
@@ -370,4 +374,190 @@ func TestWorkspaceFilesWriteContent(t *testing.T) {
 	code, _ = doWorkspaceJSON[proto.FileWriteResult](t, h, http.MethodPut, base,
 		proto.FileWriteRequest{Path: "note.txt", Content: "a\x00b"})
 	require.Equal(t, http.StatusBadRequest, code)
+}
+
+func TestWorkspaceFilesDelete(t *testing.T) {
+	h := newE2EHarness(t)
+	root := h.workspace.Path
+	writeTestFile(t, root, "a.txt", "a")
+	writeTestFile(t, root, "dir/inner.txt", "i")
+	writeTestFile(t, root, "dir/deep/more.txt", "m")
+	writeTestFile(t, root, ".git/config", "[core]")
+	base := "/v1/workspaces/" + h.workspace.ID + "/files/delete"
+
+	code, res := doWorkspaceJSON[proto.FileDeleteResult](t, h, http.MethodPost, base,
+		proto.FileDeleteRequest{Path: "a.txt"})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "a.txt", res.Path)
+	require.Equal(t, "a.txt", res.Name)
+	require.False(t, res.IsDir)
+	_, err := os.Stat(filepath.Join(root, "a.txt"))
+	require.True(t, os.IsNotExist(err))
+
+	// 目录一次性删除整棵子树
+	code, res = doWorkspaceJSON[proto.FileDeleteResult](t, h, http.MethodPost, base,
+		proto.FileDeleteRequest{Path: "dir"})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "dir", res.Path)
+	require.True(t, res.IsDir)
+	_, err = os.Stat(filepath.Join(root, "dir"))
+	require.True(t, os.IsNotExist(err))
+
+	code, _ = doWorkspaceJSON[proto.FileDeleteResult](t, h, http.MethodPost, base,
+		proto.FileDeleteRequest{Path: "missing.txt"})
+	require.Equal(t, http.StatusNotFound, code)
+	code, _ = doWorkspaceJSON[proto.FileDeleteResult](t, h, http.MethodPost, base,
+		proto.FileDeleteRequest{Path: ".git/config"})
+	require.Equal(t, http.StatusForbidden, code)
+	code, _ = doWorkspaceJSON[proto.FileDeleteResult](t, h, http.MethodPost, base,
+		proto.FileDeleteRequest{Path: "../escape"})
+	require.Equal(t, http.StatusForbidden, code)
+
+	// 项目根目录本身允许删除（空路径即 workspace 根）
+	code, res = doWorkspaceJSON[proto.FileDeleteResult](t, h, http.MethodPost, base,
+		proto.FileDeleteRequest{Path: ""})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "", res.Path)
+	require.True(t, res.IsDir)
+	_, err = os.Stat(root)
+	require.True(t, os.IsNotExist(err))
+
+	code, _ = doWorkspaceJSON[proto.FileDeleteResult](t, h, http.MethodPost, base,
+		proto.FileDeleteRequest{Path: ""})
+	require.Equal(t, http.StatusNotFound, code)
+}
+
+func TestWorkspaceListReportsMissingPath(t *testing.T) {
+	h := newE2EHarness(t)
+	code, list := getWorkspaceJSON[[]proto.Workspace](t, h, "/v1/workspaces")
+	require.Equal(t, http.StatusOK, code)
+	require.Len(t, list, 1)
+	require.True(t, list[0].Exists)
+
+	code, _ = doWorkspaceJSON[proto.FileDeleteResult](t, h, http.MethodPost,
+		"/v1/workspaces/"+h.workspace.ID+"/files/delete", proto.FileDeleteRequest{Path: ""})
+	require.Equal(t, http.StatusOK, code)
+
+	// 目录删掉后工作区仍存活：列表必须如实返回 exists:false，客户端据此隐藏。
+	code, list = getWorkspaceJSON[[]proto.Workspace](t, h, "/v1/workspaces")
+	require.Equal(t, http.StatusOK, code)
+	require.Len(t, list, 1)
+	require.False(t, list[0].Exists)
+}
+
+func TestWorkspaceFilesCreate(t *testing.T) {
+	h := newE2EHarness(t)
+	root := h.workspace.Path
+	writeTestFile(t, root, "dir/keep.txt", "k")
+	base := "/v1/workspaces/" + h.workspace.ID + "/files/create"
+
+	code, res := doWorkspaceJSON[proto.FileCreateResult](t, h, http.MethodPost, base,
+		proto.FileCreateRequest{Path: "", Name: "newdir", IsDir: true})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "newdir", res.Path)
+	require.True(t, res.IsDir)
+	info, err := os.Stat(filepath.Join(root, "newdir"))
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+
+	code, res = doWorkspaceJSON[proto.FileCreateResult](t, h, http.MethodPost, base,
+		proto.FileCreateRequest{Path: "newdir", Name: "a.txt"})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "newdir/a.txt", res.Path)
+	require.False(t, res.IsDir)
+	data, err := os.ReadFile(filepath.Join(root, "newdir", "a.txt"))
+	require.NoError(t, err)
+	require.Empty(t, data)
+
+	code, _ = doWorkspaceJSON[proto.FileCreateResult](t, h, http.MethodPost, base,
+		proto.FileCreateRequest{Path: "newdir", Name: "a.txt"})
+	require.Equal(t, http.StatusConflict, code)
+	code, _ = doWorkspaceJSON[proto.FileCreateResult](t, h, http.MethodPost, base,
+		proto.FileCreateRequest{Path: "missing", Name: "x"})
+	require.Equal(t, http.StatusNotFound, code)
+	code, _ = doWorkspaceJSON[proto.FileCreateResult](t, h, http.MethodPost, base,
+		proto.FileCreateRequest{Path: "dir/keep.txt", Name: "x"})
+	require.Equal(t, http.StatusBadRequest, code)
+	code, _ = doWorkspaceJSON[proto.FileCreateResult](t, h, http.MethodPost, base,
+		proto.FileCreateRequest{Path: "", Name: "a/b"})
+	require.Equal(t, http.StatusBadRequest, code)
+	code, _ = doWorkspaceJSON[proto.FileCreateResult](t, h, http.MethodPost, base,
+		proto.FileCreateRequest{Path: "", Name: ".git", IsDir: true})
+	require.Equal(t, http.StatusForbidden, code)
+	code, _ = doWorkspaceJSON[proto.FileCreateResult](t, h, http.MethodPost, base,
+		proto.FileCreateRequest{Path: "", Name: ".tigerAgent", IsDir: true})
+	require.Equal(t, http.StatusForbidden, code)
+	code, _ = doWorkspaceJSON[proto.FileCreateResult](t, h, http.MethodPost, base,
+		proto.FileCreateRequest{Path: "../escape", Name: "x"})
+	require.Equal(t, http.StatusForbidden, code)
+}
+
+// postWorkspaceUpload sends a raw body to the upload endpoint.
+func postWorkspaceUpload(t *testing.T, h *e2eHarness, path, body string) (int, proto.FileUploadResult) {
+	t.Helper()
+	var out proto.FileUploadResult
+	req, err := http.NewRequest(http.MethodPost, h.httpSrv.URL+path, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := h.httpSrv.Client().Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	if resp.StatusCode == http.StatusOK {
+		require.NoError(t, json.Unmarshal(data, &out), "body: %s", string(data))
+	}
+	return resp.StatusCode, out
+}
+
+func TestWorkspaceFilesUpload(t *testing.T) {
+	h := newE2EHarness(t)
+	root := h.workspace.Path
+	writeTestFile(t, root, "dir/keep.txt", "k")
+	base := "/v1/workspaces/" + h.workspace.ID + "/files/upload"
+
+	payload := "\x00\x01binary"
+	code, res := postWorkspaceUpload(t, h, base+"?path=dir&name=pic.bin", payload)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "dir/pic.bin", res.Path)
+	require.Equal(t, int64(len(payload)), res.Size)
+	data, err := os.ReadFile(filepath.Join(root, "dir", "pic.bin"))
+	require.NoError(t, err)
+	require.Equal(t, payload, string(data))
+
+	code, _ = postWorkspaceUpload(t, h, base+"?path=dir&name=pic.bin", "x")
+	require.Equal(t, http.StatusConflict, code, "existing file needs overwrite=1")
+	code, res = postWorkspaceUpload(t, h, base+"?path=dir&name=pic.bin&overwrite=1", "zz")
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, int64(2), res.Size)
+
+	code, _ = postWorkspaceUpload(t, h, base+"?name=dir", "x")
+	require.Equal(t, http.StatusBadRequest, code, "directory target is rejected")
+	code, _ = postWorkspaceUpload(t, h, base+"?name=.tigerAgent", "x")
+	require.Equal(t, http.StatusForbidden, code)
+	code, _ = postWorkspaceUpload(t, h, base+"?name=.git/x", "x")
+	require.Equal(t, http.StatusBadRequest, code)
+	code, _ = postWorkspaceUpload(t, h, base+"?path=missing&name=a.txt", "x")
+	require.Equal(t, http.StatusNotFound, code)
+	code, _ = postWorkspaceUpload(t, h, base+"?path=..&name=a.txt", "x")
+	require.Equal(t, http.StatusForbidden, code)
+}
+
+func TestWorkspaceFilesDeleteSymlinkUnlinksOnlyTheLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	h := newE2EHarness(t)
+	outside := t.TempDir()
+	writeTestFile(t, outside, "keep.txt", "k")
+	require.NoError(t, os.Symlink(outside, filepath.Join(h.workspace.Path, "link")))
+
+	code, res := doWorkspaceJSON[proto.FileDeleteResult](t, h, http.MethodPost,
+		"/v1/workspaces/"+h.workspace.ID+"/files/delete",
+		proto.FileDeleteRequest{Path: "link"})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "link", res.Path)
+	_, err := os.Lstat(filepath.Join(h.workspace.Path, "link"))
+	require.True(t, os.IsNotExist(err))
+	require.FileExists(t, filepath.Join(outside, "keep.txt"))
 }

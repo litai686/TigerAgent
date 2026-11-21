@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"text/template"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	"github.com/tigerAgent/tigerAgent/internal/filepathext"
@@ -98,9 +100,73 @@ func (p *Prompt) Build(ctx context.Context, provider, model string, store *confi
 	return sb.String(), nil
 }
 
-func processFile(filePath string) *ContextFile {
-	content, err := os.ReadFile(filePath)
+// maxContextFileBytes bounds ONE injected context file, maxContextBytes the
+// whole injected context. Context paths are user-authored memory (AGENTS.md
+// and similar) and the text rides along in every request, so both caps are
+// needed: the per-file cut stops one huge file, the total stops a directory
+// path from injecting an unbounded number of individually small files. Any
+// cut is announced with an explicit marker instead of silently eating the
+// fixed prefix.
+const (
+	maxContextFileBytes = 32 * 1024
+	maxContextBytes     = 64 * 1024
+)
+
+// contextBudget tracks how much context text may still be injected. Omissions
+// are counted so the prompt can say how many files were dropped; project and
+// user context share one budget, so the total cap covers both together.
+type contextBudget struct {
+	remaining int
+	omitted   int
+}
+
+// add charges content against the budget and reports whether it fits.
+func (b *contextBudget) add(content []byte) bool {
+	if len(content) > b.remaining {
+		b.omitted++
+		return false
+	}
+	b.remaining -= len(content)
+	return true
+}
+
+// truncateUTF8 cuts content to limit bytes on a rune boundary so the injected
+// text stays valid UTF-8. Callers must check len(content) > limit first.
+func truncateUTF8(content []byte, limit int) []byte {
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(content[cut]) {
+		cut--
+	}
+	return content[:cut:cut]
+}
+
+func processFile(filePath string, budget *contextBudget) *ContextFile {
+	if budget.remaining <= 0 {
+		// 预算只减不增：剩余文件不可能再入 prompt，不再读盘，只计数用于省略提示。
+		budget.omitted++
+		return nil
+	}
+	// 最多只读「本文件能贡献的字节数 + 1」：per-file 上限与剩余总预算取小。
+	// 这样超大文件不会被整读进内存，装不下的文件也只要多读 1 字节就能判定。
+	limit := min(maxContextFileBytes, budget.remaining)
+	file, err := os.Open(filePath)
 	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil {
+		return nil
+	}
+	if len(content) > limit {
+		if limit < maxContextFileBytes {
+			// 剩余总预算连 per-file 上限都装不下，本文件直接丢弃。
+			budget.omitted++
+			return nil
+		}
+		content = append(truncateUTF8(content, maxContextFileBytes), fmt.Sprintf("\n... (truncated at %d bytes; read the rest with the view tool)\n", maxContextFileBytes)...)
+	}
+	if !budget.add(content) {
 		return nil
 	}
 	return &ContextFile{
@@ -109,7 +175,7 @@ func processFile(filePath string) *ContextFile {
 	}
 }
 
-func processContextPath(p string, store *config.ConfigStore) []ContextFile {
+func processContextPath(p string, store *config.ConfigStore, budget *contextBudget) []ContextFile {
 	var contexts []ContextFile
 	fullPath := filepathext.SmartJoin(store.WorkingDir(), p)
 	info, err := os.Stat(fullPath)
@@ -122,14 +188,14 @@ func processContextPath(p string, store *config.ConfigStore) []ContextFile {
 				return err
 			}
 			if !d.IsDir() {
-				if result := processFile(path); result != nil {
+				if result := processFile(path, budget); result != nil {
 					contexts = append(contexts, *result)
 				}
 			}
 			return nil
 		})
 	} else {
-		result := processFile(fullPath)
+		result := processFile(fullPath, budget)
 		if result != nil {
 			contexts = append(contexts, *result)
 		}
@@ -150,16 +216,34 @@ func expandPath(path string, store *config.ConfigStore) string {
 	return path
 }
 
-// loadContextFiles loads and deduplicates context files from a list of paths.
-func loadContextFiles(paths []string, store *config.ConfigStore) map[string][]ContextFile {
-	files := map[string][]ContextFile{}
+// formatDate renders the <env> date: unambiguous ISO order plus the server's
+// UTC offset, so "today" is the same day the user means.
+func formatDate(t time.Time) string {
+	return t.Format("2006-01-02 (UTC-07:00)")
+}
+
+// loadContextFiles loads context files in the configured order, deduplicates
+// paths, and charges every file against the shared budget. Order is preserved
+// (config order, then WalkDir's sorted order) because this text is part of the
+// provider-cache prefix: map iteration order would make it unstable.
+func loadContextFiles(paths []string, store *config.ConfigStore, budget *contextBudget) []ContextFile {
+	var files []ContextFile
+	seen := make(map[string]bool, len(paths))
 	for _, pth := range paths {
 		expanded := expandPath(pth, store)
 		pathKey := strings.ToLower(expanded)
-		if _, ok := files[pathKey]; ok {
+		if seen[pathKey] {
 			continue
 		}
-		files[pathKey] = processContextPath(expanded, store)
+		seen[pathKey] = true
+		files = append(files, processContextPath(expanded, store, budget)...)
+	}
+	if budget.omitted > 0 {
+		files = append(files, ContextFile{
+			Path:    "(omitted)",
+			Content: fmt.Sprintf("... (%d context file(s) omitted: injected context is capped at %d KiB in total; use the view tool to read them)\n", budget.omitted, maxContextBytes/1024),
+		})
+		budget.omitted = 0
 	}
 	return files
 }
@@ -169,8 +253,9 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	platform := cmp.Or(p.platform, runtime.GOOS)
 
 	cfg := store.Config()
-	contextFiles := loadContextFiles(cfg.Options.ContextPaths, store)
-	globalContextFiles := loadContextFiles(cfg.Options.GlobalContextPaths, store)
+	budget := &contextBudget{remaining: maxContextBytes}
+	contextFiles := loadContextFiles(cfg.Options.ContextPaths, store, budget)
+	globalContextFiles := loadContextFiles(cfg.Options.GlobalContextPaths, store, budget)
 
 	// Discover and load skills metadata.
 	var availSkillXML string
@@ -208,13 +293,16 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 
 	isGit := isGitRepo(store.WorkingDir())
 	data := PromptDat{
-		Provider:      provider,
-		Model:         model,
-		Config:        *cfg,
-		WorkingDir:    filepath.ToSlash(workingDir),
-		IsGitRepo:     isGit,
-		Platform:      platform,
-		Date:          p.now().Format("1/2/2006"),
+		Provider:   provider,
+		Model:      model,
+		Config:     *cfg,
+		WorkingDir: filepath.ToSlash(workingDir),
+		IsGitRepo:  isGit,
+		Platform:   platform,
+		// ISO date plus explicit UTC offset: a bare "1/2/2006" is ambiguous
+		// (month-first) and carries no timezone, which makes "today" answers
+		// off by a day near midnight for users outside the server's zone.
+		Date:          formatDate(p.now()),
 		AvailSkillXML: availSkillXML,
 	}
 
@@ -240,12 +328,8 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		}
 	}
 
-	for _, files := range contextFiles {
-		data.ContextFiles = append(data.ContextFiles, files...)
-	}
-	for _, files := range globalContextFiles {
-		data.GlobalContextFiles = append(data.GlobalContextFiles, files...)
-	}
+	data.ContextFiles = contextFiles
+	data.GlobalContextFiles = globalContextFiles
 	return data, nil
 }
 

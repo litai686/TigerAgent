@@ -628,7 +628,17 @@ func normalizeWorkDirectories(in []config.WorkDirEntry) ([]config.WorkDirEntry, 
 		if err == nil {
 			path = abs
 		}
-		if seen[path] {
+		// Dedupe on the symlink-resolved path (when it resolves) and, on
+		// Windows, case-insensitively: "C:\Work" and "c:\work" are the same
+		// directory there. The stored path keeps the caller's spelling.
+		key := path
+		if resolved, resolveErr := filepath.EvalSymlinks(path); resolveErr == nil {
+			key = resolved
+		}
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if seen[key] {
 			continue
 		}
 		info, statErr := os.Stat(path)
@@ -638,7 +648,7 @@ func normalizeWorkDirectories(in []config.WorkDirEntry) ([]config.WorkDirEntry, 
 		if !info.IsDir() {
 			return nil, fmt.Errorf("%w: 工作目录不是目录: %s", ErrSettingsInvalid, path)
 		}
-		seen[path] = true
+		seen[key] = true
 		out = append(out, config.WorkDirEntry{Path: path, IsDefault: entry.IsDefault})
 	}
 	if len(out) > 0 && !hasDefaultWorkDir(out) {

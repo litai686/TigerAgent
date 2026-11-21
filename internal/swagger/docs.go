@@ -147,6 +147,45 @@ const docTemplate = `{
                 }
             }
         },
+        "/fs/mkdir": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "fs"
+                ],
+                "summary": "Create a folder under the server home directory",
+                "parameters": [
+                    {
+                        "description": "Folder name",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/fs/validate": {
             "post": {
                 "consumes": [
@@ -1653,6 +1692,502 @@ const docTemplate = `{
                 }
             }
         },
+        "/workspaces/{id}/files": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "files"
+                ],
+                "summary": "List workspace directory",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace relative directory (default root)",
+                        "name": "path",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Set 0 to filter dot entries (default 1)",
+                        "name": "show_hidden",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.DirListing"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/files/content": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "files"
+                ],
+                "summary": "Read workspace file",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace relative file path",
+                        "name": "path",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Read limit (default 1 MiB, 4 KiB..8 MiB)",
+                        "name": "max_bytes",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.FileContent"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "files"
+                ],
+                "summary": "Write workspace file content",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Relative path and new content",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.FileWriteRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.FileWriteResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/files/create": {
+            "post": {
+                "description": "Creates an empty file or a directory under path.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "files"
+                ],
+                "summary": "Create workspace entry",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Parent directory, name and kind",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.FileCreateRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.FileCreateResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/files/delete": {
+            "post": {
+                "description": "Deletes a file, a directory subtree, or the workspace root.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "files"
+                ],
+                "summary": "Delete workspace entry",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Relative path (empty = workspace root)",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.FileDeleteRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.FileDeleteResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/files/raw": {
+            "get": {
+                "description": "Raw file bytes as an attachment (no size cap, binary-safe).",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "files"
+                ],
+                "summary": "Download workspace file",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace relative file path",
+                        "name": "path",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/files/rename": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "files"
+                ],
+                "summary": "Rename workspace entry",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Relative path and new name",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.FileRenameRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.FileRenameResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/files/upload": {
+            "post": {
+                "description": "Streams the raw request body into a file inside path (temp file + atomic rename).",
+                "consumes": [
+                    "application/octet-stream"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "files"
+                ],
+                "summary": "Upload workspace file",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace relative target directory (default root)",
+                        "name": "path",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Target file name",
+                        "name": "name",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Set 1 to replace an existing file",
+                        "name": "overwrite",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.FileUploadResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/workspaces/{id}/filetracker/lastread": {
             "get": {
                 "produces": [
@@ -1785,6 +2320,111 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/git/diff": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "git"
+                ],
+                "summary": "Get workspace git diff",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace relative file path",
+                        "name": "path",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "1 = diff index against HEAD",
+                        "name": "staged",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.GitDiff"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/workspaces/{id}/git/status": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "git"
+                ],
+                "summary": "Get workspace git status",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.GitStatus"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/proto.Error"
                         }
@@ -4382,6 +5022,57 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.DirEntry": {
+            "type": "object",
+            "properties": {
+                "external": {
+                    "description": "External marks symlinks whose target escapes the workspace. The UI\ndisables expanding and previewing them.",
+                    "type": "boolean"
+                },
+                "hidden": {
+                    "description": "Hidden marks entries whose name starts with \".\".",
+                    "type": "boolean"
+                },
+                "is_dir": {
+                    "description": "IsDir is true for directories, including symlinks that resolve to a\ndirectory inside the workspace.",
+                    "type": "boolean"
+                },
+                "mtime": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the logical workspace relative path (\"/\" separated). It is not\nthe symlink-resolved physical path: the file tree keys on it.",
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                },
+                "symlink": {
+                    "description": "Symlink marks entries that are symbolic links.",
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.DirListing": {
+            "type": "object",
+            "properties": {
+                "entries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.DirEntry"
+                    }
+                },
+                "path": {
+                    "type": "string"
+                },
+                "truncated": {
+                    "type": "boolean"
+                }
+            }
+        },
         "proto.Error": {
             "type": "object",
             "properties": {
@@ -4416,6 +5107,122 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.FileContent": {
+            "type": "object",
+            "properties": {
+                "binary": {
+                    "description": "Binary is true when the bytes are not valid UTF-8. Content is empty\nand Encoding is \"\" in that case.",
+                    "type": "boolean"
+                },
+                "content": {
+                    "type": "string"
+                },
+                "encoding": {
+                    "description": "Encoding is \"utf-8\" or \"utf-8-bom\".",
+                    "type": "string"
+                },
+                "line_count": {
+                    "type": "integer"
+                },
+                "mtime": {
+                    "description": "ModTime is the file mtime in Unix seconds at stat time.",
+                    "type": "integer"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                },
+                "truncated": {
+                    "description": "Truncated reports that bytes remain unread past the max_bytes limit.",
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.FileCreateRequest": {
+            "type": "object",
+            "properties": {
+                "is_dir": {
+                    "description": "IsDir creates a directory instead of an empty file.",
+                    "type": "boolean"
+                },
+                "name": {
+                    "description": "Name is the new entry basename (single path segment).",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the workspace relative parent directory (\"\" = root); it must\nalready exist.",
+                    "type": "string"
+                }
+            }
+        },
+        "proto.FileCreateResult": {
+            "type": "object",
+            "properties": {
+                "is_dir": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the new workspace relative path (\"/\" separated).",
+                    "type": "string"
+                }
+            }
+        },
+        "proto.FileDeleteRequest": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "description": "Path is the workspace relative path of the entry to delete. An empty\npath (or \".\") deletes the workspace root itself. Directories are\nalways removed together with their whole subtree.",
+                    "type": "string"
+                }
+            }
+        },
+        "proto.FileDeleteResult": {
+            "type": "object",
+            "properties": {
+                "is_dir": {
+                    "description": "IsDir reports whether a directory (or a symlink to one) was removed.",
+                    "type": "boolean"
+                },
+                "name": {
+                    "description": "Name is the deleted entry basename.",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the deleted workspace relative path (\"\" for the root).",
+                    "type": "string"
+                }
+            }
+        },
+        "proto.FileRenameRequest": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "description": "Name is the new basename; it must not contain path separators.",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the workspace relative path of the entry to rename. The\nworkspace root itself cannot be renamed.",
+                    "type": "string"
+                }
+            }
+        },
+        "proto.FileRenameResult": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the new workspace relative path (\"/\" separated).",
+                    "type": "string"
+                }
+            }
+        },
         "proto.FileTrackerReadRequest": {
             "type": "object",
             "properties": {
@@ -4424,6 +5231,79 @@ const docTemplate = `{
                 },
                 "session_id": {
                     "type": "string"
+                }
+            }
+        },
+        "proto.FileUploadResult": {
+            "type": "object",
+            "properties": {
+                "mtime": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the workspace relative path of the written file.",
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                }
+            }
+        },
+        "proto.FileWriteRequest": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string"
+                },
+                "expected_mtime": {
+                    "description": "ExpectedMTime and ExpectedSize are optional optimistic-concurrency\nguards: when set and the file changed since the client read it, the\nwrite is rejected with 409 instead of silently overwriting.",
+                    "type": "integer"
+                },
+                "expected_size": {
+                    "type": "integer"
+                },
+                "path": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.FileWriteResult": {
+            "type": "object",
+            "properties": {
+                "mtime": {
+                    "type": "integer"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                }
+            }
+        },
+        "proto.GitDiff": {
+            "type": "object",
+            "properties": {
+                "binary": {
+                    "type": "boolean"
+                },
+                "diff": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "staged": {
+                    "type": "boolean"
+                },
+                "truncated": {
+                    "type": "boolean"
+                },
+                "untracked": {
+                    "type": "boolean"
                 }
             }
         },
@@ -4444,6 +5324,76 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.GitStatus": {
+            "type": "object",
+            "properties": {
+                "ahead": {
+                    "type": "integer"
+                },
+                "behind": {
+                    "type": "integer"
+                },
+                "branch": {
+                    "type": "string"
+                },
+                "detached": {
+                    "type": "boolean"
+                },
+                "entries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.GitStatusEntry"
+                    }
+                },
+                "exists": {
+                    "type": "boolean"
+                },
+                "git_installed": {
+                    "type": "boolean"
+                },
+                "head": {
+                    "type": "string"
+                },
+                "is_repo": {
+                    "type": "boolean"
+                },
+                "nested_repos": {
+                    "description": "NestedRepos lists workspace relative roots of git repositories found\nbelow a workspace that is not itself a repository (e.g. \"pi\"). Empty\nwhen the workspace root is a repository.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "truncated": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.GitStatusEntry": {
+            "type": "object",
+            "properties": {
+                "ignored": {
+                    "type": "boolean"
+                },
+                "index": {
+                    "type": "string"
+                },
+                "orig_path": {
+                    "description": "OrigPath is the pre-rename path for R/C entries, \"\" otherwise.",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the workspace relative path (\"/\" separated).",
+                    "type": "string"
+                },
+                "untracked": {
+                    "type": "boolean"
+                },
+                "worktree": {
+                    "type": "string"
+                }
+            }
+        },
         "proto.LogClearResult": {
             "type": "object",
             "properties": {
@@ -4453,17 +5403,17 @@ const docTemplate = `{
                 },
                 "removed": {
                     "description": "Removed lists files deleted from disk (panic dumps, rotated logs).",
+                    "type": "array",
                     "items": {
                         "type": "string"
-                    },
-                    "type": "array"
+                    }
                 },
                 "truncated": {
                     "description": "Truncated lists files emptied in place. The active log is truncated\nrather than removed because the server keeps it open for writing.",
+                    "type": "array",
                     "items": {
                         "type": "string"
-                    },
-                    "type": "array"
+                    }
                 }
             }
         },
@@ -4925,7 +5875,6 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "auth": {
-                    "description": "Auth is \"token\" (Authorization: Bearer required) or \"none\".",
                     "type": "string"
                 },
                 "fingerprint": {
@@ -4967,6 +5916,10 @@ const docTemplate = `{
         "proto.VersionInfo": {
             "type": "object",
             "properties": {
+                "auth": {
+                    "description": "Auth is \"token\" (Authorization: Bearer required) or \"none\".",
+                    "type": "string"
+                },
                 "build_id": {
                     "type": "string"
                 },
@@ -4977,11 +5930,7 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
-                "auth": {
-                    "description": "Auth is \"token\" (Authorization: Bearer required) or \"none\".",
-                    "type": "string"
-                },
-                "build_id": {
+                "commit": {
                     "type": "string"
                 },
                 "go_version": {
@@ -5023,6 +5972,10 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "exists": {
+                    "description": "Exists reports whether Path still resolves to a directory on the\nserver host. It is computed on every response (live stat): a\nworkspace whose directory was deleted stays alive until its last SSE\nstream detaches, and clients use this flag to hide it instead of\nsurfacing a project that can no longer be opened.",
+                    "type": "boolean"
                 },
                 "id": {
                     "type": "string"
@@ -5075,6 +6028,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "cpu_usage": {
+                    "description": "0..1；0 也可能是真的空闲，未知平台恒为 0",
                     "type": "number"
                 },
                 "disk_available": {
