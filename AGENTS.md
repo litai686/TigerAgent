@@ -20,7 +20,7 @@
 | `internal/backend/`、`internal/app/` | 应用生命周期、workspace / session 装配 |
 | `internal/config/`、`internal/db/`、`internal/session/` | 配置、持久化、会话存储 |
 | `internal/skills/` | skill 系统与内置 skill（`builtin/`，嵌入二进制） |
-| `desktop/` | Tauri 桌面端；其 `src/`（前端）、`src-tauri/`（Rust）、`doc/`（桌面端文档）；另有服务端一键部署脚本 `install-server.sh` |
+| `desktop/` | Tauri 桌面端；其 `src/`（前端）、`src-tauri/`（Rust）、`doc/`（桌面端文档）；另有服务端一键部署脚本 `install-server.sh`（nohup）与 `install-server-systemd.sh`（systemd，仅 Linux） |
 | `docs/` | 服务端 / 协议 / hooks 文档（见下方根文档索引） |
 | `.agents/skills/` | 仓库级 skill（`shell-builtins`、`builtin-skills` 等） |
 | `scripts/` | Go 侧脚本：`eval.sh` / `eval.ps1`、`run-labeler.sh` |

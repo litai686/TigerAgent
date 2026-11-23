@@ -95,6 +95,8 @@ bash desktop/install-server.sh
 
 官方 Release 目前只提供 Linux x86_64 与 macOS x86_64 / arm64 服务端产物。
 
+Linux 服务器要开机自启、崩溃自动拉起时，用 systemd 版本（仅 Linux）：普通用户执行 `bash desktop/install-server-systemd.sh` 装用户级单元（`systemctl --user`，强制校验 `enable-linger`，失败会提示 `sudo loginctl enable-linger`），`sudo bash desktop/install-server-systemd.sh` 装系统级单元（`/etc/systemd/system/tigerAgent.service`，默认以 sudo 调用者身份运行）；脚本会校验 `systemctl is-enabled` 确保重启自动启动，日志走 `journalctl -u tigerAgent -f`，重跑即升级。
+
 启动 TCP 监听后，服务端会在 stderr 打印一条客户端连接串（地址 + 服务端指纹 + token）：
 
 ```
