@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +56,16 @@ var DefaultCreateGrace = 30 * time.Second
 // via TIGERAGENT_SERVER_DETACH_GRACE (seconds; 0 restores immediate teardown).
 var DefaultDetachGrace = 10 * time.Second
 
+// DefaultAutoExitOnIdle controls whether the backend asks the server to
+// shut down once its last workspace is removed. tigerAgent serves a remote
+// desktop and is started by the user (nohup / systemd), so the default is
+// to keep running: closing the last workspace (or the desktop itself) must
+// not stop the API every other session depends on. Set
+// TIGERAGENT_SERVER_AUTO_EXIT=1 (or pass --auto-exit) to restore the
+// embedded-server behavior, where an idle server exits instead of lingering
+// after its only client is gone.
+var DefaultAutoExitOnIdle = false
+
 // ShutdownFunc is called when the backend needs to trigger a server
 // shutdown (e.g. when the last workspace is removed).
 type ShutdownFunc func()
@@ -94,8 +105,13 @@ type Backend struct {
 	// there is no moment at which the server can prove none is still coming.
 	// Dropping an entry to save memory would reintroduce the orphaned
 	// workspace this mechanism exists to prevent. The cost is one UUID per
-	// client process, and the server only outlives its clients for as long
-	// as sessions keep arriving inside the idle-shutdown window.
+	// client process that announced its exit (the CLI client mode retires
+	// its client; the desktop GUI never does). With idle auto-exit disabled
+	// ([DefaultAutoExitOnIdle], the default) that cost is paid for the whole
+	// life of the process, so the map grows with every retired client and is
+	// only reclaimed when the server restarts; pruning is a deliberate
+	// non-goal until a client-liveness protocol can prove no create is still
+	// in flight.
 	retired map[string]struct{}
 	// pending counts CreateWorkspace calls that have committed to the
 	// slow creation path (config, DB, app init) but have not yet
@@ -111,6 +127,10 @@ type Backend struct {
 	shutdownFn  ShutdownFunc
 	createGrace time.Duration
 	detachGrace time.Duration
+	// autoExitOnIdle makes an empty backend (no workspaces, no pending
+	// creates) call shutdownFn. Defaults to [DefaultAutoExitOnIdle], can be
+	// overridden via TIGERAGENT_SERVER_AUTO_EXIT or [Backend.SetAutoExitOnIdle].
+	autoExitOnIdle bool
 
 	// gitCmdMu guards gitCmdLocks, the per-directory write mutexes used by
 	// the Git command panel (keyed by resolved workspace root so a re-created
@@ -244,15 +264,16 @@ func (w *Workspace) Shutdown() {
 // New creates a new [Backend].
 func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) *Backend {
 	return &Backend{
-		workspaces:  csync.NewMap[string, *Workspace](),
-		pathIndex:   make(map[string]string),
-		retired:     make(map[string]struct{}),
-		cfg:         cfg,
-		ctx:         ctx,
-		shutdownFn:  shutdownFn,
-		createGrace: DefaultCreateGrace,
-		detachGrace: durationFromEnv("TIGERAGENT_SERVER_DETACH_GRACE", DefaultDetachGrace),
-		gitCmdLocks: make(map[string]*sync.Mutex),
+		workspaces:     csync.NewMap[string, *Workspace](),
+		pathIndex:      make(map[string]string),
+		retired:        make(map[string]struct{}),
+		cfg:            cfg,
+		ctx:            ctx,
+		shutdownFn:     shutdownFn,
+		createGrace:    DefaultCreateGrace,
+		detachGrace:    durationFromEnv("TIGERAGENT_SERVER_DETACH_GRACE", DefaultDetachGrace),
+		autoExitOnIdle: boolFromEnv("TIGERAGENT_SERVER_AUTO_EXIT", DefaultAutoExitOnIdle),
+		gitCmdLocks:    make(map[string]*sync.Mutex),
 	}
 }
 
@@ -273,6 +294,15 @@ func (b *Backend) SetDetachGrace(d time.Duration) {
 	b.detachGrace = d
 }
 
+// SetAutoExitOnIdle controls whether an idle backend (no workspaces and no
+// pending creates) shuts the server down. Call it before the server starts
+// serving; the explicit /v1/control shutdown path is unaffected either way.
+func (b *Backend) SetAutoExitOnIdle(enabled bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.autoExitOnIdle = enabled
+}
+
 // durationFromEnv reads a whole number of seconds from the named
 // environment variable, falling back to def when it is unset or
 // unparseable. Zero is a meaningful value for both lifecycle windows it
@@ -282,6 +312,19 @@ func durationFromEnv(name string, def time.Duration) time.Duration {
 		if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
 			return time.Duration(secs) * time.Second
 		}
+	}
+	return def
+}
+
+// boolFromEnv reads a boolean environment variable. Recognized values are
+// 1/true/on/yes and 0/false/off/no (case-insensitive); an unset or
+// unrecognized value falls back to def.
+func boolFromEnv(name string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "on", "yes":
+		return true
+	case "0", "false", "off", "no":
+		return false
 	}
 	return def
 }
@@ -365,7 +408,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		// idle with no pending work. Shut it down here so a failed
 		// create racing the last teardown does not leak an empty
 		// server that a plain teardown already declined to reap.
-		shutdownNow := b.shutdownFn != nil && b.workspaces.Len() == 0 && b.pending == 0
+		shutdownNow := b.shutdownFn != nil && b.autoExitOnIdle && b.workspaces.Len() == 0 && b.pending == 0
 		if shutdownNow {
 			b.closing = true
 		}
@@ -754,8 +797,8 @@ func (b *Backend) detachStream(ws *Workspace, clientID string) {
 }
 
 // teardown removes the workspace from the index, shuts down its
-// underlying [app.App], and triggers a server shutdown if it was the
-// last workspace alive.
+// underlying [app.App], and, when idle auto-exit is enabled, triggers a
+// server shutdown if it was the last workspace alive.
 //
 // Callers reach teardown after observing len(ws.clients) == 0 while
 // holding ws.clientsMu and then releasing it. Between that release
@@ -786,17 +829,27 @@ func (b *Backend) teardown(ws *Workspace) {
 	// reaps the server once it settles.
 	remaining := b.workspaces.Len()
 	idle := remaining == 0 && b.pending == 0
+	autoExit := b.autoExitOnIdle
 	b.mu.Unlock()
 
 	ws.invokeShutdown()
 
-	if idle && b.shutdownFn != nil {
-		b.mu.Lock()
-		b.closing = true
-		b.mu.Unlock()
-		slog.Info("Last workspace removed, shutting down server...")
-		b.shutdownFn()
+	if !idle {
+		return
 	}
+	if !autoExit {
+		slog.Info("Last workspace removed, server keeps running (idle auto-exit disabled)")
+		return
+	}
+	if b.shutdownFn == nil {
+		slog.Info("Last workspace removed, server keeps running (no shutdown callback)")
+		return
+	}
+	b.mu.Lock()
+	b.closing = true
+	b.mu.Unlock()
+	slog.Info("Last workspace removed, shutting down server...")
+	b.shutdownFn()
 }
 
 // DeleteWorkspace is the public entry point used by the HTTP DELETE

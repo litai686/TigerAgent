@@ -47,6 +47,7 @@ func init() {
 	rootCmd.Flags().Bool("print-fingerprint", false, "Print the server fingerprint and exit")
 	rootCmd.Flags().Bool("print-connection", false, "Print the client connection string (address + fingerprint + token) and exit")
 	rootCmd.Flags().Bool("rotate-token", false, "Rotate all bearer tokens, print the new connection string and exit")
+	rootCmd.Flags().Bool("auto-exit", false, "Shut the server down when the last workspace is removed (default: keep running)")
 
 	rootCmd.AddCommand(
 		dirsCmd,

@@ -54,6 +54,8 @@ tigerAgent --host tcp://:18471
 tigerAgent --data-dir /path/to/data --debug
 ```
 
+> **服务端生命周期**：服务端是常驻进程。最后一个 workspace 被删除（`DELETE /v1/workspaces/{id}`）或所有客户端断开、detach grace 到期后，只会销毁该 workspace，**监听器继续服务、进程不会自行退出**——tigerAgent 的服务端由用户自行启动（nohup / systemd），桌面端只连接、不管理进程。需要停止时显式发 `POST /v1/control`（见 §1.4），或用 Ctrl+C / 进程管理器。旧行为（空闲即退出）可用 `--auto-exit` 或环境变量 `TIGERAGENT_SERVER_AUTO_EXIT=1` 恢复，只适用于“服务端由客户端拉起、客户端退出后不再需要”的嵌入式部署。
+
 ### 基础信息
 
 | 项目 | 说明 |
@@ -331,11 +333,15 @@ POST /v1/control
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `command` | string | 是 | 控制命令，目前仅支持 `"shutdown"` |
+| `command` | string | 是 | 控制命令，支持 `"shutdown"` 与 `"shutdown_if_idle"`（两者行为相同，都先做空闲判定；后者供客户端探测服务端是否支持该判定——老服务端会返回 `400`） |
 
 **响应**：`200 OK`（无响应体）
 
-**错误**：`400` - 未知命令
+**错误**：
+- `400` - 未知命令
+- `409` - 服务端非空闲（仍有 workspace 或正在创建），拒绝关闭
+
+> 服务端默认不会因 workspace 清空而自行退出（见「启动方式」的生命周期说明），因此这是客户端主动停止服务端的唯一途径。
 
 ---
 
@@ -661,6 +667,8 @@ DELETE /v1/workspaces/{id}?client_id={client_id}
 | `client_id` | string (UUID) | 是 | 客户端标识 |
 
 **响应**：`200 OK`（无响应体）
+
+> 删除最后一个工作区只会销毁该工作区（release claim 后，含 detach grace）；服务端继续运行，见「启动方式」的生命周期说明。
 
 ---
 

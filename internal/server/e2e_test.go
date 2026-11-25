@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -574,6 +575,9 @@ func TestE2E_KillingClientASSEDoesNotBreakClientB(t *testing.T) {
 func TestE2E_ShutdownCallbackFiresWhenLastClientLeaves(t *testing.T) {
 	t.Parallel()
 	h := newE2EHarness(t)
+	// tigerAgent keeps the server up when idle by default; this scenario
+	// exercises the embedded-server behavior, so opt in explicitly.
+	h.backend.SetAutoExitOnIdle(true)
 
 	ctxA, cancelA := context.WithCancel(t.Context())
 	ctxB, cancelB := context.WithCancel(t.Context())
@@ -618,4 +622,34 @@ func TestE2E_ShutdownCallbackFiresWhenLastClientLeaves(t *testing.T) {
 	_, _ = io.Copy(io.Discard, r.Body)
 	r.Body.Close()
 	require.Equal(t, http.StatusNotFound, r.StatusCode)
+}
+
+// TestE2E_ServerStaysUpAfterLastWorkspaceRemoved is tigerAgent's default
+// lifecycle: the workspace is torn down, but the listener keeps serving so
+// the next desktop session can create a workspace again.
+func TestE2E_ServerStaysUpAfterLastWorkspaceRemoved(t *testing.T) {
+	t.Parallel()
+	h := newE2EHarness(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+
+	cid := uuid.New().String()
+	_, kill := h.subscribeSSE(t, ctx, h.workspace.ID, cid)
+	h.waitForAttached(t, 1)
+
+	kill()
+	require.Eventually(t, func() bool {
+		_, err := h.backend.GetWorkspace(h.workspace.ID)
+		return errors.Is(err, backend.ErrWorkspaceNotFound)
+	}, 3*time.Second, 10*time.Millisecond, "workspace must still be torn down")
+	require.False(t, h.shutdownHit.Load(), "auto-exit is off by default: no server shutdown")
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, h.httpSrv.URL+"/v1/health", nil)
+	require.NoError(t, err)
+	r, err := h.httpSrv.Client().Do(req)
+	require.NoError(t, err)
+	_, _ = io.Copy(io.Discard, r.Body)
+	r.Body.Close()
+	require.Equal(t, http.StatusOK, r.StatusCode, "listener must keep serving after the last workspace is gone")
 }

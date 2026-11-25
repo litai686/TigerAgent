@@ -130,6 +130,13 @@ func (s *Server) SetLogger(logger *slog.Logger) {
 	s.logger = logger
 }
 
+// SetAutoExitOnIdle controls whether the server shuts itself down once its
+// last workspace is removed. Call it before ListenAndServe; the explicit
+// /v1/control shutdown path works regardless of this setting.
+func (s *Server) SetAutoExitOnIdle(enabled bool) {
+	s.backend.SetAutoExitOnIdle(enabled)
+}
+
 // Backend returns the server's backend. Intended for integration tests
 // that drive lifecycle transitions (detach, grace tuning) against a live
 // HTTP surface.
@@ -153,9 +160,11 @@ func NewServer(cfg *config.ConfigStore, network, address string) *Server {
 	s.network = network
 	s.startedAt = time.Now()
 
-	// The backend is created with a shutdown callback that triggers
-	// a graceful server shutdown (e.g. when the last workspace is
-	// removed).
+	// The backend is created with a shutdown callback that triggers a
+	// graceful server shutdown when idle auto-exit is enabled and the last
+	// workspace is removed. tigerAgent defaults to keeping the server up
+	// (see [backend.DefaultAutoExitOnIdle]); --auto-exit restores the
+	// embedded-server behavior.
 	s.backend = backend.New(context.Background(), cfg, func() {
 		go func() {
 			slog.Info("Shutting down server...")

@@ -23,17 +23,22 @@ import (
 // newTestBackend returns a Backend whose teardown path skips any
 // real [app.App] shutdown work. Useful for state-machine tests that
 // install synthetic workspaces directly via insertTestWorkspace.
+//
+// Idle auto-exit is enabled so the teardown tests can observe the server
+// shutdown callback; tigerAgent's production default keeps the server up
+// (see [DefaultAutoExitOnIdle]).
 func newTestBackend(t *testing.T) (*Backend, *atomic.Int32) {
 	t.Helper()
 	var shutdownCount atomic.Int32
 	b := &Backend{
-		workspaces:  csync.NewMap[string, *Workspace](),
-		pathIndex:   make(map[string]string),
-		retired:     make(map[string]struct{}),
-		ctx:         context.Background(),
-		createGrace: 50 * time.Millisecond,
-		detachGrace: 0, // tests expect immediate teardown on disconnect
-		shutdownFn:  func() { shutdownCount.Add(1) },
+		workspaces:     csync.NewMap[string, *Workspace](),
+		pathIndex:      make(map[string]string),
+		retired:        make(map[string]struct{}),
+		ctx:            context.Background(),
+		createGrace:    50 * time.Millisecond,
+		detachGrace:    0, // tests expect immediate teardown on disconnect
+		autoExitOnIdle: true,
+		shutdownFn:     func() { shutdownCount.Add(1) },
 	}
 	return b, &shutdownCount
 }
@@ -193,6 +198,47 @@ func TestDetachClient_LastStreamTearsDown(t *testing.T) {
 	require.Equal(t, int32(1), srvShutdowns.Load(), "last workspace shut down must trigger server shutdown")
 	_, err := b.GetWorkspace(ws.ID)
 	require.ErrorIs(t, err, ErrWorkspaceNotFound)
+}
+
+// TestDetachClient_AutoExitDisabledKeepsServerUp is tigerAgent's default
+// lifecycle: removing the last workspace tears it down but must leave the
+// server (and its listener) running for the next create.
+func TestDetachClient_AutoExitDisabledKeepsServerUp(t *testing.T) {
+	t.Parallel()
+
+	b, srvShutdowns := newTestBackend(t)
+	b.SetAutoExitOnIdle(false)
+	ws, wsShutdowns := insertTestWorkspace(t, b, "/tmp/a")
+
+	cid := newClientID(t)
+	b.registerClient(ws, cid)
+	require.NoError(t, b.AttachClient(ws.ID, cid))
+	b.DetachClient(ws.ID, cid)
+
+	require.Equal(t, int32(1), wsShutdowns.Load())
+	require.Equal(t, int32(0), srvShutdowns.Load(), "auto-exit disabled must not shut the server down")
+	_, err := b.GetWorkspace(ws.ID)
+	require.ErrorIs(t, err, ErrWorkspaceNotFound)
+
+	// The idle teardown must not latch the shutdown decision: creates keep
+	// being admitted (a latched backend refuses with ErrServerShuttingDown).
+	b.mu.Lock()
+	require.False(t, b.closing)
+	require.NoError(t, b.admitLocked(newClientID(t)))
+	b.mu.Unlock()
+}
+
+// TestNew_AutoExitFromEnv verifies the TIGERAGENT_SERVER_AUTO_EXIT override
+// (tigerAgent's deployment scripts leave it unset, i.e. keep the server up).
+func TestNew_AutoExitFromEnv(t *testing.T) {
+	t.Setenv("TIGERAGENT_SERVER_AUTO_EXIT", "")
+	require.False(t, New(context.Background(), nil, nil).autoExitOnIdle, "default must keep the server running")
+
+	t.Setenv("TIGERAGENT_SERVER_AUTO_EXIT", "1")
+	require.True(t, New(context.Background(), nil, nil).autoExitOnIdle)
+
+	t.Setenv("TIGERAGENT_SERVER_AUTO_EXIT", "off")
+	require.False(t, New(context.Background(), nil, nil).autoExitOnIdle)
 }
 
 func TestHoldExpiry_TearsDown(t *testing.T) {

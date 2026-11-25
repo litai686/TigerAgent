@@ -92,6 +92,13 @@ func runServer(cmd *cobra.Command) error {
 
 	srv := server.NewServer(cfg, hostURL.Scheme, hostURL.Host)
 	srv.SetLogger(slog.Default())
+	// tigerAgent's server is a long-lived process the user starts (nohup /
+	// systemd) and the desktop only connects to, so an empty workspace list
+	// must not stop it. --auto-exit restores the embedded-server behavior
+	// for setups that want an idle server to exit on its own.
+	if autoExit, flagErr := cmd.Flags().GetBool("auto-exit"); flagErr == nil && autoExit {
+		srv.SetAutoExitOnIdle(true)
+	}
 
 	setup, err := buildTLSSetup(cmd, hostURL, cfg)
 	if err != nil {
