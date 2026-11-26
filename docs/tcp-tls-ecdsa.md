@@ -254,6 +254,7 @@ tigerAgent --host tcp://:18471 --tls=off --allow-plaintext-tcp
 - 设置页只有一个输入框：连接串。保存前用 `server_mode::parse_connection` 校验（缺 `fp` / 缺 `token` / 缺 `?` 都给出具体错误）。
 - `TcpTarget { host, port, pin, token }`；`agent_http::AgentHttpClient` 包装 hyper 客户端，在 `request()` 里统一加 `Authorization: Bearer`，`send` / `stream_get` / `health_check` 调用方无需感知 token。
 - TLS 配置：`with_no_client_auth()` + 自定义 `SpkiPinVerifier`；不出示客户端证书。
+- 普通请求（含建工作区、文件上传/下载）统一走 `shared_client` 的 keep-alive 连接池，只有 SSE 长连接和探活另建冷连接：服务端在 NAT / 反代 / 隧道后时新连接最容易失败，建工作区若单独建连就只剩 `client error (Connect)`，而同一进程的其它请求全部正常。传输错误经 `describe_error` 打印完整 `source()` 链（DNS / 拒绝连接 / TLS / 超时）。
 - 「检测服务端」= 解析连接串 → `/v1/health`（匿名，判断可达）→ `/v1/workspaces`（认证，区分 token 错误）。
 - 设备身份目录 `<app_data>/device/`、`prepare_device_identity` 命令、`rcgen` 依赖均已删除；旧配置里的 `server.mode` / `server.remote.addr` / `server.remote.fingerprint` 会被忽略，需要重新粘贴连接串。
 
