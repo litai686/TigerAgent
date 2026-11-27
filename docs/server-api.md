@@ -375,7 +375,7 @@ GET /v1/settings
 }
 ```
 
-服务端启动时若从未配置过 `work_directories`（首次启动），会在用户主目录下创建 `tiger/` 并初始化项目数据目录（`~/tiger/.tigerAgent`，含 `init` 标记与忽略自身的 `.gitignore`），把它作为唯一默认项写入 `work_directories`；因此首次 `GET /v1/settings` 就会返回可用的默认工作目录，桌面端无需回退到服务端 cwd（`"."`）。已配置过 `work_directories` 时（包括显式写入的空列表）服务端不做任何创建或覆盖。
+服务端启动时若从未配置过 `work_directories`（首次启动），会在用户主目录下创建 `home/` 并初始化项目数据目录（`~/home/.tigerAgent`，含 `init` 标记与忽略自身的 `.gitignore`），把它作为唯一默认项写入 `work_directories`；因此首次 `GET /v1/settings` 就会返回可用的默认工作目录，桌面端无需回退到服务端 cwd（`"."`）。已配置过 `work_directories` 时（包括显式写入的空列表）服务端不做任何创建或覆盖。
 
 ---
 

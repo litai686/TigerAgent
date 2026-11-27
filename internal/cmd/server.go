@@ -81,7 +81,7 @@ func runServer(cmd *cobra.Command) error {
 	}
 
 	// First start: give the server a usable default work directory
-	// (~/tiger) so the desktop can create a workspace there instead of
+	// (~/home) so the desktop can create a workspace there instead of
 	// falling back to the process cwd. Existing work_directories are
 	// never touched.
 	if dir, err := config.EnsureDefaultWorkDir(cfg, home.Dir()); err != nil {

@@ -16,7 +16,7 @@
 >
 > 后续变更（2026-11-20）：项目管理新增**写能力**——服务端 `POST /v1/workspaces/{id}/files/rename`（同父目录改名，文件/目录，目录改名带整棵子树）与 `PUT /v1/workspaces/{id}/files/content`（覆盖已存在的文本文件，`expected_mtime`/`expected_size` 乐观锁，保留 UTF-8 BOM，临时文件 + rename 落盘），capability `workspace_files_write`（契约见 [`docs/server-api.md`](server-api.md) §11.2.2/§11.2.3）；桌面端文件树右键或右侧文件头「重命名」进入内联改名（Enter 提交、Esc 取消），预览头「编辑」进入 textarea 编辑（Ctrl/Cmd+S 保存，409 提示刷新后重试，保存成功后保留编辑态与光标/滚动位置），二进制与被截断文件不可编辑。
 >
-> 后续变更（2026-11-20）：服务端首次启动（从未配置过 `work_directories`）自动创建 `~/tiger` 并初始化为默认工作目录（`config.EnsureDefaultWorkDir`，契约见 [`docs/server-api.md`](server-api.md) §1.5）；「项目管理」进入时默认选中默认工作目录（当前工作目录），不再恢复上次浏览的项目。桌面端行为见 [`desktop/doc/frontend-architecture.md`](../desktop/doc/frontend-architecture.md)。
+> 后续变更（2026-11-20）：服务端首次启动（从未配置过 `work_directories`）自动创建 `~/home` 并初始化为默认工作目录（`config.EnsureDefaultWorkDir`，契约见 [`docs/server-api.md`](server-api.md) §1.5）；「项目管理」进入时默认选中默认工作目录（当前工作目录），不再恢复上次浏览的项目，且下拉里不展示服务端 cwd 占位 `.` 的工作区（`isServerCwdPath` 过滤，见 `desktop/src/views/projects/store.js`）。桌面端行为见 [`desktop/doc/frontend-architecture.md`](../desktop/doc/frontend-architecture.md)。
 >
 > 后续变更（2026-11-20）：**桌面端「源码管理」视图与对应服务端接口已整体移除**——桌面端删除 `desktop/src/views/scm*`、底部 TAB 与路由；服务端删除 `internal/backend/git_commands.go`、`GET /v1/workspaces/{id}/git/commands`、`POST /v1/workspaces/{id}/git/exec`、proto 命令结构与 capability `workspace_git_exec`。本文件中与 Git 命令面板 / 命令目录 / 受控执行相关的段落（含 §4.6、§4.7 及索引、决策点、文件清单）均为历史设计记录；项目管理视图保留文件浏览、Git 状态与差异（§4.1–§4.5）。
 >

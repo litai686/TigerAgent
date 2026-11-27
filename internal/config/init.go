@@ -15,7 +15,7 @@ const (
 
 	// DefaultWorkDirName is the folder tigerAgent creates under the user's
 	// home directory as the server's default work directory on first start.
-	DefaultWorkDirName = "tiger"
+	DefaultWorkDirName = "home"
 )
 
 type ProjectInitFlag struct {
@@ -144,7 +144,7 @@ func EnsureProjectDataDir(dataDir string) error {
 
 // EnsureDefaultWorkDir gives the server a default work directory on first
 // start. When work_directories has never been configured it creates
-// <homeDir>/tiger, prepares the project data directory (.tigerAgent with the
+// <homeDir>/home, prepares the project data directory (.tigerAgent with the
 // init flag, so the project counts as initialized), then seeds
 // work_directories with that path as the single default entry.
 //

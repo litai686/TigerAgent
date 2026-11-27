@@ -23,6 +23,8 @@ func TestEnsureDefaultWorkDir_SeedsEmptyList(t *testing.T) {
 	store, globalPath := newSeedingTestStore(t)
 	homeDir := t.TempDir()
 
+	require.Equal(t, "home", DefaultWorkDirName, "default work directory name is part of the startup contract")
+
 	got, err := EnsureDefaultWorkDir(store, homeDir)
 	require.NoError(t, err)
 	want := filepath.Join(homeDir, DefaultWorkDirName)
