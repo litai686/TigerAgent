@@ -70,6 +70,27 @@ func (b *Backend) RemoveConfigField(workspaceID string, scope config.Scope, key 
 	return nil
 }
 
+// ReloadConfig re-reads the workspace config from disk and publishes a
+// ConfigChanged event.
+//
+// Clients use it when the in-memory snapshot may be stale without any write of
+// their own: e.g. a provider was added through another workspace (the global
+// config file changed, but only that workspace's ConfigStore auto-reloaded).
+// It replaces the old "write the same api_key back to trigger autoReload"
+// trick, which cost a config file write + full reparse on every workspace
+// switch.
+func (b *Backend) ReloadConfig(ctx context.Context, workspaceID string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	if err := ws.Cfg.ReloadFromDisk(ctx); err != nil {
+		return err
+	}
+	publishConfigChanged(ws)
+	return nil
+}
+
 // UpdatePreferredModel updates the preferred model and persists it to the
 // config file at the given scope.
 func (b *Backend) UpdatePreferredModel(workspaceID string, scope config.Scope, model config.SelectedModel) error {

@@ -40,6 +40,12 @@ type App struct {
 
 	AgentCoordinator agent.Coordinator
 
+	// agentInitMu serialises InitCoderAgent: server mode may receive
+	// concurrent init RPCs (page mount + first send retry) and each build
+	// opens databases and spawns sub-agents, so double-building is both slow
+	// and leaky.
+	agentInitMu sync.Mutex
+
 	Skills *skills.Manager
 
 	config *config.ConfigStore
@@ -82,11 +88,33 @@ func (a *App) DeleteSessionCascade(ctx context.Context, sessionID string) error 
 	return a.Sessions.Delete(ctx, sessionID)
 }
 
+// Options tune how an App is assembled.
+type Options struct {
+	// DeferAgentInit leaves AgentCoordinator nil. Server mode uses it so
+	// workspace creation stays cheap and the agent is built once, by the
+	// caller's explicit init RPC, instead of being built here and rebuilt
+	// right after (the desktop calls /agent/init on first visit).
+	DeferAgentInit bool
+}
+
+// Option mutates Options.
+type Option func(*Options)
+
+// WithDeferredAgentInit leaves agent construction to a later explicit
+// InitCoderAgent call.
+func WithDeferredAgentInit() Option {
+	return func(o *Options) { o.DeferAgentInit = true }
+}
+
 // New initializes a new application instance. skillsMgr carries the
 // per-workspace skill discovery results computed by the caller; the
 // caller is responsible for constructing it (typically via
 // skills.NewManager + skills.DiscoverFromConfig).
-func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) (*App, error) {
+func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager, opts ...Option) (*App, error) {
+	var options Options
+	for _, opt := range opts {
+		opt(&options)
+	}
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
@@ -125,6 +153,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		slog.Warn("Clipboard initialization failed", "error", err)
 	}
 
+	// Count the ref synchronously before Initialize's goroutine runs: a fast
+	// workspace teardown must not be able to Close first (that race leaked every
+	// MCP session Initialize spawned afterwards).
+	mcp.Retain()
 	go mcp.Initialize(ctx, app.Permissions, store)
 
 	// Start herdr integration when running inside a herdr pane.
@@ -150,7 +182,12 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		slog.Warn("No agent configuration found")
 		return app, nil
 	}
-	if err := app.InitCoderAgent(ctx); err != nil {
+	if options.DeferAgentInit {
+		// Server mode: the caller builds the agent through its explicit init
+		// RPC. Building it here too made every workspace creation pay the
+		// whole coordinator construction twice.
+		slog.Debug("Deferring agent initialization to the explicit init RPC")
+	} else if err := app.InitCoderAgent(ctx); err != nil {
 		return nil, fmt.Errorf("failed to initialize coder agent: %w", err)
 	}
 
@@ -288,12 +325,14 @@ func setupSubscriberMustDeliver[T any](
 }
 
 func (app *App) InitCoderAgent(ctx context.Context) error {
+	app.agentInitMu.Lock()
+	defer app.agentInitMu.Unlock()
+
 	coderAgentCfg := app.config.Config().Agents[config.AgentCoder]
 	if coderAgentCfg.ID == "" {
 		return fmt.Errorf("coder agent configuration is missing")
 	}
-	var err error
-	app.AgentCoordinator, err = agent.NewCoordinator(
+	coordinator, err := agent.NewCoordinator(
 		ctx,
 		app.config,
 		app.Sessions,
@@ -308,6 +347,14 @@ func (app *App) InitCoderAgent(ctx context.Context) error {
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
 		return err
+	}
+	// Release the previous coordinator's rail3.db handle before swapping it
+	// out: overwriting the field without Close leaked one SQLite connection
+	// (and its file lock on Windows) per rebuild.
+	old := app.AgentCoordinator
+	app.AgentCoordinator = coordinator
+	if old != nil {
+		old.Close()
 	}
 	return nil
 }

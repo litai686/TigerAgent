@@ -202,6 +202,11 @@ type Workspace struct {
 	closing bool
 	runWG   sync.WaitGroup
 
+	// agentInitMu serialises InitAgent. The desktop fires /agent/init on
+	// page mount and again from the send retry path, so two concurrent
+	// builds are possible; both would open rail3.db and spawn sub-agents.
+	agentInitMu sync.Mutex
+
 	// clientsMu guards clients. It is held only briefly (no IO).
 	clientsMu sync.Mutex
 	// clients tracks each client's claim on this workspace. Refcount
@@ -359,6 +364,9 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	if args.Path == "" {
 		return nil, proto.Workspace{}, ErrPathRequired
 	}
+	// Workspace creation is on the desktop's "switch working directory"
+	// critical path; the timing logs make its slow phases visible.
+	createStart := time.Now()
 	clientID, err := validateClientID(args.ClientID)
 	if err != nil {
 		return nil, proto.Workspace{}, err
@@ -448,10 +456,11 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		skills.WithWorkingDir(discoveryCfg.WorkingDir),
 	)
 
-	appWorkspace, err := app.New(b.ctx, conn, cfg, skillsMgr)
+	appWorkspace, err := app.New(b.ctx, conn, cfg, skillsMgr, app.WithDeferredAgentInit())
 	if err != nil {
 		return nil, proto.Workspace{}, fmt.Errorf("failed to create app workspace: %w", err)
 	}
+	slog.Info("CreateWorkspace: app ready", "path", args.Path, "elapsed", time.Since(createStart))
 
 	wsCtx, wsCancel := context.WithCancel(b.ctx)
 	ws := &Workspace{
@@ -510,6 +519,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 			"server", version.Version, "client", args.Version)
 	}
 
+	slog.Info("CreateWorkspace done", "path", args.Path, "workspace", id, "elapsed", time.Since(createStart))
 	return ws, workspaceToProto(ws), nil
 }
 

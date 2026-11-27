@@ -1,12 +1,15 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/tigerAgent/tigerAgent/internal/diff"
@@ -27,6 +30,80 @@ type MultiEditOperation struct {
 type MultiEditParams struct {
 	FilePath string               `json:"file_path" description:"The absolute path to the file to modify"`
 	Edits    []MultiEditOperation `json:"edits" description:"Array of edit operations to perform sequentially on the file"`
+
+	// Decode breadcrumbs, never part of the wire schema (unexported on
+	// purpose): receivedFields names what the model actually sent so the
+	// missing-edits error can be corrected in one step, and flatShorthand makes
+	// the tool say it accepted the edit-shaped args.
+	receivedFields []string
+	flatShorthand  bool
+}
+
+// UnmarshalJSON accepts two deviations seen in real traffic on top of the
+// canonical file_path + edits[] shape:
+//
+//   - edit-shaped flat args (file_path + old_string + new_string [+]
+//     replace_all]) become a single edits entry. Models emit these when they
+//     split one replacement per parallel call; a plain reject costs a retry
+//     step, and three such failures end the turn (loop_detection.go).
+//   - "edits" sent as one object instead of a one-element array.
+//
+// Flat args without new_string are NOT a deletion request: they stay
+// unapplied so the error can ask for the missing field instead of silently
+// wiping content. Both breadcrumbs are read by the tool's error/note text.
+func (p *MultiEditParams) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		FilePath   string          `json:"file_path"`
+		Edits      json.RawMessage `json:"edits"`
+		OldString  *string         `json:"old_string"`
+		NewString  *string         `json:"new_string"`
+		ReplaceAll *bool           `json:"replace_all"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+
+	*p = MultiEditParams{FilePath: raw.FilePath, receivedFields: jsonObjectKeys(data)}
+
+	edits := bytes.TrimSpace(raw.Edits)
+	switch {
+	case len(edits) == 0 || string(edits) == "null":
+		// Fall through to the flat shorthand below.
+	case edits[0] == '[':
+		if err := json.Unmarshal(edits, &p.Edits); err != nil {
+			return fmt.Errorf("edits must be an array of {old_string,new_string} objects: %w", err)
+		}
+	default:
+		var single MultiEditOperation
+		if err := json.Unmarshal(edits, &single); err != nil {
+			return fmt.Errorf("edits must be an array of {old_string,new_string} objects: %w", err)
+		}
+		p.Edits = []MultiEditOperation{single}
+	}
+
+	if len(p.Edits) == 0 && raw.OldString != nil && raw.NewString != nil {
+		op := MultiEditOperation{OldString: *raw.OldString, NewString: *raw.NewString}
+		if raw.ReplaceAll != nil {
+			op.ReplaceAll = *raw.ReplaceAll
+		}
+		p.Edits = []MultiEditOperation{op}
+		p.flatShorthand = true
+	}
+
+	return nil
+}
+
+func jsonObjectKeys(data []byte) []string {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return nil
+	}
+	keys := make([]string, 0, len(obj))
+	for key := range obj {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 type MultiEditPermissionsParams struct {
@@ -70,7 +147,7 @@ func NewMultiEditTool(
 			}
 
 			if len(params.Edits) == 0 {
-				return fantasy.NewTextErrorResponse("at least one edit operation is required"), nil
+				return fantasy.NewTextErrorResponse(missingEditsMessage(params)), nil
 			}
 
 			params.FilePath = filepathext.SmartJoin(workingDir, params.FilePath)
@@ -122,10 +199,24 @@ func NewMultiEditTool(
 
 			text := fmt.Sprintf("<result>\n%s\n</result>\n", response.Content)
 			text += parallelNote
+			if params.flatShorthand {
+				text += "\nNote: the flat old_string/new_string was interpreted as edits[0]; send an `edits` array next time.\n"
+			}
 			response.Content = text
 			return response, nil
 		},
 	)
+}
+
+func missingEditsMessage(params MultiEditParams) string {
+	got := "none"
+	if len(params.receivedFields) > 0 {
+		got = strings.Join(params.receivedFields, ", ")
+	}
+	return fmt.Sprintf(
+		"multiedit needs an `edits` array: {\"file_path\":…,\"edits\":[{\"old_string\":…,\"new_string\":…}]}; got top-level fields: %s. "+
+			"A single replacement may also be sent flat, but then both old_string and new_string are required (or use the edit tool).",
+		got)
 }
 
 func validateEdits(edits []MultiEditOperation) error {

@@ -156,12 +156,12 @@ const recommendedContextWindow = 128_000
 //
 // The budget exists because that text drifts up invisibly: the bash tool once
 // carried a 5.2k-char commit/PR playbook (67% of its description) that now
-// lives in the git-commit skill. Measured default catalogue after that move
-// and the shallow project-tree snapshot: ~8.9k tokens over 27 tools, largest
-// single tool (bash) ~0.9k. The headroom above that is small on purpose — a
-// re-added playbook (~1.3k tokens) must fail TestPrefixBudget instead of
-// silently eating the work window.
-const prefixBudgetTokens = 9_200
+// lives in the git-commit skill. Measured default catalogue (2026-11-27, 19
+// tools): ~8.4k tokens, roughly 3.0k system prompt + 5.4k tool schemas,
+// largest single tool (bash) ~0.9k. The headroom above that is small on
+// purpose — a re-added playbook (~1.3k tokens) must fail TestPrefixBudget
+// instead of silently eating the work window.
+const prefixBudgetTokens = 9_400
 
 // maxToolPrefixTokens caps what ONE tool may cost, description and schema
 // together. A single tool that outgrows this is a playbook that belongs in a
@@ -972,21 +972,58 @@ func buildContextManager(opts SessionAgentOptions) *railctx.Manager {
 	if opts.Expander != nil {
 		mgr.SetExpander(opts.Expander)
 	}
-	if mgr.Store != nil && opts.Sessions != nil {
-		if sessions, err := opts.Sessions.List(context.Background()); err == nil {
-			valid := make([]string, 0, len(sessions))
-			for _, s := range sessions {
-				valid = append(valid, s.ID)
-			}
-			if n, err := mgr.Reconcile(valid); err != nil {
-				slog.Error("Agent: rail3 reconcile failed; orphans may remain", "error", err)
-			} else if n > 0 {
-				slog.Info("Agent: pruned orphaned rail3 entries from deleted sessions", "count", n)
-			}
-		}
+	// The orphan prune is a maintenance job, not per-agent setup: it used to run
+	// for every SessionAgent, i.e. for the coder agent and the task sub-agent of
+	// every coordinator build and again on each UpdateModels rebuild (one full
+	// Sessions.List + a DISTINCT scan of rail3.db each time). Run it once per
+	// data directory per process, and never for sub-agents (the parent has
+	// already done it in the same workspace).
+	if mgr.Store != nil && opts.Sessions != nil && !opts.IsSubAgent {
+		reconcileRail3Once(opts.ContextDataDir, opts.Sessions, mgr)
 	}
 	return mgr
 }
+
+// reconcileRail3Once runs the orphan prune at most once per data directory per
+// process. Unlike a bare sync.Once it only marks the directory done after a
+// successful pass, so a transient Sessions.List / Reconcile error is retried on
+// the next agent build instead of disabling the GC until restart.
+func reconcileRail3Once(dataDir string, sessions session.Service, mgr *railctx.Manager) {
+	stateAny, _ := reconcileStates.LoadOrStore(dataDir, &reconcileState{})
+	state := stateAny.(*reconcileState)
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.done {
+		return
+	}
+
+	list, err := sessions.List(context.Background())
+	if err != nil {
+		slog.Warn("Agent: rail3 reconcile skipped; could not list sessions", "error", err)
+		return
+	}
+	valid := make([]string, 0, len(list))
+	for _, s := range list {
+		valid = append(valid, s.ID)
+	}
+	if n, err := mgr.Reconcile(valid); err != nil {
+		slog.Error("Agent: rail3 reconcile failed; orphans may remain", "error", err)
+		return
+	} else if n > 0 {
+		slog.Info("Agent: pruned orphaned rail3 entries from deleted sessions", "count", n)
+	}
+	state.done = true
+}
+
+// reconcileState guards one data directory's orphan prune.
+type reconcileState struct {
+	mu   sync.Mutex
+	done bool
+}
+
+// reconcileStates maps data directory -> prune state.
+var reconcileStates sync.Map
 
 func NewSessionAgent(
 	opts SessionAgentOptions,

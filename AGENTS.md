@@ -60,7 +60,8 @@
 ## 上游同步（admAgent → 服务端）
 
 - 上游 `https://github.com/autoDeploymentModel/admAgent`；本地副本 `F:/trae/adm/admAgent`，或克隆到已忽略的 `admAgent/`。
-- 已同步基线 **`2e67ecec`（2026-11-20）**，之后逐个提交判断。
+- 已同步基线 **`b35124af`（2026-11-27）**，之后逐个提交判断。本次移植：`5c1a1551` 会话列表 `limit/offset` 与消息 `limit/before` 游标分页（server 契约 + swagger + `docs/server-api.md`）、`4c519073` 提示词策略修正（ISO 日期沿用本地带 UTC 偏移的 `formatDate`、git 子目录探测、status 在 Go 内截断、子 agent 输出契约、`prefixBudgetTokens` 9400；`<lsp>` 门控部分剔除）、`0a9d8a6c` 推理强度被模型模板拒绝时自动降级（`internal/llm/client.go`）、`76b8dcda` 工作区切换性能（延迟构建 coordinator、`/agent/init` 幂等且先 `Close`、`ConfigStore.Revision`、技能快照 `WithSkillSnapshot`、git 快照缓存、MCP 单例引用计数、`/config/reload`、`SetCompactMode` 同值跳过、multiedit 参数兼容）、`b0b96a48` `job_output` 默认 120s 长等待（重复调用豁免上限 8）。未采纳：`66ee74b0`/`b35124af` 版本号（自有版本线）、`70cdf4e1`/`266bdb51`（LSP）。
+- 文档已同步到 ADM **`b6eeb9b`（2026-11-27）**：补齐 `job_output` 长等待说明、工作区生命周期与切换性能、multiedit 参数兼容；`docs/server-api.md` 与 `desktop/doc/server-api.md` 记录分页参数、`/config/reload`、`/agent/init` 延迟构建语义。LSP 相关文档段落不同步。桌面端消费方已同步：`desktop/src/views/agent/workspace.js` 切工作区改用只读 `/config/reload`（旧版服务端兜底回写 `providers.<key>.name`，不写 api_key）。
 - **LSP 已整体删除**：`internal/lsp/**`、LSP 工具（`lsp_*` / `diagnostics` / `references`）、`/v1/lsp/*`、`/lsps*`、`lsp` 子命令与配置键均不存在；仅 LSP 相关的上游提交一律跳过。
 - 完整手册：加载 `.agents/skills/upstream-sync/SKILL.md`。最小流程：`git -C <admAgent> log --oneline <基线>..HEAD` → 逐提交 `git diff <sha>^ <sha>` → 补丁内 `github.com/admAgent/admAgent` 全替换为 `github.com/tigerAgent/tigerAgent` → `git apply`。
 - 分叉处手工合并，禁止整文件覆盖：`internal/agent/coordinator.go`、`internal/agent/tools/bash.go` 等（`TigerAgentInfo*` 命名、shell denylist、ProjectMemory、桌面端字段）。

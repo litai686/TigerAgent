@@ -200,6 +200,157 @@ func thinkingStyleKey(baseURL, model string) string {
 	return baseURL + "\x00" + model
 }
 
+// reasoningEffortFallback remembers, per base URL + model + requested effort,
+// the value a provider actually accepts. Some GGUF chat templates use their own
+// reasoning tier vocabulary (e.g. "xhigh (default), medium, and low") and abort
+// rendering with a Jinja exception for anything else, so the first request has
+// to probe the template and later requests can skip the failing round trip.
+// Entries expire: the same endpoint (llama-server's 127.0.0.1:port + localModel
+// alias) can serve a different GGUF after a model switch, and its template may
+// accept the original tier again.
+var reasoningEffortFallback sync.Map
+
+// reasoningEffortMapping is the cached accepted tier for one requested value.
+type reasoningEffortMapping struct {
+	effort string
+	stored time.Time
+}
+
+const reasoningEffortCacheTTL = 30 * time.Minute
+
+func loadReasoningEffortFallback(baseURL, model, requested string) (string, bool) {
+	key := reasoningEffortFallbackKey(baseURL, model, requested)
+	v, ok := reasoningEffortFallback.Load(key)
+	if !ok {
+		return "", false
+	}
+	mapping, ok := v.(reasoningEffortMapping)
+	if !ok || time.Since(mapping.stored) > reasoningEffortCacheTTL {
+		reasoningEffortFallback.Delete(key)
+		return "", false
+	}
+	return mapping.effort, true
+}
+
+func storeReasoningEffortFallback(baseURL, model, requested, mapped string) {
+	reasoningEffortFallback.Store(reasoningEffortFallbackKey(baseURL, model, requested), reasoningEffortMapping{
+		effort: mapped,
+		stored: time.Now(),
+	})
+}
+
+// reasoningEffortRank orders the known tiers so a rejected value can be mapped
+// to the closest accepted one. xhigh sits above high (llama.cpp templates that
+// expose xhigh treat it as the top tier).
+var reasoningEffortRank = map[string]int{
+	"none":    0,
+	"off":     0,
+	"minimal": 1,
+	"low":     2,
+	"medium":  3,
+	"high":    4,
+	"xhigh":   5,
+	"max":     6,
+}
+
+func reasoningEffortFallbackKey(baseURL, model, requested string) string {
+	return "reasoning_effort\x00" + thinkingStyleKey(baseURL, model) + "\x00" +
+		strings.ToLower(strings.TrimSpace(requested))
+}
+
+// reasoningEffortSupport reports whether err is a provider/template rejection of
+// the reasoning effort value and which values the provider says it supports.
+// llama.cpp surfaces Jinja template exceptions as HTTP 500 with a message like
+// "Unexpected reasoning effort high. Supported types are xhigh (default),
+// medium, and low." (wrapped in the generic server_error body).
+func reasoningEffortSupport(err error) ([]string, bool) {
+	var providerErr *Error
+	if !errors.As(err, &providerErr) {
+		return nil, false
+	}
+	text := strings.ToLower(providerErr.Title + " " + providerErr.Message)
+	if !strings.Contains(text, "unexpected reasoning effort") {
+		return nil, false
+	}
+	marker := "supported types are"
+	idx := strings.Index(text, marker)
+	if idx < 0 {
+		marker = "supported values are"
+		idx = strings.Index(text, marker)
+	}
+	if idx < 0 {
+		return nil, false
+	}
+	tail := text[idx+len(marker):]
+	if cut := strings.IndexAny(tail, "\"\n"); cut >= 0 {
+		tail = tail[:cut]
+	}
+	var supported []string
+	for _, part := range strings.FieldsFunc(tail, func(r rune) bool {
+		return r == ',' || r == '.' || r == ';'
+	}) {
+		part = strings.TrimSpace(part)
+		part = strings.TrimPrefix(part, "and ")
+		if cut := strings.IndexByte(part, '('); cut >= 0 {
+			part = strings.TrimSpace(part[:cut])
+		}
+		part = strings.Trim(part, " \t\"'")
+		if _, ok := reasoningEffortRank[part]; !ok {
+			continue
+		}
+		supported = append(supported, part)
+	}
+	if len(supported) == 0 {
+		return nil, false
+	}
+	return supported, true
+}
+
+// mapReasoningEffort picks the closest supported tier for a rejected effort.
+// Ties prefer the higher tier so an explicit "high" becomes "xhigh" instead of
+// silently dropping to "medium". "none"/"off" are never remapped: turning a
+// "disable thinking" request into an active tier would contradict the user's
+// choice, so callers report the existing thinking_mode_unsupported contract.
+func mapReasoningEffort(requested string, supported []string) (string, bool) {
+	req := strings.ToLower(strings.TrimSpace(requested))
+	if req == "" || req == "none" || req == "off" {
+		return "", false
+	}
+	reqRank, ok := reasoningEffortRank[req]
+	if !ok {
+		return "", false
+	}
+	best := ""
+	bestDist, bestRank := 0, 0
+	for _, candidate := range supported {
+		rank, ok := reasoningEffortRank[candidate]
+		if !ok {
+			continue
+		}
+		dist := rank - reqRank
+		if dist < 0 {
+			dist = -dist
+		}
+		if best == "" || dist < bestDist || (dist == bestDist && rank > bestRank) {
+			best, bestDist, bestRank = candidate, dist, rank
+		}
+	}
+	if best == "" || best == req {
+		return "", false
+	}
+	return best, true
+}
+
+func supportedEffort(supported []string, effort string) bool {
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	for _, s := range supported {
+		if s == effort {
+			return true
+		}
+	}
+	return false
+}
+
 func adaptiveThinkingStyle(req *Request) (string, bool) {
 	if req.Thinking == nil && strings.EqualFold(req.ReasoningEffort, "none") {
 		return thinkingStyleReasoning, true
@@ -411,6 +562,19 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 		req.StreamOptions = &StreamOptions{IncludeUsage: true}
 	}
 
+	// Reuse the tier learned from an earlier "Unexpected reasoning effort"
+	// rejection so only the first request pays the failed round trip. Keep the
+	// original value: if a model switch makes the cached tier invalid, the
+	// fallback below re-maps from what the user actually selected.
+	requestedEffort := strings.TrimSpace(req.ReasoningEffort)
+	if requestedEffort != "" {
+		if mapped, ok := loadReasoningEffortFallback(c.baseURL, req.Model, requestedEffort); ok && !strings.EqualFold(mapped, requestedEffort) {
+			copyReq := *req
+			copyReq.ReasoningEffort = mapped
+			req = &copyReq
+		}
+	}
+
 	style, adaptive := adaptiveThinkingStyle(req)
 	if adaptive {
 		if cached, ok := thinkingStyleCache.Load(thinkingStyleKey(c.baseURL, req.Model)); ok {
@@ -479,6 +643,61 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 			thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), style)
 		}
 		return nil
+	}
+
+	// Some chat templates reject the tier vocabulary itself (llama.cpp returns
+	// the Jinja exception as HTTP 500). Retry once with the closest tier the
+	// template accepts and remember the mapping for later turns. "none"/"off"
+	// are not remapped: silently enabling reasoning would contradict the user's
+	// choice, so they surface as the existing thinking_mode_unsupported
+	// contract (the agent's decision turns drop the parameter on that token).
+	if supported, ok := reasoningEffortSupport(err); ok {
+		requested := requestedEffort
+		if strings.EqualFold(requested, "none") || strings.EqualFold(requested, "off") {
+			return &Error{
+				StatusCode: http.StatusBadRequest,
+				Title:      "thinking mode unsupported",
+				Message: fmt.Sprintf("thinking_mode_unsupported: model %q rejected reasoning_effort=%s (supported: %s)",
+					req.Model, requested, strings.Join(supported, ", ")),
+			}
+		}
+		if mapped, ok := mapReasoningEffort(requested, supported); ok {
+			current := strings.TrimSpace(req.ReasoningEffort)
+			if strings.EqualFold(mapped, current) {
+				// The template rejected the cached fallback too (model switched):
+				// drop the stale mapping and report the original failure.
+				reasoningEffortFallback.Delete(reasoningEffortFallbackKey(c.baseURL, req.Model, requested))
+				return err
+			}
+			slog.Warn("LLM reasoning effort rejected by provider; retrying with a supported tier",
+				"model", req.Model, "requested", requested, "fallback", mapped,
+				"supported", supported, "error", err)
+			retryReq := *req
+			retryReq.ReasoningEffort = mapped
+			if retryErr := c.streamAttempt(ctx, &retryReq, h, style, structured); retryErr != nil {
+				return retryErr
+			}
+			storeReasoningEffortFallback(c.baseURL, req.Model, requested, mapped)
+			if adaptive {
+				thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), style)
+			}
+			return nil
+		}
+		// mapReasoningEffort reports "no remap" when the requested value is
+		// itself supported. That happens after a model switch: the cached tier
+		// was rejected but the user's original tier is accepted now, so retry
+		// with the original value and drop the stale mapping.
+		if supportedEffort(supported, requested) && !strings.EqualFold(requested, strings.TrimSpace(req.ReasoningEffort)) {
+			slog.Warn("LLM cached reasoning tier no longer accepted; retrying with the requested tier",
+				"model", req.Model, "requested", requested, "cached", req.ReasoningEffort)
+			retryReq := *req
+			retryReq.ReasoningEffort = requested
+			if retryErr := c.streamAttempt(ctx, &retryReq, h, style, structured); retryErr != nil {
+				return retryErr
+			}
+			reasoningEffortFallback.Delete(reasoningEffortFallbackKey(c.baseURL, req.Model, requested))
+			return nil
+		}
 	}
 	return err
 }
@@ -1186,6 +1405,11 @@ func readError(resp *http.Response) error {
 }
 
 func isRetryable(err error) bool {
+	// A rejected reasoning tier is deterministic: retrying the same body only
+	// delays the fallback that Stream performs with a supported tier.
+	if _, ok := reasoningEffortSupport(err); ok {
+		return false
+	}
 	if e, ok := err.(*Error); ok {
 		return e.Retryable
 	}

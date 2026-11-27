@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime/debug"
+	"time"
 
 	"github.com/tigerAgent/tigerAgent/internal/agent"
 	"github.com/tigerAgent/tigerAgent/internal/agent/notify"
@@ -180,13 +181,30 @@ func (b *Backend) GetAgentInfo(workspaceID string) (proto.AgentInfo, error) {
 }
 
 // InitAgent initializes the coder agent for the workspace.
+//
+// It is idempotent: when a coordinator is already present this is a no-op.
+// Workspace creation defers agent construction (app.WithDeferredAgentInit), so
+// the first call does the real build; later calls (page remounts, send retries)
+// only confirm it exists instead of rebuilding a second coordinator, its task
+// sub-agent and their rail3.db handles.
 func (b *Backend) InitAgent(ctx context.Context, workspaceID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
 	}
 
-	return ws.InitCoderAgent(ctx)
+	ws.agentInitMu.Lock()
+	defer ws.agentInitMu.Unlock()
+
+	if ws.AgentCoordinator != nil {
+		slog.Debug("InitAgent: coordinator already present; skipping rebuild", "workspace", workspaceID)
+		return nil
+	}
+
+	start := time.Now()
+	err = ws.InitCoderAgent(ctx)
+	slog.Info("InitAgent done", "workspace", workspaceID, "elapsed", time.Since(start), "error", err)
+	return err
 }
 
 // UpdateAgent reloads the agent model configuration.

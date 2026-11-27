@@ -136,8 +136,7 @@ export async function switchToWorkspace(wsId, wsPath) {
 
 // 切换 workspace 后刷新云端模型 provider 列表。
 // 1) 从 tigerAgent.json 重新加载 S.providers（全局文件，始终最新）
-// 2) 对目标 workspace 触发一次 config/set（scope:0），强制其 ConfigStore autoReload，
-//    从而拾取全局配置文件中其他 workspace 添加的云端模型
+// 2) 让目标 workspace 的 ConfigStore 重新读盘（只读的 /config/reload）
 // 3) 拉取目标 workspace 的 /providers 快照并更新模型下拉
 async function refreshProvidersOnSwitch(wsId) {
   try {
@@ -148,18 +147,26 @@ async function refreshProvidersOnSwitch(wsId) {
 
   // 目标 workspace 的 ConfigStore 可能未加载最新的全局配置（cloud providers 在
   // 其他 workspace 通过 config/set scope:0 写入全局文件时只触发了那个 workspace 的
-  // autoReload）。用一次幂等 config/set 写回 provider 自身的 name 来触发 reload；
-  // 不能写 api_key：list_cloud_providers 不回传密钥（恒为空串），写空串会把
-  // 服务端已保存的 API Key 清空。
-  if (S.providers.length > 0 && S.serverInfo) {
-    var trigger = S.providers[0];
-    try {
-      await api("POST", "/v1/workspaces/" + wsId + "/config/set", {
-        scope: 0,
-        key: "providers." + trigger.key + ".name",
-        value: trigger.name || trigger.key
-      });
-    } catch (_) {}
+  // autoReload）。用 /config/reload 触发一次重读即可——它不写文件。
+  // 旧实现回写同一个 api_key 借 config/set 的副作用强制 reload，每次切换都要付
+  // 一次配置文件写 + 全量解析（Windows 上还有 flock）。
+  try {
+    await api("POST", "/v1/workspaces/" + wsId + "/config/reload");
+  } catch (e) {
+    console.warn("[agent] config/reload 失败，尝试旧版回写触发:", e);
+    // 兼容不支持 /config/reload 的旧版服务端：退回幂等 config/set 触发 autoReload。
+    // 只能写 `name`：list_cloud_providers 不回传密钥（api_key 恒为空串），
+    // SetConfigField 是原样覆盖，写 api_key 会把服务端已保存的密钥清空。
+    if (S.providers.length > 0) {
+      var trigger = S.providers[0];
+      try {
+        await api("POST", "/v1/workspaces/" + wsId + "/config/set", {
+          scope: 0,
+          key: "providers." + trigger.key + ".name",
+          value: trigger.name || trigger.key
+        });
+      } catch (_) {}
+    }
   }
 
   // 重置服务端快照（旧快照属于上一个 workspace），重新拉取目标 workspace 的 provider 列表

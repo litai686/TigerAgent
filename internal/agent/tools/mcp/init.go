@@ -5,6 +5,7 @@ package mcp
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -58,6 +59,21 @@ var (
 	broker   = pubsub.NewBroker[Event]()
 	initOnce sync.Once
 	initDone = make(chan struct{})
+
+	// MCP state is process-wide (sessions/states/broker are package globals),
+	// but Initialize is called by every workspace App. Guard it with a refcount
+	// and a config signature: the server hosts several workspaces, each one
+	// used to re-spawn every MCP server again, and a single workspace teardown
+	// used to close the sessions all the other workspaces were still using.
+	//
+	// broker is created once for the process lifetime and never replaced or
+	// shut down: SubscribeEvents readers and their goroutines live in every
+	// workspace App, and swapping the broker out from under them was a data
+	// race that also silently orphaned their subscriptions. Subscribers clean
+	// themselves up when their ctx is cancelled (Broker.Subscribe).
+	initMu   sync.Mutex
+	initRefs int
+	initSig  string
 )
 
 // State represents the current state of an MCP client
@@ -138,6 +154,29 @@ func GetState(name string) (ClientInfo, bool) {
 
 // Close closes all MCP clients. This should be called during application shutdown.
 func Close(ctx context.Context) error {
+	initMu.Lock()
+	if initRefs > 0 {
+		initRefs--
+	}
+	if initRefs > 0 {
+		// Another workspace still depends on the process-wide MCP sessions;
+		// tearing them down here used to break every other workspace.
+		initMu.Unlock()
+		return nil
+	}
+	initSig = ""
+	initMu.Unlock()
+
+	closeSessions(ctx)
+	// The shared broker stays alive: see the var block comment. Subscribers
+	// (one per workspace App) exit when their own ctx is cancelled.
+	return nil
+}
+
+// closeSessions shuts down every registered MCP client. It is shared by Close
+// (last owner gone) and by Initialize when the last owner disappeared while
+// the clients were still starting.
+func closeSessions(ctx context.Context) {
 	var wg sync.WaitGroup
 	for name, session := range sessions.Seq2() {
 		wg.Go(func() {
@@ -158,12 +197,57 @@ func Close(ctx context.Context) error {
 		})
 	}
 	wg.Wait()
-	broker.Shutdown()
-	return nil
+}
+
+// mcpConfigSignature renders the MCP configuration into a stable string so
+// Initialize can skip re-initializing unchanged servers.
+func mcpConfigSignature(cfg *config.ConfigStore) string {
+	data, err := json.Marshal(cfg.Config().MCP)
+	if err != nil {
+		// Conservative: an unhashable config always re-initializes.
+		return fmt.Sprintf("unhashable:%p", cfg)
+	}
+	return string(data)
+}
+
+// Retain registers one App's dependency on the process-wide MCP sessions. It
+// must be called synchronously before a (possibly async) Initialize; otherwise
+// a fast workspace teardown can Close before Initialize counts its ref, and the
+// sessions spawned afterwards are never released.
+func Retain() {
+	initMu.Lock()
+	initRefs++
+	initMu.Unlock()
 }
 
 // Initialize initializes MCP clients based on the provided configuration.
+//
+// The MCP registry is process-wide, so repeated calls from different
+// workspaces are refcounted (see Retain) and deduplicated by configuration
+// signature: only the first workspace (or a config change) actually spawns
+// the servers.
 func Initialize(ctx context.Context, permissions permission.Service, cfg *config.ConfigStore) {
+	sig := mcpConfigSignature(cfg)
+
+	initMu.Lock()
+	active := initRefs > 0
+	needsInit := active && sig != initSig
+	if needsInit {
+		initSig = sig
+	}
+	initMu.Unlock()
+	if !active {
+		// The owning App was torn down before this async call ran: its ref is
+		// already released and Close removed the sessions, so spawning here
+		// would leak them.
+		initOnce.Do(func() { close(initDone) })
+		return
+	}
+	if !needsInit {
+		initOnce.Do(func() { close(initDone) })
+		return
+	}
+
 	slog.Info("Initializing MCP clients")
 	var wg sync.WaitGroup
 	// Initialize states for all configured MCPs
@@ -201,6 +285,18 @@ func Initialize(ctx context.Context, permissions permission.Service, cfg *config
 	}
 	wg.Wait()
 	initOnce.Do(func() { close(initDone) })
+
+	// The last owner may have been torn down while the clients above were still
+	// starting; nobody is left to call Close, so release them here.
+	initMu.Lock()
+	orphaned := initRefs == 0
+	if orphaned {
+		initSig = ""
+	}
+	initMu.Unlock()
+	if orphaned {
+		closeSessions(ctx)
+	}
 }
 
 // WaitForInit blocks until MCP initialization is complete.

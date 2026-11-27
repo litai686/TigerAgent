@@ -9,6 +9,20 @@ FROM messages
 WHERE session_id = ?
 ORDER BY created_at ASC, rowid ASC;
 
+-- name: ListMessagesBySessionLast :many
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
+FROM messages
+WHERE session_id = ?
+ORDER BY created_at DESC, rowid DESC
+LIMIT ?;
+
+-- name: ListMessagesBySessionBefore :many
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, is_compressed
+FROM messages m
+WHERE m.session_id = ? AND m.rowid < (SELECT c.rowid FROM messages c WHERE c.id = ?)
+ORDER BY m.created_at DESC, m.rowid DESC
+LIMIT ?;
+
 -- name: CreateMessage :one
 INSERT INTO messages (
     id,

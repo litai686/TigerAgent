@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 	"unicode/utf8"
@@ -29,6 +30,13 @@ type Prompt struct {
 	now        func() time.Time
 	platform   string
 	workingDir string
+
+	// skillSnapshot, when skillSnapshotSet is true, replaces the prompt's own
+	// skills discovery. The coordinator already discovered skills for the
+	// workspace, so re-walking the skill directories on every prompt build
+	// only duplicated that work.
+	skillSnapshot    []*skills.Skill
+	skillSnapshotSet bool
 }
 
 type PromptDat struct {
@@ -44,6 +52,103 @@ type PromptDat struct {
 	GlobalContextFiles []ContextFile
 	AvailSkillXML      string
 	FileTree           string
+}
+
+// ---------------------------------------------------------------------------
+// Git snapshot cache
+//
+// The snapshot costs one shell subprocess for the status/branch and one for
+// the recent commits; spawning git is ~20ms per call on Windows. The same
+// working directory is rendered for every agent built from one coordinator
+// (coder prompt + task sub-agent prompt), so a short TTL cache removes the
+// duplicate spawns without letting the injected state drift noticeably.
+// ---------------------------------------------------------------------------
+
+type gitSnapshotEntry struct {
+	at    time.Time
+	text  string
+	isGit bool
+}
+
+var (
+	gitSnapshotMu    sync.Mutex
+	gitSnapshotCache = map[string]gitSnapshotEntry{}
+)
+
+const gitSnapshotTTL = 10 * time.Second
+
+// gitStatusMaxLines bounds the status snapshot injected into the prompt so a
+// huge dirty tree cannot grow the fixed prefix without bound.
+const gitStatusMaxLines = 20
+
+// getGitSnapshot returns the <env> git block for dir and whether dir is inside
+// a git working tree. Results are cached per directory for gitSnapshotTTL.
+func getGitSnapshot(ctx context.Context, dir string) (string, bool) {
+	gitSnapshotMu.Lock()
+	if entry, ok := gitSnapshotCache[dir]; ok && time.Since(entry.at) < gitSnapshotTTL {
+		gitSnapshotMu.Unlock()
+		return entry.text, entry.isGit
+	}
+	gitSnapshotMu.Unlock()
+
+	text, isGit := buildGitSnapshot(ctx, dir)
+
+	gitSnapshotMu.Lock()
+	gitSnapshotCache[dir] = gitSnapshotEntry{at: time.Now(), text: text, isGit: isGit}
+	gitSnapshotMu.Unlock()
+	return text, isGit
+}
+
+// buildGitSnapshot renders branch + status + recent commits. It replaces the
+// old four-subprocess probe (rev-parse for repo detection, then branch,
+// status and log): `git status --porcelain=v2 --branch` answers "is this a
+// repo", "which branch" and "what changed" in a single spawn.
+func buildGitSnapshot(ctx context.Context, dir string) (string, bool) {
+	sh := shell.NewShell(&shell.Options{WorkingDir: dir})
+	out, _, err := sh.Exec(ctx, "git status --porcelain=v2 --branch 2>/dev/null")
+	if err != nil {
+		return "", false
+	}
+
+	var branch string
+	var changed []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "# branch.head ") {
+			head := strings.TrimSpace(strings.TrimPrefix(line, "# branch.head "))
+			// (detached) is git's placeholder for HEAD without a branch; the
+			// old `git branch --show-current` printed nothing there, so keep
+			// the branch line out instead of rendering the placeholder.
+			if head != "" && head != "(detached)" {
+				branch = head
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		changed = append(changed, line)
+	}
+
+	var sb strings.Builder
+	if branch != "" {
+		sb.WriteString("Current branch: " + branch + "\n")
+	}
+	if len(changed) == 0 {
+		sb.WriteString("Status: clean\n")
+	} else {
+		sb.WriteString("Status:\n" + firstLines(strings.Join(changed, "\n"), gitStatusMaxLines) + "\n")
+	}
+
+	if logOut, _, err := sh.Exec(ctx, "git log --oneline -n 3 2>/dev/null"); err == nil {
+		if trimmed := strings.TrimSpace(logOut); trimmed != "" {
+			sb.WriteString("Recent commits:\n" + trimmed + "\n")
+		}
+	}
+	return sb.String(), true
 }
 
 type ContextFile struct {
@@ -68,6 +173,17 @@ func WithPlatform(platform string) Option {
 func WithWorkingDir(workingDir string) Option {
 	return func(p *Prompt) {
 		p.workingDir = workingDir
+	}
+}
+
+// WithSkillSnapshot supplies the already-discovered skills so Build does not
+// re-walk the skill directories. The coordinator discovers skills once per
+// workspace; passing that snapshot keeps the prompt consistent with the tool
+// catalogue and removes a full directory scan from every agent build.
+func WithSkillSnapshot(list []*skills.Skill) Option {
+	return func(p *Prompt) {
+		p.skillSnapshot = list
+		p.skillSnapshotSet = true
 	}
 }
 
@@ -260,39 +376,49 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	// Discover and load skills metadata.
 	var availSkillXML string
 
-	// Start with builtin skills.
-	allSkills := skills.DiscoverBuiltin()
-	builtinNames := make(map[string]bool, len(allSkills))
-	for _, s := range allSkills {
-		builtinNames[s.Name] = true
-	}
-
-	// Discover user skills from configured paths.
-	if len(cfg.Options.SkillsPaths) > 0 {
-		expandedPaths := make([]string, 0, len(cfg.Options.SkillsPaths))
-		for _, pth := range cfg.Options.SkillsPaths {
-			expandedPaths = append(expandedPaths, expandPath(pth, store))
+	if p.skillSnapshotSet {
+		// The coordinator already discovered (and state-filtered) skills for
+		// this workspace; re-walking the directories here would only repeat
+		// that scan for every agent built from the same coordinator.
+		if len(p.skillSnapshot) > 0 {
+			availSkillXML = skills.ToPromptXML(p.skillSnapshot)
 		}
-		for _, userSkill := range skills.Discover(expandedPaths) {
-			if builtinNames[userSkill.Name] {
-				slog.Warn("User skill overrides builtin skill", "name", userSkill.Name)
+	} else {
+		// Start with builtin skills.
+		allSkills := skills.DiscoverBuiltin()
+		builtinNames := make(map[string]bool, len(allSkills))
+		for _, s := range allSkills {
+			builtinNames[s.Name] = true
+		}
+
+		// Discover user skills from configured paths.
+		if len(cfg.Options.SkillsPaths) > 0 {
+			expandedPaths := make([]string, 0, len(cfg.Options.SkillsPaths))
+			for _, pth := range cfg.Options.SkillsPaths {
+				expandedPaths = append(expandedPaths, expandPath(pth, store))
 			}
-			allSkills = append(allSkills, userSkill)
+			for _, userSkill := range skills.Discover(expandedPaths) {
+				if builtinNames[userSkill.Name] {
+					slog.Warn("User skill overrides builtin skill", "name", userSkill.Name)
+				}
+				allSkills = append(allSkills, userSkill)
+			}
+		}
+
+		// Deduplicate: user skills override builtins with the same name.
+		allSkills = skills.Deduplicate(allSkills)
+
+		// Filter out disabled skills.
+		allSkills = skills.Filter(allSkills, cfg.Options.DisabledSkills)
+
+		if len(allSkills) > 0 {
+			availSkillXML = skills.ToPromptXML(allSkills)
 		}
 	}
 
-	// Deduplicate: user skills override builtins with the same name.
-	allSkills = skills.Deduplicate(allSkills)
-
-	// Filter out disabled skills.
-	allSkills = skills.Filter(allSkills, cfg.Options.DisabledSkills)
-
-	if len(allSkills) > 0 {
-		availSkillXML = skills.ToPromptXML(allSkills)
-	}
-
-	isGit := isGitRepo(store.WorkingDir())
+	gitStatus, isGit := getGitSnapshot(ctx, workingDir)
 	data := PromptDat{
+
 		Provider:   provider,
 		Model:      model,
 		Config:     *cfg,
@@ -302,8 +428,10 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		// ISO date plus explicit UTC offset: a bare "1/2/2006" is ambiguous
 		// (month-first) and carries no timezone, which makes "today" answers
 		// off by a day near midnight for users outside the server's zone.
-		Date:          formatDate(p.now()),
+		Date: formatDate(p.now()),
+
 		AvailSkillXML: availSkillXML,
+		GitStatus:     gitStatus,
 	}
 
 	// Build a depth-limited snapshot of the project's file tree so the model
@@ -320,22 +448,10 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		slog.Debug("Failed to build project tree for system prompt", "error", terr)
 	}
 
-	if isGit {
-		var err error
-		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())
-		if err != nil {
-			return PromptDat{}, err
-		}
-	}
-
 	data.ContextFiles = contextFiles
 	data.GlobalContextFiles = globalContextFiles
-	return data, nil
-}
 
-func isGitRepo(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, ".git"))
-	return err == nil
+	return data, nil
 }
 
 // projectTreeMaxFiles bounds how many entries the <project_structure> snapshot
@@ -363,56 +479,14 @@ func projectTreeDepth(opts *config.Options) int {
 	return min(max(depth, projectTreeDepthMin), projectTreeDepthMax)
 }
 
-func getGitStatus(ctx context.Context, dir string) (string, error) {
-	sh := shell.NewShell(&shell.Options{
-		WorkingDir: dir,
-	})
-	branch, err := getGitBranch(ctx, sh)
-	if err != nil {
-		return "", err
+// firstLines keeps the first n lines of s and returns s unchanged when it is
+// already short enough.
+func firstLines(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) <= n {
+		return s
 	}
-	status, err := getGitStatusSummary(ctx, sh)
-	if err != nil {
-		return "", err
-	}
-	commits, err := getGitRecentCommits(ctx, sh)
-	if err != nil {
-		return "", err
-	}
-	return branch + status + commits, nil
-}
-
-func getGitBranch(ctx context.Context, sh *shell.Shell) (string, error) {
-	out, _, err := sh.Exec(ctx, "git branch --show-current 2>/dev/null")
-	if err != nil {
-		return "", nil
-	}
-	out = strings.TrimSpace(out)
-	if out == "" {
-		return "", nil
-	}
-	return fmt.Sprintf("Current branch: %s\n", out), nil
-}
-
-func getGitStatusSummary(ctx context.Context, sh *shell.Shell) (string, error) {
-	out, _, err := sh.Exec(ctx, "git status --short 2>/dev/null | head -20")
-	if err != nil {
-		return "", nil
-	}
-	out = strings.TrimSpace(out)
-	if out == "" {
-		return "Status: clean\n", nil
-	}
-	return fmt.Sprintf("Status:\n%s\n", out), nil
-}
-
-func getGitRecentCommits(ctx context.Context, sh *shell.Shell) (string, error) {
-	out, _, err := sh.Exec(ctx, "git log --oneline -n 3 2>/dev/null")
-	if err != nil || out == "" {
-		return "", nil
-	}
-	out = strings.TrimSpace(out)
-	return fmt.Sprintf("Recent commits:\n%s\n", out), nil
+	return strings.Join(lines[:n], "\n")
 }
 
 func (p *Prompt) Name() string {

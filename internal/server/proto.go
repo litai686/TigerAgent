@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/tigerAgent/tigerAgent/internal/backend"
 	railctx "github.com/tigerAgent/tigerAgent/internal/context"
+	"github.com/tigerAgent/tigerAgent/internal/message"
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 	"github.com/tigerAgent/tigerAgent/internal/session"
 )
@@ -482,14 +484,25 @@ func (c *controllerV1) handleGetWorkspaceGitInfo(w http.ResponseWriter, r *http.
 //	@Summary		List sessions
 //	@Tags			sessions
 //	@Produce		json
-//	@Param			id	path		string			true	"Workspace ID"
-//	@Success		200	{array}		proto.Session
+//	@Param			id		path	string	true	"Workspace ID"
+//	@Param			limit	query	int		false	"Page size; 0 (default) returns all sessions"
+//	@Param			offset	query	int		false	"Page offset (updated_at DESC); only used with limit"
+//	@Success		200	{array}	proto.Session
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
 //	@Router			/workspaces/{id}/sessions [get]
 func (c *controllerV1) handleGetWorkspaceSessions(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sessions, err := c.backend.ListSessions(r.Context(), id)
+	limit, offset := parsePageParams(r)
+	var (
+		sessions []session.Session
+		err      error
+	)
+	if limit > 0 {
+		sessions, err = c.backend.ListSessionsPage(r.Context(), id, limit, offset)
+	} else {
+		sessions, err = c.backend.ListSessions(r.Context(), id)
+	}
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -587,26 +600,55 @@ func (c *controllerV1) handleGetWorkspaceSessionHistory(w http.ResponseWriter, r
 	jsonEncode(w, history)
 }
 
-// handleGetWorkspaceSessionMessages returns all messages for a session.
+// handleGetWorkspaceSessionMessages returns messages for a session.
+// Without query params it returns the full list (backward compatible).
+// With limit it returns one ascending page: the most recent `limit`
+// messages, or up to `limit` messages strictly older than the `before`
+// message ID (cursor pagination for long sessions).
 //
 //	@Summary		Get session messages
 //	@Tags			sessions
 //	@Produce		json
-//	@Param			id	path		string			true	"Workspace ID"
-//	@Param			sid	path		string			true	"Session ID"
-//	@Success		200	{array}		proto.Message
+//	@Param			id		path	string	true	"Workspace ID"
+//	@Param			sid		path	string	true	"Session ID"
+//	@Param			limit	query	int		false	"Page size; 0 (default) returns all messages"
+//	@Param			before	query	string	false	"Message ID cursor: return messages older than this message"
+//	@Success		200	{array}	proto.Message
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
 //	@Router			/workspaces/{id}/sessions/{sid}/messages [get]
 func (c *controllerV1) handleGetWorkspaceSessionMessages(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	messages, err := c.backend.ListSessionMessages(r.Context(), id, sid)
+	limit, _ := parsePageParams(r)
+	before := r.URL.Query().Get("before")
+	var (
+		messages []message.Message
+		err      error
+	)
+	if limit > 0 {
+		messages, err = c.backend.ListSessionMessagesPage(r.Context(), id, sid, before, limit)
+	} else {
+		messages, err = c.backend.ListSessionMessages(r.Context(), id, sid)
+	}
 	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}
 	jsonEncode(w, messagesToProto(messages))
+}
+
+// parsePageParams reads the limit/offset query parameters for list
+// endpoints. Invalid or missing values yield (0, 0), which callers
+// treat as "return everything".
+func parsePageParams(r *http.Request) (limit, offset int) {
+	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
+		limit = v
+	}
+	if v, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && v > 0 {
+		offset = v
+	}
+	return limit, offset
 }
 
 // handlePutWorkspaceSession updates a session.

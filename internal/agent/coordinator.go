@@ -150,6 +150,16 @@ type coordinator struct {
 	activeSkills []*skills.Skill // Post-filter: active skills only.
 	skillTracker *skills.Tracker
 
+	// taskTool caches the `agent` sub-agent tool across buildTools calls.
+	// Building it constructs a whole task SessionAgent (rail3.db handle,
+	// context manager), which dominated the per-run UpdateModels rebuild.
+	// The cache is invalidated by the config revision: any published config
+	// snapshot (model change, skills reload, /config/set) rebuilds it.
+	taskToolMu    sync.Mutex
+	taskTool      fantasy.AgentTool
+	taskToolRev   uint64
+	taskToolBuilt bool
+
 	// apiKeyRefreshMu serializes refreshApiKeyTemplate's read-modify-write
 	// of the shared provider config so concurrent 401 retries cannot lose
 	// each other's update.
@@ -218,7 +228,13 @@ func NewCoordinator(
 	}
 
 	// TODO: make this dynamic when we support multiple agents
-	prompt, err := coderPrompt(prompt.WithWorkingDir(c.cfg.WorkingDir()))
+	prompt, err := coderPrompt(
+		prompt.WithWorkingDir(c.cfg.WorkingDir()),
+		// Reuse the workspace skill discovery instead of re-walking the skill
+		// directories inside prompt.Build (the task sub-agent gets the same
+		// snapshot in agentTool).
+		prompt.WithSkillSnapshot(c.activeSkills),
+	)
 	if err != nil {
 		return nil, err
 	}

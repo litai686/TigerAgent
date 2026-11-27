@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -75,8 +76,21 @@ type ConfigStore struct {
 	// build a fresh Config rather than mutating the live one.
 	configMu sync.RWMutex
 
+	// revision is bumped on every published Config (typed mutators,
+	// in-memory overrides, disk reloads). Consumers that cache work derived
+	// from the config (e.g. the agent's tool catalogue) compare it to decide
+	// whether a rebuild is actually needed.
+	revision atomic.Uint64
+
 	mu      sync.Mutex // serialises config file writes
 	writeMu sync.Mutex // serialises in-memory config production (mutators + reload)
+}
+
+// Revision returns a monotonically increasing counter that changes whenever a
+// new Config snapshot is published. It is a cheap change detector for cached
+// derivatives of the config (tool catalogues, sub-agents, prompts).
+func (s *ConfigStore) Revision() uint64 {
+	return s.revision.Load()
 }
 
 // Config returns the pure-data config struct (read-only after load).
@@ -99,6 +113,9 @@ func (s *ConfigStore) setConfig(cfg *Config) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 	s.config = cfg
+	// Bump after the pointer swap: readers that observe a revision are
+	// guaranteed to read a Config at least as new as that revision.
+	s.revision.Add(1)
 	// 同步代理配置到全局 httpproxy，供所有 HTTP 客户端的 Transport.Proxy 回调读取
 	if cfg != nil && cfg.AgentProxy != nil {
 		httpproxy.Set(cfg.AgentProxy.Enabled, cfg.AgentProxy.URL)
@@ -467,6 +484,17 @@ func (s *ConfigStore) updateActiveModelFields(c *Config, model SelectedModel) ma
 
 // SetCompactMode sets the compact mode setting and persists it.
 func (s *ConfigStore) SetCompactMode(scope Scope, enabled bool) error {
+	// Clients post this on every workspace activation. Skip the disk write (and
+	// the config revision bump it implies) when the value already matches:
+	// rewriting the file just to re-assert the same flag used to cost a full
+	// write + in-memory swap per switch.
+	current := false
+	if cur := s.Config(); cur != nil && cur.Options != nil && cur.Options.TUI != nil {
+		current = cur.Options.TUI.CompactMode
+	}
+	if current == enabled {
+		return nil
+	}
 	return s.update(scope, func(c *Config) map[string]any {
 		c.ensureTUI().CompactMode = enabled
 		return map[string]any{"options.tui.compact_mode": enabled}

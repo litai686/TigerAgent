@@ -29,7 +29,7 @@ Common shell builtins and core utils available on Windows.
 <background_execution>
 - Set run_in_background=true (never append `&`) to run a command in a separate shell; it returns a shell ID - use job_output to read it and job_kill to stop it.
 - Background: servers (npm start, python -m http.server), watch/monitor tasks (npm run watch, tail -f), and anything that does not exit on its own.
-- Do NOT background: builds, test suites, git or file operations, short-lived scripts.
+- Do NOT background: builds, test suites, git or file operations, short-lived scripts. If one still auto-backgrounds (1 minute default, auto_background_after), wait for it with job_output(wait=true) rather than polling every few seconds.
 </background_execution>
 
 <git>

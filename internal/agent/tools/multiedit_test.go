@@ -2,9 +2,11 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tigerAgent/tigerAgent/internal/history"
@@ -353,4 +355,114 @@ func joinLines(lines []string) string {
 		result += line
 	}
 	return result
+}
+
+// The model regularly sends the edit tool's flat shape to multiedit when it
+// parallelizes one replacement per call; the decoded params must treat it as a
+// single edit instead of an empty edits array.
+func TestMultiEditParamsAcceptsFlatShorthand(t *testing.T) {
+	t.Parallel()
+
+	var params MultiEditParams
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"file_path": "f.txt",
+		"old_string": "alpha",
+		"new_string": "ALPHA",
+		"replace_all": true
+	}`), &params))
+
+	require.Equal(t, "f.txt", params.FilePath)
+	require.Equal(t, []MultiEditOperation{{OldString: "alpha", NewString: "ALPHA", ReplaceAll: true}}, params.Edits)
+	require.True(t, params.flatShorthand)
+}
+
+// File creation uses an empty old_string; the flat shape must keep that
+// meaning instead of being mistaken for a malformed pair.
+func TestMultiEditParamsAcceptsFlatCreation(t *testing.T) {
+	t.Parallel()
+
+	var params MultiEditParams
+	require.NoError(t, json.Unmarshal([]byte(`{"file_path":"new.txt","old_string":"","new_string":"body"}`), &params))
+
+	require.Equal(t, []MultiEditOperation{{OldString: "", NewString: "body"}}, params.Edits)
+}
+
+func TestMultiEditParamsAcceptsSingleEditObject(t *testing.T) {
+	t.Parallel()
+
+	var params MultiEditParams
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"file_path": "f.txt",
+		"edits": {"old_string": "a", "new_string": "b"}
+	}`), &params))
+
+	require.Equal(t, []MultiEditOperation{{OldString: "a", NewString: "b"}}, params.Edits)
+	require.False(t, params.flatShorthand, "an edits object is not the edit-tool shorthand")
+}
+
+func TestMultiEditParamsKeepsCanonicalShape(t *testing.T) {
+	t.Parallel()
+
+	var params MultiEditParams
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"file_path": "f.txt",
+		"edits": [{"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": "d"}]
+	}`), &params))
+
+	require.Len(t, params.Edits, 2)
+	require.False(t, params.flatShorthand)
+	require.Equal(t, []string{"edits", "file_path"}, params.receivedFields)
+}
+
+// Without new_string the flat shape is not a deletion request: wiping content
+// on a guess is worse than one corrective error, and the error must name the
+// fields that did arrive so the next call can be fixed without a view round.
+func TestMultiEditParamsFlatOldStringAloneIsNotAnEdit(t *testing.T) {
+	t.Parallel()
+
+	var params MultiEditParams
+	require.NoError(t, json.Unmarshal([]byte(`{"file_path":"f.txt","old_string":"alpha"}`), &params))
+
+	require.Empty(t, params.Edits)
+	require.Contains(t, missingEditsMessage(params), "file_path, old_string")
+	require.Contains(t, missingEditsMessage(params), "both old_string and new_string are required")
+}
+
+func TestMultiEditToolAppliesFlatShorthand(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	require.NoError(t, os.WriteFile(path, []byte("alpha\nbeta\n"), 0o644))
+	tracker := &staleTracker{reads: map[string]time.Time{path: time.Now()}}
+	tool := NewMultiEditTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
+
+	resp := runTool(t, tool, ctx, MultiEditToolName, map[string]any{
+		"file_path":  path,
+		"old_string": "alpha",
+		"new_string": "ALPHA",
+	})
+	require.False(t, resp.IsError, resp.Content)
+	require.Contains(t, resp.Content, "interpreted as edits[0]")
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "ALPHA\nbeta\n", string(got))
+}
+
+func TestMultiEditToolMissingEditsNamesReceivedFields(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	tool := NewMultiEditTool(&mockPermissionService{}, &mockHistoryService{}, &mockFileTrackerService{}, dir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
+
+	resp := runTool(t, tool, ctx, MultiEditToolName, map[string]any{
+		"file_path":  filepath.Join(dir, "f.txt"),
+		"old_string": "alpha",
+	})
+	require.True(t, resp.IsError, resp.Content)
+	require.Contains(t, resp.Content, "got top-level fields: file_path, old_string")
+	require.Contains(t, resp.Content, "edits")
 }

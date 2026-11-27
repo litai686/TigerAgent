@@ -44,9 +44,10 @@ const (
 	jobPollRunningPrefix = "Status: running"
 	// jobPollWaitMaxSteps caps how many waiting polls one turn may exempt from
 	// the repeat counter. Without the cap a job that never finishes (dev
-	// server, watcher) would keep the turn alive until the step cap; 40 polls
-	// ≈ 20 minutes of 30s waits, far beyond any build this is meant to cover.
-	jobPollWaitMaxSteps = 40
+	// server, watcher) would keep the turn alive until the step cap; 8 waits
+	// at the job_output default of 120s ≈ 16 minutes, far beyond any build
+	// this is meant to cover.
+	jobPollWaitMaxSteps = 8
 )
 
 // hasRepeatedToolCalls checks whether the agent is stuck in a loop by
@@ -68,10 +69,10 @@ func hasRepeatedToolCalls(contents []fantasy.ResponseContent, windowSize, maxRep
 	for _, c := range window {
 		// Polling a background shell that is still running is waiting, not
 		// spinning: job_output returns byte-identical text ("Status: running")
-		// on every poll until the job finishes, so 6 such steps in a window
-		// would otherwise end a perfectly healthy turn after ~3 minutes of
-		// waiting. Repeats of a *finished* job ("Status: completed") stay
-		// detectable.
+		// on every poll until the job finishes, so repeated such steps in a
+		// window would otherwise end a perfectly healthy turn while it waits
+		// out a long build. Repeats of a *finished* job ("Status: completed")
+		// stay detectable.
 		if exemptWaiting && isPendingJobPoll(c) {
 			continue
 		}

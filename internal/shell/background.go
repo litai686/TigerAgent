@@ -80,13 +80,32 @@ type BackgroundShell struct {
 	Description string
 	Shell       *Shell
 	WorkingDir  string
+	StartedAt   time.Time // when the process was launched
 	ctx         context.Context
 	cancel      context.CancelFunc
 	stdout      *syncBuffer
 	stderr      *syncBuffer
 	done        chan struct{}
 	exitErr     error
-	completedAt atomic.Int64 // Unix timestamp when job completed (0 if still running)
+	completedAt atomic.Int64 // Unix milliseconds when job completed (0 if still running)
+}
+
+// RunningFor reports how long the shell has been running. Finished shells
+// report their total runtime, frozen at the completion time. Sub-second
+// runtimes are never reported as negative: completion is recorded in Unix
+// milliseconds and the difference is clamped at zero.
+func (bs *BackgroundShell) RunningFor() time.Duration {
+	if bs.StartedAt.IsZero() {
+		return 0
+	}
+	end := time.Now()
+	if ts := bs.completedAt.Load(); ts != 0 {
+		end = time.UnixMilli(ts)
+	}
+	if d := end.Sub(bs.StartedAt); d > 0 {
+		return d
+	}
+	return 0
 }
 
 // BackgroundShellManager manages background shell instances.
@@ -136,6 +155,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, b
 		Command:     command,
 		Description: description,
 		WorkingDir:  workingDir,
+		StartedAt:   time.Now(),
 		Shell:       shell,
 		ctx:         shellCtx,
 		cancel:      cancel,
@@ -152,7 +172,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, b
 		err := shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
 
 		bgShell.exitErr = err
-		bgShell.completedAt.Store(time.Now().Unix())
+		bgShell.completedAt.Store(time.Now().UnixMilli())
 	}()
 
 	return bgShell, nil
@@ -213,13 +233,13 @@ func (m *BackgroundShellManager) List() []string {
 
 // Cleanup removes completed jobs that have been finished for more than the retention period
 func (m *BackgroundShellManager) Cleanup() int {
-	now := time.Now().Unix()
-	retentionSeconds := int64(CompletedJobRetentionMinutes * 60)
+	now := time.Now().UnixMilli()
+	retentionMillis := int64(CompletedJobRetentionMinutes * 60 * 1000)
 
 	var toRemove []string
 	for shell := range m.shells.Seq() {
 		completedAt := shell.completedAt.Load()
-		if completedAt > 0 && now-completedAt > retentionSeconds {
+		if completedAt > 0 && now-completedAt > retentionMillis {
 			toRemove = append(toRemove, shell.ID)
 		}
 	}

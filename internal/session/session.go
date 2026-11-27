@@ -88,6 +88,10 @@ type Service interface {
 	Get(ctx context.Context, id string) (Session, error)
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
+	// ListPage returns one page of sessions ordered by updated_at DESC,
+	// same filtering as List (top-level sessions only). limit <= 0 or
+	// offset < 0 is rejected by callers; an empty page means the end.
+	ListPage(ctx context.Context, limit, offset int) ([]Session, error)
 	Save(ctx context.Context, session Session) (Session, error)
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
 	// SetContextTokens records the current request's context size for a
@@ -312,6 +316,23 @@ func (s *service) Rename(ctx context.Context, id string, title string) error {
 
 func (s *service) List(ctx context.Context) ([]Session, error) {
 	dbSessions, err := s.q.ListSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sessions := make([]Session, len(dbSessions))
+	for i, dbSession := range dbSessions {
+		sessions[i] = s.fromDBItem(dbSession)
+		s.applyEstimatedUsageState(&sessions[i])
+		s.applyContextTokensState(&sessions[i])
+	}
+	return sessions, nil
+}
+
+func (s *service) ListPage(ctx context.Context, limit, offset int) ([]Session, error) {
+	dbSessions, err := s.q.ListSessionsPage(ctx, db.ListSessionsPageParams{
+		Limit:  int64(limit),
+		Offset: int64(offset),
+	})
 	if err != nil {
 		return nil, err
 	}

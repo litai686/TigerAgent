@@ -189,7 +189,7 @@ func TestHasRepeatedToolCalls(t *testing.T) {
 		for i := range 8 {
 			contents[i] = makeToolStep(tools.JobOutputToolName,
 				`{"shell_id":"sh_1","wait":true}`,
-				jobPollRunningPrefix+"\n\n(job still running after 30s; call job_output again later to check progress)")
+				jobPollRunningPrefix+"\n\n(job still running after 2m0s; call job_output with wait=true again to keep waiting, or wait=false to check progress without blocking)")
 		}
 		for i := 8; i < 10; i++ {
 			contents[i] = makeEmptyStep()
@@ -206,7 +206,7 @@ func TestHasRepeatedToolCalls(t *testing.T) {
 		for i := range contents {
 			contents[i] = makeToolStep(tools.JobOutputToolName,
 				`{"shell_id":"sh_1","wait":true}`,
-				jobPollRunningPrefix+"\n\n(job still running after 30s)")
+				jobPollRunningPrefix+"\n\n(job still running after 2m0s)")
 		}
 		if !hasRepeatedToolCalls(contents, 10, 5) {
 			t.Error("expected true: waiting polls beyond the cap must be counted again")

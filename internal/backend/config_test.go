@@ -109,6 +109,16 @@ func TestSetCompactMode_PublishesConfigChanged(t *testing.T) {
 	awaitConfigChanged(t, evc, ws.ID)
 }
 
+// TestReloadConfig_PublishesConfigChanged covers the endpoint the desktop uses
+// on workspace switches: reload the in-memory snapshot from disk without
+// writing anything, then tell subscribers the config changed.
+func TestReloadConfig_PublishesConfigChanged(t *testing.T) {
+	b, ws, evc := newPublishingWorkspace(t)
+
+	require.NoError(t, b.ReloadConfig(context.Background(), ws.ID))
+	awaitConfigChanged(t, evc, ws.ID)
+}
+
 func TestSetProviderAPIKey_PublishesConfigChanged(t *testing.T) {
 	b, ws, evc := newPublishingWorkspace(t)
 

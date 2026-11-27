@@ -38,6 +38,20 @@ func (b *Backend) ListSessions(ctx context.Context, workspaceID string) ([]sessi
 	return ws.Sessions.List(ctx)
 }
 
+// ListSessionsPage returns one updated_at-descending page of sessions.
+// limit <= 0 falls back to the full list.
+func (b *Backend) ListSessionsPage(ctx context.Context, workspaceID string, limit, offset int) ([]session.Session, error) {
+	if limit <= 0 || offset < 0 {
+		return b.ListSessions(ctx, workspaceID)
+	}
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+
+	return ws.Sessions.ListPage(ctx, limit, offset)
+}
+
 // GetAgentSession returns session metadata with the agent's busy
 // status.
 func (b *Backend) GetAgentSession(ctx context.Context, workspaceID, sessionID string) (proto.AgentSession, error) {
@@ -79,6 +93,30 @@ func (b *Backend) ListSessionMessages(ctx context.Context, workspaceID, sessionI
 		return nil, err
 	}
 	return ws.Messages.List(ctx, sessionID)
+}
+
+// ListSessionMessagesPage returns one ascending page of messages for
+// a session: the most recent `limit` messages, or up to `limit`
+// messages strictly older than beforeID when beforeID is set. limit <=
+// 0 falls back to the full list.
+func (b *Backend) ListSessionMessagesPage(ctx context.Context, workspaceID, sessionID, beforeID string, limit int) ([]message.Message, error) {
+	if limit <= 0 {
+		return b.ListSessionMessages(ctx, workspaceID, sessionID)
+	}
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Drain debounced updates so HTTP clients observe the latest
+	// in-memory state (same rationale as ListSessionMessages).
+	if err := ws.Messages.FlushAll(ctx); err != nil {
+		return nil, err
+	}
+	if beforeID == "" {
+		return ws.Messages.ListLast(ctx, sessionID, limit)
+	}
+	return ws.Messages.ListBefore(ctx, sessionID, beforeID, limit)
 }
 
 // ListSessionHistory returns the history items for a session.

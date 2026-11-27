@@ -563,6 +563,8 @@ POST /v1/workspaces
 
 **响应** `200 OK`：创建后的 `Workspace` 对象
 
+> 本调用只装配工作区服务（会话/消息/权限/技能等），**不构建 Agent**；客户端随后应调用 `POST /v1/workspaces/{id}/agent/init` 构建一次（见 4.3）。
+
 ---
 
 ### 2.3 删除工作区
@@ -761,6 +763,8 @@ POST /v1/workspaces/{id}/project-memory
 GET /v1/workspaces/{id}/sessions
 ```
 
+**查询参数**（分页，可选）：`limit`（页大小，缺省 0 = 全量）、`offset`（页偏移，按 `updated_at DESC`）。分页时返回一页；返回数小于 `limit` 即已到底。不带参数与旧版一致（全量）。
+
 **响应** `200 OK`：`Session[]`
 
 ```json
@@ -887,6 +891,8 @@ GET /v1/workspaces/{id}/sessions/{sid}/history
 ```
 GET /v1/workspaces/{id}/sessions/{sid}/messages
 ```
+
+**查询参数**（分页，可选）：`limit`（页大小，缺省 0 = 全量）、`before`（消息 ID 游标，仅返回严格早于该消息的最多 `limit` 条，升序）。`?limit=N` 返回最近 N 条；返回数小于 `limit` 即已到底；游标不存在、或不属于该会话时退化为「最近 N 条」（调用方按 id 去重）。不带参数与旧版一致（全量升序）。
 
 **响应** `200 OK`：`Message[]`
 
@@ -1029,6 +1035,8 @@ POST /v1/workspaces/{id}/agent/init
 ```
 
 为工作区初始化 Agent。
+
+创建工作区时服务端不再自动构建 Agent（`CreateWorkspace` 走 `app.WithDeferredAgentInit()`），首次进入工作区必须调用本端点；它是**幂等**的：已有 coordinator 时直接返回，需要重建时先关闭旧实例再替换（避免泄漏会话库句柄）。发送消息前若未初始化，`/agent/init` 会按当前配置构建一次。
 
 **响应**：`200 OK`（无响应体）
 
@@ -1316,7 +1324,21 @@ POST /v1/workspaces/{id}/config/compact
 
 ---
 
-### 5.5 设置 Provider API Key
+### 5.5 从磁盘重载配置
+
+```
+POST /v1/workspaces/{id}/config/reload
+```
+
+无请求体。让该工作区的 `ConfigStore` 重新读盘（全局 `tigerAgent.json` + 工作区配置），成功后向订阅方推送一次 `config_changed` 事件。
+
+用途：其他工作区通过 `config/set scope:0` 往全局配置写入了 provider/模型时，只有**写入方**的工作区触发了 autoReload；桌面端切回目标工作区时用本端点补齐，**不写文件**。旧做法是回写同一个 `api_key` 借 `config/set` 的副作用强制重载——每次切换都要付一次配置文件写 + 全量解析 + flock，切工作目录卡顿有它一份。
+
+**响应**：`200 OK`（无响应体）
+
+---
+
+### 5.6 设置 Provider API Key
 
 ```
 POST /v1/workspaces/{id}/config/provider-key
@@ -2461,21 +2483,21 @@ GUI 准备退出或升级：
 | 42 | POST | `/v1/workspaces/{id}/config/remove` | 移除配置字段 |
 | 43 | POST | `/v1/workspaces/{id}/config/model` | 设置模型 |
 | 44 | POST | `/v1/workspaces/{id}/config/compact` | 设置 Compact 模式 |
-| 45 | POST | `/v1/workspaces/{id}/config/provider-key` | 设置 API Key |
-| 46 | GET | `/v1/workspaces/{id}/project/needs-init` | 检查项目初始化 |
-| 47 | POST | `/v1/workspaces/{id}/project/init` | 标记已初始化 |
-| 48 | GET | `/v1/workspaces/{id}/project/init-prompt` | 初始化提示 |
-| 49 | GET | `/v1/workspaces/{id}/skills` | Skills 列表 |
-| 50 | POST | `/v1/workspaces/{id}/skills/read` | 读取 Skill |
-| 51 | POST | `/v1/workspaces/{id}/mcp/refresh-tools` | 刷新 MCP 工具 |
-| 52 | POST | `/v1/workspaces/{id}/mcp/read-resource` | 读取 MCP 资源 |
-| 53 | POST | `/v1/workspaces/{id}/mcp/get-prompt` | 获取 MCP Prompt |
-| 54 | GET | `/v1/workspaces/{id}/mcp/states` | MCP 状态 |
-| 55 | POST | `/v1/workspaces/{id}/mcp/refresh-prompts` | 刷新 MCP Prompts |
-| 56 | POST | `/v1/workspaces/{id}/mcp/refresh-resources` | 刷新 MCP Resources |
-| 57 | POST | `/v1/workspaces/{id}/mcp/docker/enable` | 启用 Docker MCP |
-| 58 | POST | `/v1/workspaces/{id}/mcp/docker/disable` | 禁用 Docker MCP |
-| 59 | GET | `/v1/workspaces/{id}/git-info` | 工作区 git 信息 |
-| 60 | GET | `/v1/workspaces/{id}/project-memory` | 读取项目记忆 |
-| 61 | POST | `/v1/workspaces/{id}/project-memory` | 覆盖项目记忆 |
-| 62 | GET | `/v1/docs/` | Swagger 文档 |
+| 46 | POST | `/v1/workspaces/{id}/config/provider-key` | 设置 API Key |
+| 47 | GET | `/v1/workspaces/{id}/project/needs-init` | 检查项目初始化 |
+| 48 | POST | `/v1/workspaces/{id}/project/init` | 标记已初始化 |
+| 49 | GET | `/v1/workspaces/{id}/project/init-prompt` | 初始化提示 |
+| 50 | GET | `/v1/workspaces/{id}/skills` | Skills 列表 |
+| 51 | POST | `/v1/workspaces/{id}/skills/read` | 读取 Skill |
+| 52 | POST | `/v1/workspaces/{id}/mcp/refresh-tools` | 刷新 MCP 工具 |
+| 53 | POST | `/v1/workspaces/{id}/mcp/read-resource` | 读取 MCP 资源 |
+| 54 | POST | `/v1/workspaces/{id}/mcp/get-prompt` | 获取 MCP Prompt |
+| 55 | GET | `/v1/workspaces/{id}/mcp/states` | MCP 状态 |
+| 56 | POST | `/v1/workspaces/{id}/mcp/refresh-prompts` | 刷新 MCP Prompts |
+| 57 | POST | `/v1/workspaces/{id}/mcp/refresh-resources` | 刷新 MCP Resources |
+| 58 | POST | `/v1/workspaces/{id}/mcp/docker/enable` | 启用 Docker MCP |
+| 59 | POST | `/v1/workspaces/{id}/mcp/docker/disable` | 禁用 Docker MCP |
+| 60 | GET | `/v1/workspaces/{id}/git-info` | 工作区 git 信息 |
+| 61 | GET | `/v1/workspaces/{id}/project-memory` | 读取项目记忆 |
+| 62 | POST | `/v1/workspaces/{id}/project-memory` | 覆盖项目记忆 |
+| 63 | GET | `/v1/docs/` | Swagger 文档 |

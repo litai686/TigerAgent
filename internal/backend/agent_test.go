@@ -91,6 +91,24 @@ func TestSendMessage_WorkspaceNotFound(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceNotFound)
 }
 
+// TestInitAgent_ReusesExistingCoordinator pins the idempotency guard: the
+// desktop calls /agent/init on every page mount and again from the send retry
+// path, and a rebuild there would construct a second coordinator (rail3.db
+// handle + task sub-agent) for the same workspace.
+func TestInitAgent_ReusesExistingCoordinator(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+
+	coord := newBlockingCoordinator()
+	ws := insertAgentWorkspace(t, b, coord)
+
+	require.NoError(t, b.InitAgent(context.Background(), ws.ID))
+
+	got, ok := ws.AgentCoordinator.(*blockingCoordinator)
+	require.True(t, ok, "InitAgent must not replace an existing coordinator")
+	require.Same(t, coord, got)
+}
+
 func TestSendMessage_AgentNotInitialized(t *testing.T) {
 	t.Parallel()
 	b, _ := newTestBackend(t)
