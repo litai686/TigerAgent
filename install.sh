@@ -12,7 +12,7 @@
 #   sudo bash install.sh
 #
 # 环境变量（括号内为默认值）：
-#   TIGER_REPO          GitHub 仓库（litai686/tiger）
+#   TIGER_REPO          GitHub 仓库（litai686/TigerAgent）
 #   TIGER_VERSION       latest 或指定版本 / 标签，如 0.6.4、v0.6.4（latest）
 #   TIGER_HOST          监听地址（tcp://:6464，host 留空 = IPv4 + IPv6 全部网卡）
 #   TIGER_INSTALL_DIR   二进制安装目录（/usr/local/bin）
@@ -24,7 +24,7 @@
 #   GITHUB_TOKEN        可选；GitHub API 限流时提升额度
 set -euo pipefail
 
-REPO="${TIGER_REPO:-litai686/tiger}"
+REPO="${TIGER_REPO:-litai686/TigerAgent}"
 WANT_VERSION="${TIGER_VERSION:-latest}"
 LISTEN="${TIGER_HOST:-tcp://:6464}"
 INSTALL_DIR="${TIGER_INSTALL_DIR:-/usr/local/bin}"
@@ -203,7 +203,7 @@ if [ "$WANT_VERSION" = latest ]; then
       */tag/*) TAG="${FINAL_URL##*/tag/}" ;;
     esac
   fi
-  [ -n "$TAG" ] || die "无法解析最新 Release（GitHub API 可能被限流）：可设置 GITHUB_TOKEN 后重试，或用 TIGER_VERSION=0.6.4 指定版本"
+  [ -n "$TAG" ] || die "无法解析最新 Release（仓库 ${REPO} 不存在 / 无 Release，或 GitHub API 被限流）：可设置 GITHUB_TOKEN 后重试，或用 TIGER_VERSION=0.0.9 指定版本"
 else
   TAG="v${WANT_VERSION#v}"
 fi

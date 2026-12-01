@@ -12,7 +12,7 @@ Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、�
 
 - API 文档：[docs/server-api.md](docs/server-api.md)
 - 官方网站：[website/index.html](website/index.html)（原生 HTML/CSS/JS，拟物化 + 毛玻璃，可直接静态托管）
-- 预编译包：[GitHub Releases](https://github.com/litai686/tiger/releases)（发布镜像；源码仓库为 [litai686/TigerAgent](https://github.com/litai686/TigerAgent)）
+- 预编译包：[GitHub Releases](https://github.com/litai686/TigerAgent/releases)（Linux / macOS / Windows 服务端产物）
 
 ---
 
@@ -113,12 +113,12 @@ sudo bash install.sh
 ```bash
 bash scripts/install-server.sh
 # 指定版本 / 安装目录 / 监听地址
-TIGER_VERSION=0.0.8 TIGER_INSTALL_DIR=/opt/tiger TIGER_HOST=tcp://:6464 bash scripts/install-server.sh
+TIGER_VERSION=0.0.9 TIGER_INSTALL_DIR=/opt/tiger TIGER_HOST=tcp://:6464 bash scripts/install-server.sh
 ```
 
 | 变量 | 默认值 |
 | --- | --- |
-| `TIGER_REPO` | `litai686/tiger` |
+| `TIGER_REPO` | `litai686/TigerAgent` |
 | `TIGER_VERSION` | `latest`（可指定版本 / 标签） |
 | `TIGER_HOST` | `tcp://:6464` |
 | `TIGER_INSTALL_DIR` | `$HOME/.local/bin` |
@@ -235,7 +235,7 @@ node --check internal/server/webui/views/<改动的>.js    # 改前端后至少�
 | `server-darwin` | `macos-latest` | `tigerAgent_<版本>_Darwin_x86_64_server.tar.gz`、`tigerAgent_<版本>_Darwin_arm64_server.tar.gz` |
 | `server-linux` | `ubuntu-latest` | `tigerAgent_<版本>_Linux_x86_64_server.tar.gz` |
 
-压缩包内包一层同名目录，含二进制、`LICENSE.md`、`README.md`、`completions/`、`manpages/`。发布镜像由 [`sync-release.sh`](sync-release.sh) 推送到 `litai686/tiger`。
+压缩包内包一层同名目录，含二进制、`LICENSE.md`、`README.md`、`completions/`、`manpages/`。
 
 ---
 
@@ -249,7 +249,7 @@ node --check internal/server/webui/views/<改动的>.js    # 改前端后至少�
 | `internal/skills/builtin/` | 嵌入二进制的内置 skill |
 | `docs/` | 服务端 API、hooks、项目管理、云电脑等协议 / 设计文档 |
 | `.agents/skills/` | 仓库级 skill（`builtin-skills`、`shell-builtins`、`upstream-sync`） |
-| `scripts/`、`install.sh` | 部署脚本：根目录 `install.sh`（一键 systemd）、`scripts/install-server.sh`（nohup）、`scripts/install-server-systemd.sh`（用户级 / 系统级 systemd），以及发布镜像与辅助脚本 |
+| `scripts/`、`install.sh` | 部署脚本：根目录 `install.sh`（一键 systemd）、`scripts/install-server.sh`（nohup）、`scripts/install-server-systemd.sh`（用户级 / 系统级 systemd），以及发布与辅助脚本 |
 | `.github/workflows/` | CI：多平台编译、测试与 Release 发布 |
 
 ## 文档导航

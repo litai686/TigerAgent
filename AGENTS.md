@@ -28,7 +28,7 @@
 | hooks | `internal/hooks`（说明见 `docs/hooks/README.md`） |
 | 行为 eval 定义 | `internal/eval` |
 | 服务端部署脚本 | `install.sh`（根目录，一键 systemd）、`scripts/install-server.sh`（nohup）、`scripts/install-server-systemd.sh`（systemd，仅 Linux） |
-| 发布镜像 | `sync-release.sh`（源 `litai686/TigerAgent` → 目标 `litai686/tiger`，可重跑） |
+| Release 发布 | `.github/workflows/build.yml`（推送 `v*` 标签自动编译并发布到本仓库 Releases） |
 
 ## 硬规则
 
