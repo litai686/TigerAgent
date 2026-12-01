@@ -104,14 +104,30 @@ func TestAuthHandlerRejectsBearerToken(t *testing.T) {
 }
 
 func TestAuthHandlerPublicWebPaths(t *testing.T) {
-	for _, path := range []string{"/", "/app", "/app/", "/app/platform/web-ipc.js", "/favicon.ico", "/web/api/login"} {
+	for _, path := range []string{"/", "/app", "/app/", "/app/platform/web-ipc.js", "/favicon.ico", "/web/api/login", "/v1/health", "/v1/version"} {
 		if !isPublicPath(path) {
 			t.Fatalf("expected public: %s", path)
 		}
 	}
-	for _, path := range []string{"/v1/health", "/v1/version", "/v1/workspaces", "/web/api/session", "/web/api/logout"} {
+	for _, path := range []string{"/v1/workspaces", "/web/api/session", "/web/api/logout"} {
 		if isPublicPath(path) {
 			t.Fatalf("expected protected: %s", path)
+		}
+	}
+}
+
+// TestAuthHandlerAnonymousHealth verifies the liveness probes documented as
+// unauthenticated in docs/server-api.md reach the router without a cookie, so
+// a reverse proxy can gate forwarding on the 200 response.
+func TestAuthHandlerAnonymousHealth(t *testing.T) {
+	s, _, _ := newWebAuthServer(t)
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	for _, path := range []string{"/v1/health", "/v1/version"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		s.authHandler(next).ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s without cookie status = %d, want 204", path, rec.Code)
 		}
 	}
 }

@@ -455,9 +455,12 @@ func webSafeMethod(method string) bool {
 }
 
 // isPublicPath reports endpoints that are reachable without a browser session.
+// Health and version probes stay anonymous so reverse proxies and container
+// platforms can gate the upstream on a 200 before forwarding user traffic
+// (see docs/server-api.md); they expose no user data.
 func isPublicPath(path string) bool {
 	switch path {
-	case "/", "/favicon.ico", "/web/api/login":
+	case "/", "/favicon.ico", "/web/api/login", "/v1/health", "/v1/version":
 		return true
 	}
 	return path == "/app" || strings.HasPrefix(path, "/app/")
