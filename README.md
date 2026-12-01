@@ -86,10 +86,16 @@ WARNING: HTTP is unencrypted; bind loopback or use an external TLS tunnel.
 
 ### 4. 部署脚本
 
-Linux 服务器推荐用根目录的 `install.sh` 一键部署：按系统架构下载 GitHub 最新 Release、校验 sha256、安装为 `tiger.service`（立即启动 + 开机自启 + 崩溃自动拉起），并打印访问地址与 token；重复执行会自动检测最新版本，有更新才下载并重启：
+Linux 服务器无需克隆源码，一行命令即可完成部署：按系统架构下载 GitHub 最新 Release、校验 sha256、安装为 `tiger.service`（立即启动 + 开机自启 + 崩溃自动拉起），并打印访问地址与 token；重复执行会自动检测最新版本，有更新才下载并重启：
 
 ```bash
-bash install.sh        # 非 root 自动 sudo 提权
+curl -fsSL https://raw.githubusercontent.com/litai686/TigerAgent/main/install.sh | sudo bash
+```
+
+也可以在仓库内本地执行（非 root 自动 sudo 提权）：
+
+```bash
+bash install.sh
 sudo bash install.sh
 ```
 

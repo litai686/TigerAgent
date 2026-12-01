@@ -7,6 +7,7 @@
 #   5. 重复执行即检测更新：已安装版本与最新 Release 不同才下载并重启；相同则只确保服务在运行
 #
 # 用法：
+#   curl -fsSL https://raw.githubusercontent.com/litai686/TigerAgent/main/install.sh | sudo bash
 #   bash install.sh        # 非 root 自动 sudo 提权
 #   sudo bash install.sh
 #
@@ -67,7 +68,7 @@ esac
 # systemd 系统级单元必须 root：非 root 执行时自动用 sudo 重跑，并透传 TIGER_* 环境变量。
 if [ "$(id -u)" -ne 0 ]; then
   command -v sudo >/dev/null 2>&1 || die "需要 root 权限：请用 sudo bash install.sh 执行"
-  [ -f "$0" ] || die "无法定位脚本文件（不要通过管道执行）：请下载后执行 sudo bash install.sh"
+  [ -f "$0" ] || die "无法定位脚本文件：非 root 通过管道执行时请改用 curl ... | sudo bash，或下载后执行 sudo bash install.sh"
   SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
   ENV_VARS=()
   for v in TIGER_REPO TIGER_VERSION TIGER_HOST TIGER_INSTALL_DIR TIGER_DATA_DIR \
