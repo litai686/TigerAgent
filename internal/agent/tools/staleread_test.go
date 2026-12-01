@@ -2,7 +2,9 @@ package tools
 
 import (
 	"context"
+
 	"encoding/json"
+	"github.com/tigerAgent/tigerAgent/internal/filetracker"
 	"os"
 	"path/filepath"
 	"testing"
@@ -227,7 +229,7 @@ func TestWriteToolStaleRead(t *testing.T) {
 	dir := t.TempDir()
 	path, lastRead := writeStaleFile(t, dir, "d.go", "package d\n")
 	tracker := &staleTracker{reads: map[string]time.Time{path: lastRead}}
-	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir)
+	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, tracker, dir, func(string) (string, bool) { return "", false })
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, WriteToolName, WriteParams{FilePath: path, Content: "package d\n\nvar x = 1\n"})
@@ -249,7 +251,7 @@ func TestWriteToolRequiresReadForExistingFile(t *testing.T) {
 
 	dir := t.TempDir()
 	path, _ := writeStaleFile(t, dir, "e.go", "package e\n")
-	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, &staleTracker{}, dir)
+	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, &staleTracker{}, dir, func(string) (string, bool) { return "", false })
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "s1")
 
 	resp := runTool(t, tool, ctx, WriteToolName, WriteParams{FilePath: path, Content: "package e\n\nvar y = 2\n"})
@@ -404,7 +406,7 @@ func TestGuardWithholdsContentOutsideWorkingDir(t *testing.T) {
 	require.NotContains(t, resp.Content, "<actual_file_content>")
 	require.Empty(t, stale.recorded, "an outside path must not be registered as read")
 
-	writeTool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, &staleTracker{}, workingDir)
+	writeTool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, &staleTracker{}, workingDir, func(string) (string, bool) { return "", false })
 	resp = runTool(t, writeTool, ctx, WriteToolName, WriteParams{FilePath: path, Content: "x\n"})
 	require.True(t, resp.IsError)
 	require.NotContains(t, resp.Content, "TOP_SECRET")
@@ -453,4 +455,12 @@ func TestBashToolNotesChangedReadFiles(t *testing.T) {
 	require.False(t, resp.IsError, resp.Content)
 	require.Contains(t, resp.Content, "<read_files_changed>")
 	require.Contains(t, resp.Content, "fmt.go")
+}
+
+func (staleTracker) ForgetSession(string) {}
+
+func (staleTracker) RecordReadCoverage(context.Context, string, string, string, bool) {}
+
+func (staleTracker) ReadCoverage(context.Context, string, string) (filetracker.Coverage, bool) {
+	return filetracker.Coverage{}, false
 }

@@ -51,8 +51,9 @@ func TestRunAgent_PanicIsContainedAndReported(t *testing.T) {
 		t.Fatal("panic in the run goroutine left RunID waiters without a terminal event")
 	}
 
-	data, err := os.ReadFile(filepath.Join(cacheDir, "tigerAgent-panic.log"))
+	data, err := os.ReadFile(filepath.Join(cacheDir, "tigerAgent.jsonl"))
 	require.NoError(t, err, "panic stack must be dumped to the dedicated panic file")
-	require.Contains(t, string(data), "panic in agent.run")
-	require.Contains(t, string(data), "boom")
+	require.Contains(t, string(data), `"evt":"proc.panic"`)
+	require.Contains(t, string(data), `"sensitive":true`)
+	require.Contains(t, string(data), "goroutine")
 }

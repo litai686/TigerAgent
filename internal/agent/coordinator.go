@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -132,6 +134,12 @@ type coordinator struct {
 	// compactions cannot overwrite each other's project_memory.json updates.
 	projectStore *railctx.ProjectStore
 
+	// contextHashes maps the read identity of every file the system prompt
+	// injects in full to its content hash. The write guard treats those bytes
+	// as seen: overwriting a file whose current content still equals what the
+	// prompt carried destroys nothing the model has not seen.
+	contextHashes map[string]string
+
 	currentAgent SessionAgent
 	agents       map[string]SessionAgent
 
@@ -221,6 +229,11 @@ func NewCoordinator(
 	// cross-turn undo can revert file changes.
 	undoDir := filepath.Join(cfg.Config().Options.DataDirectory, "undo")
 	c.snapshotter = undo.NewSnapshotter(cfg.WorkingDir(), undoDir, messages, cfg.Config().Options.UndoCheckpoints)
+
+	// Context files are injected in full into the system prompt, so their
+	// content is what the model sees; keep the hashes the write guard
+	// compares against. See tools.guardWrite.
+	c.contextHashes = injectedContextHashes(cfg)
 
 	agentCfg, ok := cfg.Config().Agents[config.AgentCoder]
 	if !ok {
@@ -673,6 +686,23 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 	return result, nil
 }
 
+// injectedContextHashes maps the read identity of each fully injected context
+// file to the SHA-256 of the bytes the system prompt carries. The write guard
+// uses these hashes instead of a read record: the prompt is what the model
+// saw, and identical bytes on disk mean overwriting them destroys nothing.
+func injectedContextHashes(store *config.ConfigStore) map[string]string {
+	files := prompt.InjectedContextFiles(store)
+	if len(files) == 0 {
+		return nil
+	}
+	hashes := make(map[string]string, len(files))
+	for _, file := range files {
+		sum := sha256.Sum256([]byte(file.Content))
+		hashes[filetracker.ReadKey(file.Path)] = hex.EncodeToString(sum[:])
+	}
+	return hashes
+}
+
 // newExpanderCompletion returns a CompletionFunc that asks the given local
 // model for short text (used by Rail 3 LLM query expansion). The call is
 // deliberately cheap and deterministic: a low token cap and a cool temperature
@@ -763,6 +793,16 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		hookRunner = hooks.NewRunner(preToolHooks, c.cfg.WorkingDir(), c.cfg.WorkingDir())
 	}
 
+	// Files the system prompt injects in full are content the model has seen;
+	// the write guard may overwrite them when their bytes are unchanged.
+	var injectedHash func(path string) (string, bool)
+	if len(c.contextHashes) > 0 {
+		injectedHash = func(path string) (string, bool) {
+			hash, ok := c.contextHashes[filetracker.ReadKey(path)]
+			return hash, ok
+		}
+	}
+
 	allTools = append(
 		allTools,
 		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.BashAllowAll, c.filetracker),
@@ -785,7 +825,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 			supportsImageViewing(c.cfg), visionDescriber(c.cfg),
 			c.cfg.Config().Options.SkillsPaths...,
 		),
-		tools.NewWriteTool(c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
+		tools.NewWriteTool(c.permissions, c.history, c.filetracker, c.cfg.WorkingDir(), injectedHash),
 	)
 
 	if len(c.cfg.Config().EnabledMCPNames()) > 0 {

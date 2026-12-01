@@ -17,8 +17,8 @@ import (
 
 // Server log management API.
 //
-// The desktop client may run on a different host than the server (remote
-// deployment over TCP+TLS), so "open the log file" is not an option for it:
+// The browser may run on a different host than the server (remote
+// deployment over HTTP), so "open the log file" is not an option for it:
 // the server has to stream the content, and clearing logs has to go through
 // the API as well. Every endpoint is restricted to the server's own log
 // files (tigerAgent.log / panic dumps / rotated backups) — arbitrary path
@@ -50,9 +50,10 @@ func isSafeLogName(name string) bool {
 	if strings.ContainsAny(name, `/\:`) || strings.Contains(name, "..") {
 		return false
 	}
-	// tigerAgent.log, tigerAgent-panic.log, tigerAgent-panic.log.prev
+	// tigerAgent.jsonl (active JSONL log), tigerAgent.log,
+	// tigerAgent-panic.log, tigerAgent-panic.log.prev
 	return strings.HasPrefix(name, "tigerAgent") &&
-		(strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".log.prev"))
+		(strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".log.prev"))
 }
 
 // resolveLogPath validates name and returns its absolute path.
@@ -231,7 +232,15 @@ func (c *controllerV1) handleGetLogFile(w http.ResponseWriter, r *http.Request) 
 // demand, so the server keeps logging without a restart.
 func clearLogFiles(dir string) (proto.LogClearResult, error) {
 	result := proto.LogClearResult{Dir: dir, Truncated: []string{}, Removed: []string{}}
-	active := filepath.Base(config.GlobalLogPath())
+	// The writer may still be on the legacy .log name (old binary / upgrade in
+	// progress). On Unix, unlinking an open log file makes subsequent writes go
+	// to the deleted inode, so the UI would stay empty forever. Truncate every
+	// candidate active name in place instead of removing it.
+	active := map[string]bool{
+		filepath.Base(config.GlobalLogPath()): true,
+		"tigerAgent.log":                      true,
+		"tigerAgent.jsonl":                    true,
+	}
 	files, err := listLogFiles(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -241,7 +250,7 @@ func clearLogFiles(dir string) (proto.LogClearResult, error) {
 	}
 	for _, f := range files {
 		path := filepath.Join(dir, f.Name)
-		if f.Name == active {
+		if active[f.Name] {
 			if truncateErr := os.Truncate(path, 0); truncateErr != nil {
 				return result, fmt.Errorf("truncate %s: %w", f.Name, truncateErr)
 			}

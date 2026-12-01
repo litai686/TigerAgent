@@ -32,6 +32,7 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/decision"
 	"github.com/tigerAgent/tigerAgent/internal/llm"
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
+	admlog "github.com/tigerAgent/tigerAgent/internal/log"
 	"github.com/tigerAgent/tigerAgent/internal/message"
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
 	"github.com/tigerAgent/tigerAgent/internal/session"
@@ -692,6 +693,7 @@ type SessionAgentCall struct {
 	// session that may be busy) MUST set it; SessionID alone is
 	// ambiguous when concurrent turns share the same session.
 	RunID           string
+	Trace           admlog.Trace
 	Prompt          string
 	ProviderOptions fantasy.ProviderOptions
 	Attachments     []message.Attachment
@@ -1251,6 +1253,7 @@ func (a *sessionAgent) sessionMu(sessionID string) *sync.Mutex {
 // broker publish, which is what existing subscribers expect for queued
 // turns.
 func (a *sessionAgent) enqueueCall(call SessionAgentCall) {
+	admlog.Emit(slog.LevelInfo, "agent.queue", "agent.queue.enqueue", "Prompt queued", map[string]any{"queued": a.QueuedPrompts(call.SessionID) + 1}, call.Trace)
 	existing, ok := a.messageQueue.Get(call.SessionID)
 	if !ok {
 		existing = []SessionAgentCall{}
@@ -1323,6 +1326,9 @@ func (a *sessionAgent) drainQueueForStep(sessionID string) (fold, canceledWithRu
 // must-deliver publish alive even when the run context that triggered the
 // drop is already canceled.
 func (a *sessionAgent) publishCanceledQueueDrops(drops []SessionAgentCall) {
+	for _, d := range drops {
+		emitQueueDrop(d, "cancelled")
+	}
 	var hasRunID bool
 	for _, d := range drops {
 		if d.RunID != "" {
@@ -1525,6 +1531,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if err := ValidateCall(call); err != nil {
 		return nil, err
 	}
+	call.Trace = turnTrace(ctx, call)
+	ctx = admlog.WithTrace(ctx, call.Trace)
 
 	// genCtx/cancel are the run context and its cancel func. For the
 	// accepted (fire-and-forget) dispatch path they are created under
@@ -1614,6 +1622,18 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 
 	// Copy mutable fields under lock to avoid races with SetTools/SetModel.
+	var currentAssistant *message.Message
+	var skipRunComplete bool
+	turnFinalizer := admlog.NewTurnFinalizer(call.Trace)
+	startTurnEvent(call, call.Trace, a.model.Get(), 0)
+	defer func() {
+		if rec := recover(); rec != nil {
+			turnFinalizer.EndTurn("error", "unknown", map[string]any{"err": admlog.E("panic", "agent turn panicked")})
+			panic(rec)
+		}
+		empty := retErr == nil && currentAssistant == nil
+		finishTurn(turnFinalizer, call, call.Trace, retErr, ctx, empty)
+	}()
 	agentTools := a.tools.Copy()
 	largeModel := a.model.Get()
 	systemPrompt := a.systemPrompt.Get()
@@ -1692,18 +1712,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		defer cancel()
 		defer a.activeRequests.Del(call.SessionID)
 	}
-	// skipRunComplete is set just before the queued-recursion path so
-	// the outer Run doesn't publish a RunComplete that would race
-	// with — and be superseded by — the recursive call's own
-	// RunComplete (each queued user prompt is its own turn and
-	// publishes exactly one terminal event).
-	var skipRunComplete bool
-	// currentAssistant is declared here so the deferred RunComplete
-	// publish below can capture the pointer that PrepareStep will
-	// later (re)assign for each streaming step. The final assistant
-	// message of the turn is the value reachable through this
-	// pointer when the defer runs.
-	var currentAssistant *message.Message
 	// Drain any debounced message updates before returning. message.Service
 	// already flushes synchronously on terminal updates, but a defer here
 	// guarantees the contract at every Run exit (success, error, panic
@@ -2123,6 +2131,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	firstQueuedMessage.Accepted = a.BeginAccepted(call.SessionID)
 	mu.Unlock()
 	if outerOwesRunComplete {
+		turnFinalizer.EndTurn("completed", "normal", map[string]any{"steps": call.Trace.Step})
 		complete := notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID}
 		if currentAssistant != nil {
 			complete.MessageID = currentAssistant.ID
@@ -2170,6 +2179,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			slog.Info("Agent: summarize skipped, a compaction just ran for this session",
 				"session", sessionID, "since", since.String(), "cooldown", summarizeCooldown.String(),
 				"remaining", (summarizeCooldown - since).String())
+			admlog.Emit(slog.LevelInfo, "context.compact", "context.compact.skip", "Context compaction skipped", map[string]any{"reason": "summarize_cooldown", "remaining_ms": (summarizeCooldown - since).Milliseconds(), "session": sessionID}, admlog.TraceFromContext(ctx).With("session", sessionID))
 			return errSummarizeSkipped
 		}
 	}
@@ -2190,6 +2200,8 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		// Nothing to summarize.
 		return nil
 	}
+	beforeTokens := currentSession.ContextTokens
+	admlog.Emit(slog.LevelInfo, "context.compact", "context.compact.start", "Context compaction started", map[string]any{"reason": "context_guard", "context_tokens": beforeTokens, "limit": a.sizingContext(largeModel), "cooldown_remaining_ms": 0, "session": sessionID}, admlog.TraceFromContext(ctx).With("session", sessionID))
 
 	// --- Layered summarization -------------------------------------------------
 	// The most recent turn (the "last returned context") is kept VERBATIM and
@@ -2594,6 +2606,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 
 	// Process any messages that were queued while summarizing.
 	queuedMessages, ok := a.messageQueue.Get(sessionID)
+	admlog.Emit(slog.LevelInfo, "context.compact", "context.compact.end", "Context compaction finished", map[string]any{"tokens_before": beforeTokens, "tokens_after": currentSession.ContextTokens, "tiers": 2, "recent_kept": len(recentMsgs), "old_compressed": len(oldMsgs), "summary_chars": len(summaryMessage.Content().String()), "anchors_chars": 0, "facts_chars": 0, "estimate_scale": 1}, admlog.TraceFromContext(ctx).With("session", sessionID))
 	if !ok || len(queuedMessages) == 0 {
 		return nil
 	}

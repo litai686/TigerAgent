@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	admlog "github.com/tigerAgent/tigerAgent/internal/log"
 	"log/slog"
 	"os"
 	"runtime/debug"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/tigerAgent/tigerAgent/internal/agent"
 	"github.com/tigerAgent/tigerAgent/internal/agent/notify"
-	tigerlog "github.com/tigerAgent/tigerAgent/internal/log"
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
 	"github.com/tigerAgent/tigerAgent/internal/shell"
@@ -32,6 +32,10 @@ import (
 // or session is missing, and ErrWorkspaceClosing if the workspace is
 // being torn down.
 func (b *Backend) SendMessage(workspaceID string, msg proto.AgentMessage) error {
+	return b.SendMessageContext(context.Background(), workspaceID, msg)
+}
+
+func (b *Backend) SendMessageContext(ctx context.Context, workspaceID string, msg proto.AgentMessage) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
@@ -61,7 +65,7 @@ func (b *Backend) SendMessage(workspaceID string, msg proto.AgentMessage) error 
 	ws.runWG.Add(1)
 	ws.runMu.Unlock()
 
-	go b.runAgent(ws, msg, accept)
+	go b.runAgent(ws, msg, accept, admlog.TraceFromContext(ctx))
 	return nil
 }
 
@@ -89,11 +93,19 @@ func (b *Backend) SendMessage(workspaceID string, msg proto.AgentMessage) error 
 // notify.RunComplete event with that correlator. A run-complete marker
 // is also attached so the coordinator can report whether it published
 // the terminal event, letting runAgent avoid a duplicate fallback.
-func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.AcceptedRun) {
+func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.AcceptedRun, tr admlog.Trace) {
 	defer ws.runWG.Done()
 	defer accept.Close()
 
-	ctx := ws.ctx
+	ctx := admlog.WithTrace(ws.ctx, tr)
+	if tr.Turn == "" {
+		tr.Turn = admlog.NewTurn()
+		ctx = admlog.WithTrace(ctx, tr)
+	}
+	tr.WS = ws.ID
+	tr.Session = msg.SessionID
+	tr.Run = msg.RunID
+	ctx = admlog.WithTrace(ctx, tr)
 	if msg.RunID != "" {
 		ctx = agent.WithRunID(ctx, msg.RunID)
 	}
@@ -119,7 +131,8 @@ func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.
 		slog.Error("Agent run panicked",
 			"session", msg.SessionID, "run_id", msg.RunID,
 			"panic", rec, "stack", string(stack))
-		tigerlog.WritePanic("agent.run", rec, stack)
+		admlog.WritePanic("agent.run", rec, stack)
+		admlog.NewTurnFinalizer(tr).EndTurn("error", "unknown", map[string]any{"err": admlog.E("panic", "agent run panicked")})
 		b.publishRunFailure(ctx, ws, msg, fmt.Errorf("agent run panicked: %v", rec))
 	}()
 
@@ -138,6 +151,9 @@ func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.
 // guarantees a terminal RunComplete for RunID waiters when the coordinator did
 // not already publish one.
 func (b *Backend) publishRunFailure(ctx context.Context, ws *Workspace, msg proto.AgentMessage, err error) {
+	tr := admlog.TraceFromContext(ctx)
+	admlog.Emit(slog.LevelError, "agent.run", "agent.run.publish_failure", "Agent run failure published", map[string]any{"err": admlog.E("unknown", err.Error())}, tr)
+	admlog.NewTurnFinalizer(tr).EndTurn("error", "provider_error", map[string]any{"err": admlog.E("unknown", err.Error())})
 	ws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{
 		SessionID: msg.SessionID,
 		RunID:     msg.RunID,

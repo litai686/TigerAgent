@@ -526,3 +526,11 @@ func TestViewDescriptionAdvertisesImageSupport(t *testing.T) {
 	require.Contains(t, desc, "PNG/JPEG/GIF/WebP/BMP")
 	require.NotContains(t, desc, "images and other binary files cannot be read")
 }
+
+func (mockFileTracker) ForgetSession(string) {}
+
+func (mockFileTracker) RecordReadCoverage(context.Context, string, string, string, bool) {}
+
+func (mockFileTracker) ReadCoverage(context.Context, string, string) (filetracker.Coverage, bool) {
+	return filetracker.Coverage{}, false
+}

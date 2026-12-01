@@ -26,6 +26,20 @@ type Service interface {
 	// Returns zero time if never read.
 	LastReadTime(ctx context.Context, sessionID, path string) time.Time
 
+	// RecordReadCoverage records a read and, alongside the persistent read
+	// record, how much of the file the model actually saw: hash is the hex
+	// SHA-256 of the bytes that were opened and full reports whether the read
+	// covered the whole file. Coverage is memory-only (see Coverage).
+	RecordReadCoverage(ctx context.Context, sessionID, path, hash string, full bool)
+
+	// ReadCoverage returns the coverage of the session's last read of path.
+	// ok is false when no coverage was recorded (another process, a tool that
+	// does not report coverage, or a server restart).
+	ReadCoverage(ctx context.Context, sessionID, path string) (Coverage, bool)
+
+	// ForgetSession drops all in-memory coverage recorded for sessionID.
+	ForgetSession(sessionID string)
+
 	// ListReadFiles returns the paths of all files read in a session.
 	ListReadFiles(ctx context.Context, sessionID string) ([]string, error)
 
@@ -47,6 +61,23 @@ type service struct {
 	// client, tool sub-agents), and a session that is about to rewrite a file
 	// another session just changed should be told about it.
 	writes *csync.Map[string, writeMark]
+	// coverage holds how much of a file each session's last read showed the
+	// model, and the content hash at that moment. It is deliberately not
+	// persisted: a restarted server loses it, the write guard then falls back
+	// to the read record + mtime rule, and the first overwrite of an existing
+	// file costs one extra view instead of risking silent data loss.
+	coverage *csync.Map[string, Coverage]
+}
+
+// Coverage is what one read of a file actually put in front of the model.
+// Hash is the hex SHA-256 of the file's bytes as opened; Full reports whether
+// the read covered the whole file (offset 0, no line left over, no size cap).
+// A Coverage with Full == false must never authorise a whole-file overwrite:
+// the model has only seen part of what such a write would replace.
+type Coverage struct {
+	Hash string
+	Full bool
+	At   time.Time
 }
 
 // writeMark is the last observed write of one path.
@@ -66,7 +97,11 @@ const maxWriteMarks = 4096
 
 // NewService creates a new file tracker service.
 func NewService(q *db.Queries) Service {
-	return &service{q: q, writes: csync.NewMap[string, writeMark]()}
+	return &service{
+		q:        q,
+		writes:   csync.NewMap[string, writeMark](),
+		coverage: csync.NewMap[string, Coverage](),
+	}
 }
 
 // RecordRead records when a file was read.
@@ -92,6 +127,89 @@ func (s *service) LastReadTime(ctx context.Context, sessionID, path string) time
 	}
 
 	return time.Unix(readFile.ReadAt, 0)
+}
+
+// recordCoverageTTL bounds how long a coverage mark is kept. It has to outlive
+// a long session (unlike writeMarkTTL, which answers "just now?"), so the cap
+// below is what really bounds the map.
+const recordCoverageTTL = 24 * time.Hour
+
+// maxCoverageMarks caps the coverage map. Dropping a mark only costs one extra
+// view for that session, never a safety guarantee, so eviction is allowed.
+const maxCoverageMarks = 16 << 10
+
+// RecordReadCoverage records a read and how much of the file it showed.
+func (s *service) RecordReadCoverage(ctx context.Context, sessionID, path, hash string, full bool) {
+	if s == nil || s.coverage == nil || sessionID == "" || path == "" {
+		return
+	}
+	s.RecordRead(ctx, sessionID, path)
+	key := coverageKey(sessionID, path)
+	if !full {
+		// A later partial read must not invalidate an earlier full read: the
+		// full mark's hash still decides. If the file changed in between the
+		// hash no longer matches and the write is refused, so keeping it is
+		// safe; dropping it would only cost an extra whole-file view.
+		if existing, ok := s.coverage.Get(key); ok && existing.Full {
+			return
+		}
+	}
+	now := time.Now()
+	if s.coverage.Len() >= maxCoverageMarks {
+		s.pruneCoverage(now)
+	}
+	s.coverage.Set(key, Coverage{Hash: hash, Full: full, At: now})
+}
+
+// ReadCoverage returns the coverage recorded for the session's last read.
+func (s *service) ReadCoverage(ctx context.Context, sessionID, path string) (Coverage, bool) {
+	if s == nil || s.coverage == nil || sessionID == "" || path == "" {
+		return Coverage{}, false
+	}
+	return s.coverage.Get(coverageKey(sessionID, path))
+}
+
+// ForgetSession drops every coverage mark belonging to sessionID.
+func (s *service) ForgetSession(sessionID string) {
+	if s == nil || s.coverage == nil || sessionID == "" {
+		return
+	}
+	prefix := sessionID + "\x00"
+	var stale []string
+	for key := range s.coverage.Seq2() {
+		if strings.HasPrefix(key, prefix) {
+			stale = append(stale, key)
+		}
+	}
+	for _, key := range stale {
+		s.coverage.Del(key)
+	}
+}
+
+// coverageKey scopes a coverage mark to one session and one file identity.
+func coverageKey(sessionID, path string) string {
+	return sessionID + "\x00" + readKey(path)
+}
+
+// pruneCoverage drops expired marks and, if the map is still over its cap,
+// arbitrary ones. Losing a mark only costs one extra view.
+func (s *service) pruneCoverage(now time.Time) {
+	cut := now.Add(-recordCoverageTTL)
+	var expired []string
+	for key, mark := range s.coverage.Seq2() {
+		if mark.At.Before(cut) {
+			expired = append(expired, key)
+		}
+	}
+	for _, key := range expired {
+		s.coverage.Del(key)
+	}
+	for key := range s.coverage.Seq2() {
+		if s.coverage.Len() < maxCoverageMarks {
+			break
+		}
+		s.coverage.Del(key)
+	}
 }
 
 // RecordWrite records that sessionID just wrote path.

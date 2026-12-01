@@ -201,7 +201,8 @@ func createNewFile(edit editContext, filePath, content string, call fantasy.Tool
 		slog.Error("Error creating file history version", "error", err)
 	}
 
-	edit.filetracker.RecordRead(edit.ctx, sessionID, filePath)
+	// The tool wrote the whole file, so the session has now seen all of it.
+	edit.filetracker.RecordReadCoverage(edit.ctx, sessionID, filePath, contentHashString(content), true)
 
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse("File created: "+filePath),
@@ -344,7 +345,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 		slog.Error("Error creating file history version", "error", err)
 	}
 
-	edit.filetracker.RecordRead(edit.ctx, sessionID, filePath)
+	recordEditCoverage(edit.ctx, edit.filetracker, sessionID, filePath, contentHash(content), newContent)
 
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse("Content deleted from file: "+filePath+staleReadAppliedNote(filePath, stale)+unreadAppliedNote(filePath, unread)),
@@ -502,7 +503,7 @@ func replaceContent(edit editContext, filePath, oldString, newString string, rep
 		slog.Error("Error creating file history version", "error", err)
 	}
 
-	edit.filetracker.RecordRead(edit.ctx, sessionID, filePath)
+	recordEditCoverage(edit.ctx, edit.filetracker, sessionID, filePath, contentHash(content), newContent)
 
 	message := withTolerantNote("Content replaced in file: "+filePath, tolerant)
 	message += staleReadAppliedNote(filePath, stale)
@@ -641,6 +642,20 @@ func fileContentSnippet(content string) string {
 		totalBytes += len(line) + 1
 	}
 	return strings.Join(selected, "\n")
+}
+
+// recordEditCoverage carries read coverage across an edit. An edit proves the
+// model saw the text it replaced, not the rest of the file, so full coverage
+// survives only when the session had already read exactly the bytes the edit
+// was applied to (same pre-edit hash). Otherwise the mark drops to partial, and
+// a later whole-file write is asked to view the file in full first.
+func recordEditCoverage(ctx context.Context, ft filetracker.Service, sessionID, path, preEditHash, written string) {
+	coverage, ok := ft.ReadCoverage(ctx, sessionID, path)
+	if ok && coverage.Full && coverage.Hash == preEditHash {
+		ft.RecordReadCoverage(ctx, sessionID, path, contentHashString(written), true)
+		return
+	}
+	ft.RecordReadCoverage(ctx, sessionID, path, "", false)
 }
 
 // buildOldStringNotFoundError returns an error response that includes a

@@ -2,97 +2,48 @@ package server
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"os/user"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
-	httpswagger "github.com/swaggo/http-swagger/v2"
 	"github.com/tigerAgent/tigerAgent/internal/backend"
 	"github.com/tigerAgent/tigerAgent/internal/config"
-	_ "github.com/tigerAgent/tigerAgent/internal/swagger"
 )
-
-// maxUnixSocketPathLen is the maximum length of a Unix domain socket
-// path. The macOS sun_path field is 104 bytes; Linux allows 108. We
-// use 104 so the resulting path is portable across both platforms.
-const maxUnixSocketPathLen = 104
-
-// socketDir returns the directory used for the tigerAgent Unix socket.
-// It prefers $XDG_RUNTIME_DIR when set (systemd's per-user runtime
-// directory on Linux), and otherwise falls back to [os.TempDir],
-// which resolves to the per-user private $TMPDIR on macOS and to
-// /tmp on Linux.
-func socketDir() string {
-	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
-		return dir
-	}
-	return os.TempDir()
-}
 
 // ErrServerClosed is returned when the server is closed.
 var ErrServerClosed = http.ErrServerClosed
 
-// ParseHostURL parses a host URL into a [url.URL].
+// ParseHostURL parses a host URL into a [url.URL]. Only tcp:// is supported.
 func ParseHostURL(host string) (*url.URL, error) {
 	proto, addr, ok := strings.Cut(host, "://")
 	if !ok {
 		return nil, fmt.Errorf("invalid host format: %s", host)
 	}
-
-	var basePath string
-	if proto == "tcp" {
-		parsed, err := url.Parse("tcp://" + addr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid tcp address: %v", err)
-		}
-		addr = parsed.Host
-		basePath = parsed.Path
+	if proto != "tcp" {
+		return nil, fmt.Errorf("unsupported host scheme %q: only tcp:// is supported", proto)
 	}
-	return &url.URL{
-		Scheme: proto,
-		Host:   addr,
-		Path:   basePath,
-	}, nil
+	parsed, err := url.Parse("tcp://" + addr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid tcp address: %v", err)
+	}
+	return &url.URL{Scheme: "tcp", Host: parsed.Host, Path: parsed.Path}, nil
 }
 
-// DefaultHost returns the default server host.
-//
-// On Windows the address is a named pipe under \\.\pipe\. On Unix
-// platforms the socket lives in the per-user runtime directory
-// returned by [socketDir] and is named tigerAgent-<uid>.sock, falling
-// back to tigerAgent.sock when the current uid cannot be determined. If
-// the composed path would exceed [maxUnixSocketPathLen] bytes (the
-// macOS sun_path limit), we fall back to /tmp/tigerAgent-<uid>.sock so
-// the socket remains bindable.
+// DefaultHost returns the default server host. The server only listens on
+// TCP; the default binds loopback so a bare `tigerAgent` does not expose the
+// API to the network.
 func DefaultHost() string {
-	sock := "tigerAgent.sock"
-	usr, err := user.Current()
-	if err == nil && usr.Uid != "" {
-		sock = fmt.Sprintf("tigerAgent-%s.sock", usr.Uid)
-	}
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("npipe:////./pipe/%s", sock)
-	}
-	path := filepath.Join(socketDir(), sock)
-	if len(path) > maxUnixSocketPathLen {
-		path = filepath.Join("/tmp", sock)
-	}
-	return "unix://" + path
+	return "tcp://127.0.0.1:6464"
 }
 
 // Server represents a tigerAgent server bound to a specific address.
 type Server struct {
-	// Addr can be a TCP address, a Unix socket path, or a Windows named pipe.
+	// Addr is the TCP address the server binds.
 	Addr    string
 	network string
 
@@ -106,23 +57,17 @@ type Server struct {
 	backend *backend.Backend
 	logger  *slog.Logger
 
-	// TLS state. Nil tlsCfg means plaintext (unix/npipe, or an explicit
-	// --tls=off deployment).
-	tlsCfg *tls.Config
-	tlsPin string
-
-	// authStore holds the bearer token. Nil means requests are anonymous,
-	// which is only acceptable for unix sockets and named pipes.
+	// authStore holds the web login token. Nil means authentication is disabled.
 	authStore *AuthStore
 
-	// startedAt feeds the uptime shown by the admin UI.
-	startedAt time.Time
+	// webMu guards the browser session table and the per-IP login failure
+	// log. It is independent from authStore's lock.
+	webMu       sync.Mutex
+	webSessions map[string]webSession
+	webFails    map[string][]time.Time
 
-	// adminMu guards the admin UI session table and the per-IP login
-	// failure log. It is independent from authStore's lock.
-	adminMu       sync.Mutex
-	adminSessions map[string]adminSession
-	adminFails    map[string][]time.Time
+	// Browser UI served at /app/. Assets are loaded once by EnableWebUI.
+	webAssets map[string]webAsset
 }
 
 // SetLogger sets the logger for the server.
@@ -158,7 +103,6 @@ func NewServer(cfg *config.ConfigStore, network, address string) *Server {
 	s := new(Server)
 	s.Addr = address
 	s.network = network
-	s.startedAt = time.Now()
 
 	// The backend is created with a shutdown callback that triggers a
 	// graceful server shutdown when idle auto-exit is enabled and the last
@@ -184,28 +128,6 @@ func NewServer(cfg *config.ConfigStore, network, address string) *Server {
 // assigns the resulting http.Server to s.h. Extracted from
 // [NewServer] so test harnesses can wire a Server around a
 // pre-constructed backend.
-// TLSSetup carries everything the server needs to serve TLS.
-type TLSSetup struct {
-	// Config is the ready-to-use server TLS configuration.
-	Config *tls.Config
-	// Fingerprint is the server SPKI pin, printed at startup and served
-	// by /v1/tls/info. Clients pin it; it is not a secret.
-	Fingerprint string
-}
-
-// EnableTLS makes ListenAndServe serve TLS with the given setup. It must be
-// called before ListenAndServe.
-func (s *Server) EnableTLS(setup TLSSetup) {
-	s.tlsCfg = setup.Config
-	s.tlsPin = setup.Fingerprint
-}
-
-// TLSEnabled reports whether the server will serve TLS.
-func (s *Server) TLSEnabled() bool { return s.tlsCfg != nil }
-
-// TLSFingerprint returns the server SPKI pin ("" when TLS is disabled).
-func (s *Server) TLSFingerprint() string { return s.tlsPin }
-
 func (s *Server) installHandler() {
 	var p http.Protocols
 	p.SetHTTP1(true)
@@ -215,7 +137,6 @@ func (s *Server) installHandler() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", c.handleGetHealth)
 	mux.HandleFunc("GET /v1/version", c.handleGetVersion)
-	mux.HandleFunc("GET /v1/tls/info", c.handleGetTLSInfo)
 	mux.HandleFunc("GET /v1/config", c.handleGetConfig)
 	mux.HandleFunc("GET /v1/settings", c.handleGetSettings)
 	mux.HandleFunc("POST /v1/settings", c.handlePostSettings)
@@ -301,16 +222,17 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("POST /v1/workspaces/{id}/mcp/refresh-resources", c.handlePostWorkspaceMCPRefreshResources)
 	mux.HandleFunc("POST /v1/workspaces/{id}/mcp/docker/enable", c.handlePostWorkspaceMCPEnableDocker)
 	mux.HandleFunc("POST /v1/workspaces/{id}/mcp/docker/disable", c.handlePostWorkspaceMCPDisableDocker)
-	mux.Handle("/v1/docs/", httpswagger.WrapHandler)
-	// Admin UI: static assets are public, /admin/api/* authenticates with a
-	// cookie session (see admin.go).
-	mux.HandleFunc("GET /admin", s.handleAdminIndex)
-	mux.Handle("GET /admin/", http.StripPrefix("/admin/", s.adminAssets()))
-	mux.HandleFunc("POST /admin/api/login", s.handleAdminLogin)
-	mux.HandleFunc("POST /admin/api/logout", s.handleAdminLogout)
-	mux.HandleFunc("GET /admin/api/state", s.handleAdminState)
-	mux.HandleFunc("POST /admin/api/tokens", s.handleAdminCreateToken)
-	mux.HandleFunc("DELETE /admin/api/tokens/{id}", s.handleAdminDeleteToken)
+	// Browser UI. Static assets are public; /web/api/* uses the HttpOnly
+	// cookie session (see websession.go).
+	mux.HandleFunc("GET /{$}", s.handleWebRoot)
+	mux.HandleFunc("GET /app", s.handleWebAppRedirect)
+	mux.Handle("GET /app/", http.StripPrefix("/app", http.HandlerFunc(s.handleWebAsset)))
+	mux.HandleFunc("GET /favicon.ico", s.handleWebFavicon)
+	mux.HandleFunc("POST /web/api/login", s.handleWebLogin)
+	mux.HandleFunc("GET /web/api/session", s.handleWebSession)
+	mux.HandleFunc("POST /web/api/logout", s.handleWebLogout)
+	mux.HandleFunc("GET /v1/skills/store", c.handleGetSkillStore)
+	mux.HandleFunc("POST /v1/providers/probe-models", c.handlePostProbeModels)
 	s.h = &http.Server{
 		Protocols:   &p,
 		Handler:     s.recoverHandler(s.loggingHandler(s.authHandler(bodyLimitHandler(mux)))),
@@ -372,7 +294,7 @@ func (s *Server) ListenAndServe() error {
 		s.lnMu.Unlock()
 		return fmt.Errorf("server already started")
 	}
-	lns, removedStale, warnings, err := s.bindListener()
+	lns, warnings, err := s.bindListener()
 	if err != nil {
 		s.lnMu.Unlock()
 		return fmt.Errorf("failed to listen on %s: %w", s.Addr, err)
@@ -382,32 +304,18 @@ func (s *Server) ListenAndServe() error {
 	s.lns = lns
 	s.lnMu.Unlock()
 
-	if removedStale && s.logger != nil {
-		s.logger.Warn("Removed stale socket before binding", "address", s.Addr)
-	}
 	for _, w := range warnings {
 		if s.logger != nil {
 			s.logger.Warn(w, "address", s.Addr)
 		}
 	}
-	if s.tlsCfg != nil {
-		s.h.TLSConfig = s.tlsCfg
-	}
-
-	serve := s.Serve
-	if s.tlsCfg != nil {
-		// ServeTLS with empty file arguments uses TLSConfig.Certificates, and
-		// keeps net/http's ALPN/h2 plumbing intact (a manual tls.NewListener
-		// would bypass it).
-		serve = func(ln net.Listener) error { return s.h.ServeTLS(ln, "", "") }
-	}
 	if len(lns) == 1 {
-		return serve(lns[0])
+		return s.Serve(lns[0])
 	}
 	errCh := make(chan error, len(lns))
 	for _, ln := range lns {
 		ln := ln
-		go func() { errCh <- serve(ln) }()
+		go func() { errCh <- s.Serve(ln) }()
 	}
 	// Every listener shares one http.Server: the first failure takes the
 	// whole listener down instead of leaving a half-serving process behind.

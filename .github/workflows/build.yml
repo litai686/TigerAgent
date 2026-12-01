@@ -1,7 +1,7 @@
 name: Build
 
-# 统一 CI：服务端（Go）与客户端（Tauri 桌面端）三平台并行编译。
-# - 推送 v* 标签：编译 6 个任务（server/desktop × windows/macos/linux），然后统一发布 GitHub Release
+# CI：服务端（Go）三平台并行编译。
+# - 推送 v* 标签：编译 3 个任务（server × windows/macos/linux），然后统一发布 GitHub Release
 # - 手动触发（workflow_dispatch）：只编译并上传 workflow artifact，不发布
 
 on:
@@ -54,6 +54,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Web UI tests
+        run: go test ./internal/server -run 'TestWeb' -count=1
 
       - name: 计算版本号
         shell: bash
@@ -132,7 +135,6 @@ jobs:
               amd64) arch_name=x86_64 ;;
               *) arch_name="${arch}" ;;
             esac
-            # 服务端产物统一带 _server 标记，与服务端 / 客户端安装包区分
             pkg="tigerAgent_${VERSION}_${OS_NAME}_${arch_name}_server"
 
             CGO_ENABLED=0 GOARCH="${arch}" go build -trimpath \
@@ -173,184 +175,10 @@ jobs:
             dist/*.zip
             dist/*.tar.gz
 
-  desktop:
-    name: desktop-${{ matrix.platform }}
-    runs-on: ${{ matrix.platform }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # 客户端 Windows x64 安装包（x64-setup.exe / NSIS）
-          - platform: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis
-          # 客户端 macOS aarch64 磁盘镜像（aarch64.dmg）
-          # 必须同时指定 app：Tauri 只勾 dmg 时，打完 dmg 会把中间产物 .app 删掉
-          # （tauri-bundler 的 "Clean up .app if only building dmg or updater"），
-          # 后面的「macOS 自签名」步骤就会找不到 .app 而失败。
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          # 客户端 Linux x64 安装包（amd64.deb / amd64.AppImage）
-          # 用 22.04 而非 latest：AppImage 依赖的 linuxdeploy 需要较老的 glibc
-          - platform: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            bundles: deb,appimage
-    defaults:
-      run:
-        working-directory: desktop
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Linux 系统依赖
-        if: matrix.platform == 'ubuntu-22.04'
-        working-directory: .
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            curl wget file \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            xdg-utils
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: desktop/src-tauri -> target
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          # 仓库根目录没有 package.json，显式指定与 desktop/package.json 的 packageManager 一致的大版本
-          version: 9
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: desktop/pnpm-lock.yaml
-
-      - name: Install frontend dependencies
-        run: pnpm install
-
-      - name: Build Tauri app
-        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-
-      - name: macOS 自签名
-        if: matrix.platform == 'macos-latest'
-        run: |
-          set -euo pipefail
-          APP_PATH="$(find src-tauri/target -type d -path '*/release/bundle/macos/*.app' | head -n 1 || true)"
-          if [ -z "${APP_PATH}" ]; then
-            echo "未找到 .app 产物；当前 bundle 目录如下：" >&2
-            find src-tauri/target -maxdepth 5 -type d -path '*/release/bundle*' >&2 || true
-            exit 1
-          fi
-          echo "对应用进行自签名: ${APP_PATH}"
-
-          echo "1. 深度清理隔离属性..."
-          xattr -cr "${APP_PATH}"
-
-          echo "2. 签名所有可执行文件..."
-          find "${APP_PATH}" -type f -perm +111 -exec codesign --force --sign - --entitlements src-tauri/entitlements.plist {} \; 2>/dev/null || true
-
-          echo "3. 主程序签名（启用 runtime）..."
-          codesign --force --deep --sign - --entitlements src-tauri/entitlements.plist --options runtime "${APP_PATH}"
-
-          echo "4. 再次清理隔离属性..."
-          xattr -cr "${APP_PATH}"
-
-          echo "5. 验证签名..."
-          codesign -vvv "${APP_PATH}"
-
-      - name: Windows 自签名
-        if: matrix.platform == 'windows-latest'
-        shell: powershell
-        run: |
-          $ErrorActionPreference = "Stop"
-          $Product = (Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json).productName
-          Write-Host "创建自签名证书"
-          $Cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$Product Self-Signed Cert" -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(10)
-          Write-Host "证书指纹: $($Cert.Thumbprint)"
-
-          # 签名 NSIS 安装包（发布产物 x64-setup.exe，实际位于 bundle/nsis 目录）
-          $Setup = Get-ChildItem -Path "src-tauri\target" -Recurse -Filter "*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($Setup) {
-            Write-Host "对安装包签名: $($Setup.FullName)"
-            Set-AuthenticodeSignature -FilePath $Setup.FullName -Certificate $Cert -HashAlgorithm SHA256
-            Get-AuthenticodeSignature -FilePath $Setup.FullName | Format-List
-          } else {
-            Write-Warning "未找到 *-setup.exe，安装包未被签名"
-          }
-
-          # 同时签名主程序二进制（release 目录下的 <productName>.exe，便于直接分发）
-          $App = Get-ChildItem -Path "src-tauri\target" -Recurse -Filter "$Product.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($App) {
-            Write-Host "对主程序签名: $($App.FullName)"
-            Set-AuthenticodeSignature -FilePath $App.FullName -Certificate $Cert -HashAlgorithm SHA256
-            Get-AuthenticodeSignature -FilePath $App.FullName | Format-List
-          } else {
-            Write-Warning "未找到 $Product.exe"
-          }
-
-      # Tauri 生成的安装包名固定为 Tiger_<版本>_<arch>.<ext>，
-      # 这里统一在扩展名前补 _desktop 标记，与服务端的 _server 产物区分
-      # （例：Tiger_0.0.1_aarch64_desktop.dmg）。
-      - name: 重命名客户端产物
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          renamed=0
-          for file in \
-            src-tauri/target/*/release/bundle/nsis/*.exe \
-            src-tauri/target/*/release/bundle/dmg/*.dmg \
-            src-tauri/target/*/release/bundle/deb/*.deb \
-            src-tauri/target/*/release/bundle/appimage/*.AppImage; do
-            case "${file}" in
-              *_desktop.*) continue ;;
-            esac
-            base="${file%.*}"
-            ext="${file##*.}"
-            mv "${file}" "${base}_desktop.${ext}"
-            echo "重命名: ${base}_desktop.${ext}"
-            renamed=$((renamed + 1))
-          done
-          if [ "${renamed}" -eq 0 ]; then
-            echo "未找到可重命名的客户端产物" >&2
-            exit 1
-          fi
-
-      - name: 上传客户端产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-${{ matrix.platform }}
-          if-no-files-found: error
-          path: |
-            desktop/src-tauri/target/**/release/bundle/nsis/*.exe
-            desktop/src-tauri/target/**/release/bundle/dmg/*.dmg
-            desktop/src-tauri/target/**/release/bundle/deb/*.deb
-            desktop/src-tauri/target/**/release/bundle/appimage/*.AppImage
-
   publish:
     name: publish
     needs:
       - server
-      - desktop
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -363,18 +191,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          # 只收带 _server / _desktop 后缀的产物：旧命名（或无后缀）的文件一律不发布，
-          # 避免同一个 Release 里出现 tigerAgent_x_Darwin_arm64 与 ..._server 两份
+          # 只收带 _server 后缀的产物：旧命名（或无后缀）的文件一律不发布
           find artifacts -type f \( \
-            -name '*_server.zip' -o -name '*_server.tar.gz' -o \
-            -name '*_desktop.exe' -o -name '*_desktop.dmg' -o \
-            -name '*_desktop.deb' -o -name '*_desktop.AppImage' \
+            -name '*_server.zip' -o -name '*_server.tar.gz' \
             \) -exec cp {} release/ \;
           cd release
           shopt -s nullglob
           files=(*)
           if [ "${#files[@]}" -eq 0 ]; then
-            echo "未匹配到带 _server / _desktop 后缀的产物" >&2
+            echo "未匹配到带 _server 后缀的产物" >&2
             exit 1
           fi
           sha256sum -- "${files[@]}" > checksums.txt

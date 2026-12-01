@@ -2,7 +2,9 @@ package tools
 
 import (
 	"context"
+
 	"encoding/json"
+	"github.com/tigerAgent/tigerAgent/internal/filetracker"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,7 +38,7 @@ func TestWriteToolWritesEmptyNewFile(t *testing.T) {
 	workingDir := t.TempDir()
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 
-	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, workingDir)
+	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, workingDir, func(string) (string, bool) { return "", false })
 
 	input, err := json.Marshal(WriteParams{FilePath: "empty.txt", Content: ""})
 	require.NoError(t, err)
@@ -52,4 +54,12 @@ func TestWriteToolWritesEmptyNewFile(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(workingDir, "empty.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "", string(b))
+}
+
+func (mockFileTrackerService) ForgetSession(string) {}
+
+func (mockFileTrackerService) RecordReadCoverage(context.Context, string, string, string, bool) {}
+
+func (mockFileTrackerService) ReadCoverage(context.Context, string, string) (filetracker.Coverage, bool) {
+	return filetracker.Coverage{}, false
 }

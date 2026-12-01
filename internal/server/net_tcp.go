@@ -41,22 +41,21 @@ func listenTCPWildcard(port string) (lns []net.Listener, warnings []string, err 
 	return []net.Listener{ln4, ln6}, nil, nil
 }
 
-// bindListener creates the listener(s) backing s.network / s.Addr.
+// bindListener creates the TCP listener(s) backing s.Addr.
 //
 // Wildcard TCP addresses (empty host, e.g. ":18471") are bound once per
-// address family via [listenTCPWildcard]; every other network and address
-// yields a single listener. removedStale only ever reports true for Unix
-// sockets (see [listen]).
-func (s *Server) bindListener() (lns []net.Listener, removedStale bool, warnings []string, err error) {
-	if s.network == "tcp" {
-		if host, port, splitErr := net.SplitHostPort(s.Addr); splitErr == nil && host == "" {
-			lns, warnings, err := listenTCPWildcard(port)
-			return lns, false, warnings, err
-		}
+// address family via [listenTCPWildcard]; every other address yields a single
+// listener.
+func (s *Server) bindListener() (lns []net.Listener, warnings []string, err error) {
+	if s.network != "tcp" {
+		return nil, nil, fmt.Errorf("unsupported network %q: only tcp is supported", s.network)
 	}
-	ln, removedStale, err := listen(s.network, s.Addr)
+	if host, port, splitErr := net.SplitHostPort(s.Addr); splitErr == nil && host == "" {
+		return listenTCPWildcard(port)
+	}
+	ln, err := net.Listen("tcp", s.Addr) //nolint:noctx
 	if err != nil {
-		return nil, removedStale, nil, err
+		return nil, nil, err
 	}
-	return []net.Listener{ln}, removedStale, nil, nil
+	return []net.Listener{ln}, nil, nil
 }

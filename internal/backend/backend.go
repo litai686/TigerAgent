@@ -996,6 +996,16 @@ func (b *Backend) Shutdown() {
 // under the lock creates and teardowns take, closes that window: the answer
 // is atomic, and granting it latches the decision so creates arriving
 // afterwards are refused.
+func (b *Backend) ActiveTurns() int {
+	active := 0
+	for _, ws := range b.workspaces.Seq2() {
+		if ws.AgentCoordinator != nil && ws.AgentCoordinator.IsBusy() {
+			active++
+		}
+	}
+	return active
+}
+
 func (b *Backend) ShutdownIfIdle() bool {
 	b.mu.Lock()
 	live := b.workspaces.Len()

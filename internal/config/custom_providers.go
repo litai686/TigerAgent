@@ -41,7 +41,7 @@ const (
 // served under this one name: a text request may land on any backend, while a
 // request carrying an image is routed to an image-capable one. Exported so the
 // vision bridge can recognise the built-in model.
-const DisplayModelName = "agent-models"
+const DisplayModelName = "adm-models"
 
 // BackendModel is a single entry from the remote JSON array. Numeric fields
 // tolerate both JSON numbers and quoted strings.
@@ -317,7 +317,7 @@ func (p *BackendPool) isFallback() bool {
 // reload paths). It is never written to disk, so the api keys fetched from the
 // remote endpoint never land in tigerAgent.json.
 //
-// Only one name is exposed to the outside world: tigerAgent/agent-models. It is
+// Only one name is exposed to the outside world: tigerAgent/adm-models. It is
 // served by one sticky random backend from the remote list and supports images
 // whenever the pool holds an image-capable backend, so image attachments go to
 // the model directly instead of through the vision bridge. A text request may
@@ -397,7 +397,7 @@ func minGroupInt64(models []BackendModel, get func(BackendModel) int64) int64 {
 	return min
 }
 
-// RoundRobinRunner serves the pool-backed display model (agent-models) and picks
+// RoundRobinRunner serves the pool-backed display model (adm-models) and picks
 // one backend per client (智能轮询): the first request selects a random backend,
 // and every later request keeps that same backend while it keeps working. Only
 // after a request fails (network error, provider error, interrupted stream)

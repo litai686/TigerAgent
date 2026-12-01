@@ -1,7 +1,7 @@
 package config
 
 // ModelSupportsImages reports whether provider/model is known to accept image
-// inputs. The built-in vision model (tigerAgent/agent-models) always does,
+// inputs. The built-in vision model (tigerAgent/adm-models) always does,
 // even before the pool-backed display provider is injected.
 //
 // Unknown providers/models return false: the caller (settings validation)

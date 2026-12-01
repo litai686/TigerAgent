@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+
+	admlog "github.com/tigerAgent/tigerAgent/internal/log"
 )
 
 // recoverHandler wraps the next handler in a panic-recovery middleware.
@@ -24,11 +26,7 @@ func (s *Server) recoverHandler(next http.Handler) http.Handler {
 			if rec == http.ErrAbortHandler {
 				panic(rec)
 			}
-			s.logError(
-				r, "Panic in handler",
-				slog.Any("panic", rec),
-				slog.String("stack", string(debug.Stack())),
-			)
+			admlog.Emit(slog.LevelError, "http", "http.panic", "HTTP handler panic", map[string]any{"route": r.Pattern, "stack": string(debug.Stack()), "sensitive": true}, admlog.TraceFromContext(r.Context()).With("req", RequestID(r.Context())))
 			if !rrw.wroteHeader {
 				jsonError(rrw, http.StatusInternalServerError, "internal server error")
 			}

@@ -147,7 +147,7 @@ func readGuardRejection(ctx context.Context, ft filetracker.Service, sessionID, 
 		if ft != nil && sessionID != "" {
 			ft.RecordRead(ctx, sessionID, path)
 		}
-		body = fmt.Sprintf("\n\n<actual_file_content>\n%s\n</actual_file_content>\n\nThis is the complete current file: retry against it.", snippet)
+		body = fmt.Sprintf("\n\n<actual_file_content>\n%s\n</actual_file_content>\n\nThis is the complete current file: no separate view is needed — retry the same call against it.", snippet)
 	} else {
 		body = fmt.Sprintf("\n\n<actual_file_content>\n%s\n</actual_file_content>\n\nThe file is larger than this snippet: call view on it, then retry.", snippet)
 	}

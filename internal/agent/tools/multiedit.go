@@ -332,11 +332,11 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 		slog.Error("Error creating file history version", "error", err)
 	}
 
-	edit.filetracker.RecordRead(edit.ctx, sessionID, params.FilePath)
+	edit.filetracker.RecordReadCoverage(edit.ctx, sessionID, params.FilePath, contentHashString(currentContent), true)
 
 	var message string
 	if len(failedEdits) > 0 {
-		message = fmt.Sprintf("File created with %d of %d edits: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
+		message = fmt.Sprintf("File created with %d of %d edits: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits)) + failedEditSummary(failedEdits)
 	} else {
 		message = fmt.Sprintf("File created with %d edits: %s", len(params.Edits), params.FilePath)
 	}
@@ -425,7 +425,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		// If we have failed edits, report them
 		if len(failedEdits) > 0 {
 			return fantasy.WithResponseMetadata(
-				fantasy.NewTextErrorResponse(fmt.Sprintf("no changes made - all %d edit(s) failed", len(failedEdits))),
+				fantasy.NewTextErrorResponse(noChangesMessage(failedEdits)),
 				MultiEditResponseMetadata{
 					EditsApplied: 0,
 					EditsFailed:  failedEdits,
@@ -506,11 +506,11 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		slog.Error("Error creating file history version", "error", err)
 	}
 
-	edit.filetracker.RecordRead(edit.ctx, sessionID, params.FilePath)
+	recordEditCoverage(edit.ctx, edit.filetracker, sessionID, params.FilePath, contentHash(content), currentContent)
 
 	var message string
 	if len(failedEdits) > 0 {
-		message = fmt.Sprintf("Applied %d of %d edits to file: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
+		message = fmt.Sprintf("Applied %d of %d edits to file: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits)) + failedEditSummary(failedEdits)
 	} else {
 		message = fmt.Sprintf("Applied %d edits to file: %s", len(params.Edits), params.FilePath)
 	}
@@ -550,9 +550,18 @@ func applyEditToContent(content string, edit MultiEditOperation) (string, bool, 
 	matchOld, matchNew, tolerant, status := matchOldString(content, edit.OldString, edit.NewString, edit.ReplaceAll)
 	switch status {
 	case matchAmbiguous:
-		return "", false, fmt.Errorf("old_string appears multiple times in the content. Please provide more context to ensure a unique match, or set replace_all to true")
+		// Reuse the edit tool's ambiguity report: it resolves the competing
+		// occurrences to line numbers so the model can widen the anchor instead
+		// of guessing.
+		return "", false, fmt.Errorf("%s", buildOldStringAmbiguousError(content, edit.OldString).Content)
 	case matchNotFound:
-		return "", false, fmt.Errorf("old_string not found in content. Make sure it matches exactly, including whitespace and line breaks")
+		msg := "old_string not found in content. Make sure it matches exactly, including whitespace and line breaks"
+		if lines := candidateLines(content, edit.OldString, 1); len(lines) > 0 {
+			if window, ok := contentWindowAround(content, lines[0], 3); ok {
+				msg += fmt.Sprintf("; the closest match is near line %d:\n%s", lines[0], window)
+			}
+		}
+		return "", false, fmt.Errorf("%s", msg)
 	}
 
 	var newContent string
@@ -564,4 +573,41 @@ func applyEditToContent(content string, edit MultiEditOperation) (string, bool, 
 	}
 
 	return newContent, tolerant, nil
+}
+
+// noChangesMessage answers the only question the model can act on when every
+// edit in a batch failed: why. Without the reason, "no changes made" leaves it
+// guessing at the anchor instead of fixing it.
+func noChangesMessage(failed []FailedEdit) string {
+	if len(failed) == 1 {
+		return fmt.Sprintf("no changes made - edit %d failed: %s", failed[0].Index, clipEditReason(failed[0].Error))
+	}
+	return fmt.Sprintf("no changes made - all %d edits failed%s", len(failed), failedEditSummary(failed))
+}
+
+// failedEditSummary renders the per-edit reasons for a partially applied batch.
+// The metadata keeps the complete list; the text is capped because each reason
+// may embed a content window and the result rides in every following request.
+func failedEditSummary(failed []FailedEdit) string {
+	const maxReasons = 3
+	var b strings.Builder
+	for i, f := range failed {
+		if i >= maxReasons {
+			fmt.Fprintf(&b, "; and %d more failed", len(failed)-maxReasons)
+			break
+		}
+		fmt.Fprintf(&b, "; edit %d: %s", f.Index, clipEditReason(f.Error))
+	}
+	return b.String()
+}
+
+// clipEditReason bounds one reason (a not-found reason may embed a content
+// window) so a failing batch cannot flood the context.
+func clipEditReason(reason string) string {
+	const maxRunes = 400
+	r := []rune(reason)
+	if len(r) <= maxRunes {
+		return reason
+	}
+	return string(r[:maxRunes]) + "…"
 }

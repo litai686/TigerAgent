@@ -19,10 +19,10 @@ import (
 )
 
 const (
-	// TokensFile stores every issued bearer token inside the TLS directory.
-	// Tokens are kept verbatim (not hashed) because the admin UI has to show
-	// them again; the file is 0600, the same trust level as the TLS private
-	// key. Anything able to read it could also read the process memory.
+	// TokensFile stores every issued token inside the web auth directory.
+	// Tokens are kept verbatim (not hashed) because the Web UI may need to
+	// show them again; the file is 0600. Anything able to read it could also
+	// read the process memory.
 	TokensFile = "tokens.json"
 	// legacyTokenFile is the single-token file written by v0.8. It is
 	// migrated into TokensFile on first load and then removed.
@@ -180,6 +180,19 @@ func (a *AuthStore) Verify(candidate string) (TokenRecord, bool) {
 	a.refreshLocked()
 	for _, tk := range a.tokens {
 		if subtle.ConstantTimeCompare([]byte(tk.Token), []byte(candidate)) == 1 {
+			return tk, true
+		}
+	}
+	return TokenRecord{}, false
+}
+
+// ByID returns the record with the given id (admin/web session display).
+func (a *AuthStore) ByID(id string) (TokenRecord, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refreshLocked()
+	for _, tk := range a.tokens {
+		if tk.ID == id {
 			return tk, true
 		}
 	}
@@ -399,75 +412,55 @@ func (a *AuthStore) refreshLocked() {
 	a.mtime = info.ModTime()
 }
 
-// ConnectionString is the single string a client pastes into its settings:
-// listening address + server SPKI pin + bearer token. Values are not
-// percent-encoded (host:port, "sha256:" + base64url and base64url are all
-// safe), which keeps the string readable and identical across Go and Rust.
-func ConnectionString(addr, fingerprint, token string) string {
-	return "tigerAgent://" + addr + "?fp=" + fingerprint + "&token=" + token
-}
-
-// EnableAuth turns token authentication on. It must be called before
-// ListenAndServe. Without it every route stays anonymous, which is only
-// acceptable for unix sockets and named pipes (OS permissions apply).
+// EnableAuth turns web token authentication on. It must be called before
+// ListenAndServe. Without it every route stays anonymous.
 func (s *Server) EnableAuth(store *AuthStore) {
 	s.authStore = store
 }
 
-// AuthEnabled reports whether requests must carry a bearer token.
-func (s *Server) AuthEnabled() bool { return s.authStore != nil }
-
-// AuthMode returns "token" when bearer authentication is required, "none"
-// otherwise. It is reported by /v1/version and /v1/tls/info.
-func (s *Server) AuthMode() string {
-	if s.authStore != nil {
-		return "token"
-	}
-	return "none"
-}
-
 // authHandler rejects unauthenticated requests before they reach the router.
-// Public endpoints stay open so a client can probe liveness and the pin
-// without already knowing the token; /admin has its own cookie session.
+// The browser cookie session is the only credential: there is deliberately no
+// public API token or Authorization header.
 func (s *Server) authHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.authStore == nil || isPublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		rec, ok := s.authStore.Verify(bearerToken(r.Header.Get("Authorization")))
-		if !ok {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="tigerAgent"`)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if sess, ok := s.webSessionFor(r); ok {
+			if !webSafeMethod(r.Method) && !requireWebCSRF(w, r) {
+				return
+			}
+			s.authStore.Touch(sess.tokenID, r.RemoteAddr)
+			if conn := connFromContext(r.Context()); conn != nil {
+				s.authStore.AttachConn(sess.tokenID, conn)
+			}
+			next.ServeHTTP(w, r)
 			return
 		}
-		s.authStore.Touch(rec.ID, r.RemoteAddr)
-		if conn := connFromContext(r.Context()); conn != nil {
-			s.authStore.AttachConn(rec.ID, conn)
+		if strings.HasPrefix(r.URL.Path, "/web/api/") {
+			writeWebJSON(w, http.StatusUnauthorized, map[string]any{"authenticated": false})
+			return
 		}
-		next.ServeHTTP(w, r)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	})
 }
 
-// isPublicPath reports endpoints that do not require a bearer token.
-func isPublicPath(path string) bool {
-	switch path {
-	case "/v1/health", "/v1/version", "/v1/tls/info":
+func webSafeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	}
-	// The admin UI authenticates itself with a cookie session; its token
-	// never appears in a URL.
-	return strings.HasPrefix(path, "/admin")
+	return false
 }
 
-// bearerToken extracts the credential from an Authorization header, accepting
-// any case for the scheme.
-func bearerToken(header string) string {
-	scheme, value, ok := strings.Cut(strings.TrimSpace(header), " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return ""
+// isPublicPath reports endpoints that are reachable without a browser session.
+func isPublicPath(path string) bool {
+	switch path {
+	case "/", "/favicon.ico", "/web/api/login":
+		return true
 	}
-	return strings.TrimSpace(value)
+	return path == "/app" || strings.HasPrefix(path, "/app/")
 }
 
 type connCtxKey struct{}

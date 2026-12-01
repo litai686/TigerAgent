@@ -45,8 +45,6 @@ func (c *controllerV1) handleGetHealth(w http.ResponseWriter, _ *http.Request) {
 //	@Router			/version [get]
 func (c *controllerV1) handleGetVersion(w http.ResponseWriter, _ *http.Request) {
 	info := c.backend.VersionInfo()
-	info.TLSRequired = c.server.TLSEnabled()
-	info.Auth = c.server.AuthMode()
 	jsonEncode(w, info)
 }
 
@@ -319,6 +317,7 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 	// Flush headers immediately so clients see the 200 response
 	// before any events arrive. Without this, a quiet workspace
 	// keeps the client's SubscribeEvents call blocked on the
@@ -326,11 +325,26 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
+	heartbeat := time.NewTicker(20 * time.Second)
+	defer heartbeat.Stop()
+
 	for {
 		select {
 		case <-r.Context().Done():
 			c.server.logDebug(r, "Stopping event stream")
 			return
+		case <-heartbeat.C:
+			if err := flusher.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil &&
+				!errors.Is(err, http.ErrNotSupported) {
+				c.server.logError(r, "Failed to set SSE write deadline", "error", err)
+				return
+			}
+			if _, err := fmt.Fprint(w, ":\n\n"); err != nil {
+				return
+			}
+			if err := flusher.Flush(); err != nil {
+				return
+			}
 		case ev, ok := <-events:
 			if !ok {
 				return

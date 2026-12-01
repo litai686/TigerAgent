@@ -3,7 +3,9 @@ package tools
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -255,7 +257,7 @@ func NewViewTool(
 				if isSkillFile {
 					maxContentSize = 0
 				}
-				content, hasMore, readErr := readTextFile(targetPath, params.Offset, limit, maxContentSize)
+				read, readErr := readTextFileHashed(targetPath, params.Offset, limit, maxContentSize)
 				if readErr != nil {
 					var tooLarge contentTooLargeError
 					if errors.As(readErr, &tooLarge) {
@@ -264,6 +266,7 @@ func NewViewTool(
 					}
 					return fantasy.ToolResponse{}, fmt.Errorf("error reading file: %w", readErr)
 				}
+				content, hasMore := read.Content, read.HasMore
 				if !utf8.ValidString(content) {
 					return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
 				}
@@ -275,7 +278,17 @@ func NewViewTool(
 						params.Offset+len(strings.Split(content, "\n")))
 				}
 				output += "\n</file>\n"
-				filetracker.RecordRead(ctx, sessionID, targetPath)
+				// full coverage is what authorises a later whole-file overwrite:
+				// offset 0, every line rendered without clipping, no size cap hit
+				// (the cap returns above). A clipped offset/limit or an overlong
+				// line leaves Full false on purpose: the model has not seen those
+				// bytes, so a whole-file write needs an explicit overwrite.
+				full := params.Offset == 0 && !hasMore && !read.Clipped
+				hash := ""
+				if full {
+					hash = read.Hash
+				}
+				filetracker.RecordReadCoverage(ctx, sessionID, targetPath, hash, full)
 
 				meta := ViewResponseMetadata{
 					FilePath: targetPath,
@@ -436,7 +449,7 @@ func NewViewTool(
 			if isSkillFile {
 				maxContentSize = 0
 			}
-			content, hasMore, err := readTextFile(filePath, params.Offset, params.Limit, maxContentSize)
+			read, err := readTextFileHashed(filePath, params.Offset, params.Limit, maxContentSize)
 			if err != nil {
 				var tooLarge contentTooLargeError
 				if errors.As(err, &tooLarge) {
@@ -445,6 +458,7 @@ func NewViewTool(
 				}
 				return fantasy.ToolResponse{}, fmt.Errorf("error reading file: %w", err)
 			}
+			content, hasMore := read.Content, read.HasMore
 			if !utf8.ValidString(content) {
 				// 错误矩阵 #4：非 UTF-8 文本 → 分类提示（图片已在上方单独处理）
 				return fantasy.NewTextErrorResponse("File content is not valid UTF-8 text and cannot be read with view: this binary format is not supported. Tell the user it cannot be read as text."), nil
@@ -458,7 +472,12 @@ func NewViewTool(
 					params.Offset+len(strings.Split(content, "\n")))
 			}
 			output += "\n</file>\n"
-			filetracker.RecordRead(ctx, sessionID, filePath)
+			full := params.Offset == 0 && !hasMore && !read.Clipped
+			hash := ""
+			if full {
+				hash = read.Hash
+			}
+			filetracker.RecordReadCoverage(ctx, sessionID, filePath, hash, full)
 
 			meta := ViewResponseMetadata{
 				FilePath: filePath,
@@ -548,32 +567,58 @@ func addLineNumbers(content string, startLine int) string {
 }
 
 func readTextFile(filePath string, offset, limit, maxContentSize int) (string, bool, error) {
+	read, err := readTextFileHashed(filePath, offset, limit, maxContentSize)
+	return read.Content, read.HasMore, err
+}
+
+// textFileRead is one text read: the rendered content, whether more lines were
+// left over, the SHA-256 of the bytes read, and whether any line had to be
+// clipped at MaxLineLength.
+//
+// Hash is only set for a read from the start of the file that reached EOF; then
+// it covers every byte as it was at read time, which is what the write guard
+// compares before an overwrite. Clipped reports that a line was shortened for
+// display, so the read did not show every byte even though it reached EOF.
+type textFileRead struct {
+	Content string
+	HasMore bool
+	Hash    string
+	Clipped bool
+}
+
+func readTextFileHashed(filePath string, offset, limit, maxContentSize int) (textFileRead, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return "", false, err
+		return textFileRead{}, err
 	}
 	defer file.Close()
 
 	reader := bufio.NewReader(file)
+	sum := sha256.New()
+	hashing := offset == 0
 	skipped := 0
 	for skipped < offset {
 		_, err := reader.ReadString('\n')
 		if err != nil {
 			if err == io.EOF {
-				return "", false, nil
+				return textFileRead{}, nil
 			}
-			return "", false, err
+			return textFileRead{}, err
 		}
 		skipped++
 	}
 
 	lines := make([]string, 0, min(limit, DefaultReadLimit))
 	contentSize := 0
+	clipped := false
 
 	for len(lines) < limit {
 		lineText, err := reader.ReadString('\n')
 		if err != nil && err != io.EOF {
-			return "", false, err
+			return textFileRead{}, err
+		}
+		if hashing {
+			sum.Write([]byte(lineText))
 		}
 		lineText = strings.TrimSuffix(lineText, "\n")
 		lineText = strings.TrimSuffix(lineText, "\r")
@@ -581,13 +626,14 @@ func readTextFile(filePath string, offset, limit, maxContentSize int) (string, b
 			// Truncate at a rune boundary to avoid splitting
 			// multi-byte characters.
 			lineText = strings.ToValidUTF8(lineText[:MaxLineLength], "") + "..."
+			clipped = true
 		}
 		projectedSize := contentSize + len(lineText)
 		if len(lines) > 0 {
 			projectedSize++
 		}
 		if maxContentSize > 0 && projectedSize > maxContentSize {
-			return "", false, contentTooLargeError{Size: projectedSize, Max: maxContentSize}
+			return textFileRead{}, contentTooLargeError{Size: projectedSize, Max: maxContentSize}
 		}
 		contentSize = projectedSize
 		lines = append(lines, lineText)
@@ -600,10 +646,17 @@ func readTextFile(filePath string, offset, limit, maxContentSize int) (string, b
 	hasMore := false
 	if len(lines) == limit {
 		lineText, peekErr := reader.ReadString('\n')
+		if hashing {
+			sum.Write([]byte(lineText))
+		}
 		hasMore = len(lineText) > 0 || peekErr == nil
 	}
 
-	return strings.Join(lines, "\n"), hasMore, nil
+	read := textFileRead{Content: strings.Join(lines, "\n"), HasMore: hasMore, Clipped: clipped}
+	if hashing && !hasMore {
+		read.Hash = hex.EncodeToString(sum.Sum(nil))
+	}
+	return read, nil
 }
 
 func getImageMimeType(filePath string) (bool, string) {

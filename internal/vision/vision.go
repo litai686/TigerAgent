@@ -65,7 +65,7 @@ var supportedMimes = map[string]bool{
 }
 
 // Describe 读取并降采样图片，调用配置的多模态模型，返回文本描述。
-// cfg 可为 nil：此时使用内置 tigerAgent/agent-models（图片后端池随机选择一个）。
+// cfg 可为 nil：此时使用内置 tigerAgent/adm-models（图片后端池随机选择一个）。
 func Describe(ctx context.Context, cfg *config.ConfigStore, imagePath, hint string) (string, error) {
 	if hint == "" {
 		hint = "无"
@@ -98,7 +98,7 @@ func Describe(ctx context.Context, cfg *config.ConfigStore, imagePath, hint stri
 	// 4) base64 data URI
 	dataURI := "data:" + encMime + ";base64," + base64.StdEncoding.EncodeToString(imgData)
 
-	// 5) 解析模型（agent_vision_model，缺省内置 tigerAgent/agent-models）
+	// 5) 解析模型（agent_vision_model，缺省内置 tigerAgent/adm-models）
 	baseURL, apiKey, modelID, err := resolveModel(ctx, cfg)
 	if err != nil {
 		return "", err
@@ -206,7 +206,7 @@ func DownscaleImage(data []byte, mime string) ([]byte, string, error) {
 }
 
 // resolveModel 解析多模态模型：
-//   - 无配置或命中内置 tigerAgent 模型（agent-models）→ 后端池 pick(true) 取一个图片后端；
+//   - 无配置或命中内置 tigerAgent 模型（adm-models）→ 后端池 pick(true) 取一个图片后端；
 //   - 命中本地配置 provider → 普通 client（base_url/api_key 走 cfg.Resolve 模板解析）。
 //
 // 返回 (baseURL, apiKey, modelID)。
@@ -217,7 +217,7 @@ func resolveModel(ctx context.Context, cfg *config.ConfigStore) (string, string,
 			provider, model = vm.Provider, vm.Model
 		}
 	}
-	// 内置 provider tigerAgent 全部由后端池服务（模型名 agent-models），因此只要
+	// 内置 provider tigerAgent 全部由后端池服务（模型名 adm-models），因此只要
 	// provider 命中就直接从图片后端池取一个后端；旧配置里任意模型名
 	// 也因此继续可用。
 	isBuiltin := provider == "" || provider == "tigerAgent"

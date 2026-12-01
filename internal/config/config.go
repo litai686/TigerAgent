@@ -302,25 +302,6 @@ type Options struct {
 	// Each checkpoint is one full-working-tree commit, so a larger window grows
 	// .git faster. 0 uses the built-in default (10); values above 100 clamp.
 	UndoCheckpoints int `json:"undo_checkpoints,omitempty" jsonschema:"description=Number of per-turn undo snapshots kept per session (file-level undo reach). 0 uses the default of 10; values above 100 are clamped. Each snapshot is a full working-tree git commit, so larger values grow .git faster.,default=10"`
-	// Server configures transport security for server mode. It only applies
-	// to tcp:// listeners; unix sockets and Windows named pipes rely on OS
-	// permissions and stay plaintext.
-	Server *ServerOptions `json:"server,omitempty" jsonschema:"description=Transport security for server mode (tcp:// only): TLS 1.3 with SPKI pinning and a bearer token"`
-}
-
-// ServerOptions controls TLS and token authentication for server mode.
-// Every field is optional; command-line flags win over these values.
-type ServerOptions struct {
-	// TLS is "auto" (default: on for tcp, off otherwise), "on", or "off".
-	TLS string `json:"tls,omitempty" jsonschema:"description=TLS mode for the server transport: auto (on for tcp, off for unix/npipe), on, or off,enum=auto,enum=on,enum=off,default=auto"`
-	// CertFile and KeyFile replace the self-signed certificate; both are
-	// required together.
-	CertFile string `json:"cert_file,omitempty" jsonschema:"description=Server certificate file (PEM or DER). Requires key_file"`
-	KeyFile  string `json:"key_file,omitempty" jsonschema:"description=Server private key file (PKCS#8 PEM or DER). Requires cert_file"`
-	// CertValidityDays is the self-signed certificate lifetime.
-	CertValidityDays int `json:"cert_validity_days,omitempty" jsonschema:"description=Lifetime of the self-signed server certificate in days,default=3650"`
-	// AllowPlaintextTCP permits a non-loopback tcp:// listener without TLS.
-	AllowPlaintextTCP bool `json:"allow_plaintext_tcp,omitempty" jsonschema:"description=Allow a plaintext tcp listener without TLS (dangerous),default=false"`
 }
 
 type MCPs map[string]MCPConfig
@@ -586,8 +567,8 @@ type Config struct {
 	// AgentVisionModel selects the multimodal model used to describe images
 	// for text-only main models (the vision bridge). Format matches
 	// SelectedModel: {provider, model}. Unset defaults to the built-in
-	// tigerAgent/agent-models.
-	AgentVisionModel *SelectedModel `json:"agent_vision_model,omitempty" jsonschema:"description=The multimodal model used to recognize images for text-only main models,example={\"model\":\"agent-models\",\"provider\":\"tigerAgent\"}"`
+	// tigerAgent/adm-models.
+	AgentVisionModel *SelectedModel `json:"agent_vision_model,omitempty" jsonschema:"description=The multimodal model used to recognize images for text-only main models,example={\"model\":\"adm-models\",\"provider\":\"tigerAgent\"}"`
 
 	// RecentModels is the list of recently used models, stored in the data
 	// directory config.

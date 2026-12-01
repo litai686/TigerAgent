@@ -1,7 +1,9 @@
 package config
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,9 +27,20 @@ type ProjectInitFlag struct {
 func Init(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	store, err := Load(workingDir, dataDir, debug)
 	if err != nil {
+		slog.Error("Config load failed", "evt", "config.error", "comp", "config", "stage", "read", "err", err)
 		return nil, err
 	}
+	slog.Info("Config loaded", "evt", "config.load", "comp", "config", "config_path", GlobalConfig(), "ok", true, "fingerprint", configFingerprint(GlobalConfig()))
 	return store, nil
+}
+
+func configFingerprint(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Sprintf("missing/%d", len(path))
+	}
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("%x", sum[:8])
 }
 
 func ProjectNeedsInitialization(store *ConfigStore) (bool, error) {

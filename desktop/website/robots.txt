@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://tiger.kuda520.com/sitemap.xml

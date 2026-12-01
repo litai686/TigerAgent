@@ -46,30 +46,17 @@ func runServer(cmd *cobra.Command) error {
 		return fmt.Errorf("invalid server host: %v", err)
 	}
 
-	// --print-fingerprint / --print-connection / --rotate-token only need the
-	// certificate and token files, not the backend, so handle them before
-	// touching the database.
 	if rotate, flagErr := cmd.Flags().GetBool("rotate-token"); flagErr == nil && rotate {
-		store, err := server.NewAuthStore(tlsDir())
+		store, err := server.NewAuthStore(authDir())
 		if err != nil {
 			return err
 		}
-		if _, err := store.Rotate(); err != nil {
+		rec, err := store.Rotate()
+		if err != nil {
 			return err
 		}
-		if hostURL.Scheme == "tcp" {
-			// A running server reloads tokens.json within a second, so the
-			// rotation takes effect without a restart.
-			return printConnection(cmd, hostURL)
-		}
-		fmt.Fprintln(cmd.OutOrStdout(), "token rotated")
+		fmt.Fprintf(cmd.OutOrStdout(), "Web token: %s\n", rec.Token)
 		return nil
-	}
-	if printFP, flagErr := cmd.Flags().GetBool("print-fingerprint"); flagErr == nil && printFP {
-		return printFingerprint(cmd)
-	}
-	if printConn, flagErr := cmd.Flags().GetBool("print-connection"); flagErr == nil && printConn {
-		return printConnection(cmd, hostURL)
 	}
 
 	logFile := config.GlobalLogPath()
@@ -92,48 +79,30 @@ func runServer(cmd *cobra.Command) error {
 
 	srv := server.NewServer(cfg, hostURL.Scheme, hostURL.Host)
 	srv.SetLogger(slog.Default())
+	if err := srv.EnableWebUI(); err != nil {
+		return fmt.Errorf("failed to load web UI: %v", err)
+	}
 	// tigerAgent's server is a long-lived process the user starts (nohup /
-	// systemd) and the desktop only connects to, so an empty workspace list
-	// must not stop it. --auto-exit restores the embedded-server behavior
-	// for setups that want an idle server to exit on its own.
+	// systemd), so an empty workspace list must not stop it. --auto-exit
+	// restores the embedded-server behavior for setups that want an idle
+	// server to exit on its own.
 	if autoExit, flagErr := cmd.Flags().GetBool("auto-exit"); flagErr == nil && autoExit {
 		srv.SetAutoExitOnIdle(true)
 	}
 
-	setup, err := buildTLSSetup(cmd, hostURL, cfg)
+	authStore, err := server.NewAuthStore(authDir())
 	if err != nil {
 		return err
 	}
-	if setup != nil {
-		srv.EnableTLS(*setup)
-		slog.Info("TLS enabled",
-			"fingerprint", setup.Fingerprint,
-			"dir", tlsDir(),
-		)
-	} else if hostURL.Scheme == "tcp" {
-		slog.Warn("Serving plaintext on TCP: traffic and the bearer token are not encrypted", "addr", host)
+	srv.EnableAuth(authStore)
+	token := authStore.FirstToken()
+
+	addr := advertiseAddr(hostURL)
+	fmt.Fprintf(os.Stderr, "Web UI: http://%s/app/\n", addr)
+	if token.Token != "" {
+		fmt.Fprintf(os.Stderr, "Web token: %s\n", token.Token)
 	}
-	// Every tcp:// listener requires a bearer token; unix sockets and named
-	// pipes rely on OS permissions. The connection string bundles address,
-	// fingerprint and token so a client only has to paste one line.
-	if hostURL.Scheme == "tcp" {
-		authStore, err := server.NewAuthStore(tlsDir())
-		if err != nil {
-			return err
-		}
-		srv.EnableAuth(authStore)
-		token := authStore.FirstToken()
-		if setup != nil {
-			addr := advertiseAddr(hostURL)
-			fmt.Fprintf(os.Stderr, "Client connection string (paste into the app):\n%s\n",
-				server.ConnectionString(addr, setup.Fingerprint, token.Token))
-			fmt.Fprintf(os.Stderr, "\nAdmin UI:   https://%s/admin/\n", addr)
-			fmt.Fprintf(os.Stderr, "Admin login fingerprint: %s\n", setup.Fingerprint)
-			fmt.Fprintf(os.Stderr, "Admin login token:       %s\n", token.Token)
-		} else {
-			fmt.Fprintf(os.Stderr, "Bearer token (plaintext TCP, client connection strings need TLS): %s\n", token.Token)
-		}
-	}
+	fmt.Fprintln(os.Stderr, "WARNING: HTTP is unencrypted; bind loopback or use an external TLS tunnel.")
 	slog.Info("Starting tigerAgent server...", "addr", host)
 
 	errch := make(chan error, 1)

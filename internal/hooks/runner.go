@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tigerAgent/tigerAgent/internal/config"
+	admlog "github.com/tigerAgent/tigerAgent/internal/log"
 	"github.com/tigerAgent/tigerAgent/internal/shell"
 )
 
@@ -88,6 +89,7 @@ func (r *Runner) Hooks() []config.HookConfig {
 // Run executes all matching hooks for the given event and tool, returning
 // an aggregated result.
 func (r *Runner) Run(ctx context.Context, eventName, sessionID, toolName, toolInputJSON string) (AggregateResult, error) {
+	start := time.Now()
 	matching := r.matchingHooks(toolName)
 	if len(matching) == 0 {
 		return AggregateResult{Decision: DecisionNone}, nil
@@ -138,6 +140,13 @@ func (r *Runner) Run(ctx context.Context, eventName, sessionID, toolName, toolIn
 		"hooks", len(deduped),
 		"decision", agg.Decision.String(),
 	)
+	decision := agg.Decision.String()
+	lvl := slog.LevelDebug
+	if decision != "none" && decision != "allow" {
+		lvl = slog.LevelInfo
+	}
+	tr := admlog.TraceFromContext(ctx).With("hook", eventName).With("tool_call", "")
+	admlog.Emit(lvl, "hook", "hook.run", "Hook completed", map[string]any{"event": eventName, "tool": toolName, "decision": decision, "dur_ms": time.Since(start).Milliseconds()}, tr)
 	return agg, nil
 }
 

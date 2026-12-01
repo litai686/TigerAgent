@@ -364,6 +364,18 @@ func loadContextFiles(paths []string, store *config.ConfigStore, budget *context
 	return files
 }
 
+// InjectedContextFiles returns the context files the system prompt injects in
+// full (project context plus global context). The write guard uses this to
+// recognise an overwrite whose current bytes the model has already seen.
+func InjectedContextFiles(store *config.ConfigStore) []ContextFile {
+	cfg := store.Config()
+	budget := &contextBudget{remaining: maxContextBytes}
+	var files []ContextFile
+	files = append(files, loadContextFiles(cfg.Options.ContextPaths, store, budget)...)
+	files = append(files, loadContextFiles(cfg.Options.GlobalContextPaths, store, budget)...)
+	return files
+}
+
 func (p *Prompt) promptData(ctx context.Context, provider, model string, store *config.ConfigStore) (PromptDat, error) {
 	workingDir := cmp.Or(p.workingDir, store.WorkingDir())
 	platform := cmp.Or(p.platform, runtime.GOOS)

@@ -567,25 +567,20 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 }
 
 // defaultActiveModel returns the model to use when the user has not pinned a
-// specific one. The default is always the local provider's first model,
-// regardless of provider ID ordering (an injected provider such as "agnes"
-// sorts before "local" alphabetically, so we must not rely on first-by-ID).
-// Falls back to the first enabled provider's first model when local is absent.
+// specific one. The built-in pool provider (tigerAgent/adm-models) wins over
+// configured providers; otherwise the first enabled provider is used.
 func (c *Config) defaultActiveModel() (SelectedModel, error) {
 	if c.Providers.Len() == 0 {
 		return SelectedModel{}, fmt.Errorf("no providers configured, please configure at least one provider")
 	}
 
 	enabledProviders := c.EnabledProviders()
-	slices.SortFunc(enabledProviders, func(a, b ProviderConfig) int {
-		return strings.Compare(a.ID, b.ID)
-	})
 	if len(enabledProviders) == 0 {
 		return SelectedModel{}, fmt.Errorf("no providers configured, please configure at least one provider")
 	}
 
 	for i := range enabledProviders {
-		if enabledProviders[i].ID == "local" && len(enabledProviders[i].Models) > 0 {
+		if enabledProviders[i].ID == "tigerAgent" && len(enabledProviders[i].Models) > 0 {
 			return SelectedModel{
 				Provider: enabledProviders[i].ID,
 				Model:    enabledProviders[i].Models[0].ID,
@@ -904,7 +899,7 @@ func GlobalCacheDir() string {
 // tigerAgent process (local mode, client, and server) writes to this file,
 // which is reset at startup so it only reflects the latest run.
 func GlobalLogPath() string {
-	return filepath.Join(GlobalCacheDir(), "tigerAgent.log")
+	return filepath.Join(GlobalCacheDir(), "tigerAgent.jsonl")
 }
 
 // ProjectConfigs returns list of current project configs paths.

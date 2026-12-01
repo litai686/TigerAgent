@@ -173,7 +173,7 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small llm.ModelRunner) (Ses
 		tools.NewLsTool(env.permissions, env.workingDir, cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(r.GetDefaultClient()),
 		tools.NewViewTool(env.permissions, *env.filetracker, nil, env.workingDir, supportsImageViewing(cfg), visionDescriber(cfg)),
-		tools.NewWriteTool(env.permissions, env.history, *env.filetracker, env.workingDir),
+		tools.NewWriteTool(env.permissions, env.history, *env.filetracker, env.workingDir, func(string) (string, bool) { return "", false }),
 	}
 
 	return testSessionAgent(env, large, small, systemPrompt, allTools...), nil

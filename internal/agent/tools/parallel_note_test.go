@@ -2,7 +2,9 @@ package tools
 
 import (
 	"context"
+
 	"encoding/json"
+	"github.com/tigerAgent/tigerAgent/internal/filetracker"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -67,7 +69,7 @@ func TestWriteToolNotesOtherSessionWrite(t *testing.T) {
 		lastWrite:  time.Now().Add(-time.Second),
 		hasMark:    true,
 	}
-	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, tracker, workingDir)
+	tool := NewWriteTool(&mockPermissionService{}, &mockHistoryService{}, tracker, workingDir, func(string) (string, bool) { return "", false })
 
 	input, err := json.Marshal(WriteParams{FilePath: "shared.go", Content: "package main\n"})
 	require.NoError(t, err)
@@ -101,4 +103,12 @@ func TestEditToolRecordsWrite(t *testing.T) {
 	require.Len(t, tracker.recorded, 1)
 	require.True(t, strings.HasPrefix(tracker.recorded[0], "session-1 "), "recorded: %v", tracker.recorded)
 	require.True(t, strings.HasSuffix(tracker.recorded[0], "new.txt"), "recorded: %v", tracker.recorded)
+}
+
+func (noteTracker) ForgetSession(string) {}
+
+func (noteTracker) RecordReadCoverage(context.Context, string, string, string, bool) {}
+
+func (noteTracker) ReadCoverage(context.Context, string, string) (filetracker.Coverage, bool) {
+	return filetracker.Coverage{}, false
 }

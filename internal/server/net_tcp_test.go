@@ -55,18 +55,16 @@ func TestListenTCPWildcardBindsBothFamilies(t *testing.T) {
 // wildcard form: an explicit host keeps a single listener.
 func TestBindListenerOnlySplitsWildcard(t *testing.T) {
 	wildcard := &Server{network: "tcp", Addr: ":0"}
-	lns, removedStale, warnings, err := wildcard.bindListener()
+	lns, warnings, err := wildcard.bindListener()
 	require.NoError(t, err)
-	require.False(t, removedStale)
 	require.Len(t, lns, 2-len(warnings))
 	for _, ln := range lns {
 		_ = ln.Close()
 	}
 
 	explicit := &Server{network: "tcp", Addr: "127.0.0.1:0"}
-	lns, removedStale, warnings, err = explicit.bindListener()
+	lns, warnings, err = explicit.bindListener()
 	require.NoError(t, err)
-	require.False(t, removedStale)
 	require.Empty(t, warnings)
 	require.Len(t, lns, 1)
 	host, _, splitErr := net.SplitHostPort(lns[0].Addr().String())

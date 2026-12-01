@@ -583,6 +583,21 @@ func TestIngestAttachments_UnsupportedAndUnknownMime(t *testing.T) {
 	}
 }
 
+func TestIngestAttachments_JSONLinesUsesJQHint(t *testing.T) {
+	dataDir := t.TempDir()
+	attachments := []message.Attachment{
+		{FileName: "app.jsonl", MimeType: "application/jsonl", Content: []byte(`{"level":"INFO"}`)},
+	}
+
+	_, hint, _ := ingestForTest(t, dataDir, attachments, false, "", nil)
+	if !strings.Contains(hint, "jq") {
+		t.Errorf("hint missing jq guidance: %s", hint)
+	}
+	if strings.Contains(hint, "view 工具分段读取") {
+		t.Errorf("JSONL hint should not fall back to view guidance: %s", hint)
+	}
+}
+
 func TestIngestAttachments_PathTraversalName(t *testing.T) {
 	dataDir := t.TempDir()
 	attachments := []message.Attachment{

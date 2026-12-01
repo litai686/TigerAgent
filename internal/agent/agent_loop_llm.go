@@ -19,6 +19,7 @@ import (
 	railctx "github.com/tigerAgent/tigerAgent/internal/context"
 	"github.com/tigerAgent/tigerAgent/internal/llm"
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
+	admlog "github.com/tigerAgent/tigerAgent/internal/log"
 	"github.com/tigerAgent/tigerAgent/internal/message"
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
 	"github.com/tigerAgent/tigerAgent/internal/session"
@@ -553,6 +554,7 @@ stepLoop:
 		fold, canceledRunIDs := a.drainQueueForStep(call.SessionID)
 		a.publishCanceledQueueDrops(canceledRunIDs)
 		for _, queued := range fold {
+			emitFold(queued, call.Trace)
 			if _, createErr := a.createUserMessage(genCtx, queued); createErr != nil {
 				return nil, shouldSummarize, createErr
 			}
@@ -678,6 +680,7 @@ stepLoop:
 				slog.Debug("Loop guard summarize trigger",
 					"step", stepIdx+1, "committed", committedTokens,
 					"limit", limit, "cw", cw)
+				admlog.Emit(slog.LevelWarn, "context.guard", "context.guard.trip", "Context guard tripped", map[string]any{"committed": committedTokens, "limit": limit, "step": stepIdx + 1}, admlog.TraceFromContext(genCtx).With("step", stepIdx+1))
 				shouldSummarize = true
 				// Record how far this run got: Run's re-queue step uses it to
 				// tell a compaction that bought a usable work window from one
@@ -878,9 +881,13 @@ stepLoop:
 				anchoredInput = updatedSession.ContextTokens
 				prevRecall = recalledTokens
 				return a.messages.Update(genCtx, **currentAssistant)
-			},
-			Retry: func(err *llm.Error, delaySeconds float64) {
+			}, Retry: func(err *llm.Error, delaySeconds float64) {
 				slog.Warn("Provider request failed, retrying", "error", err.Message, "delay", delaySeconds)
+				admlog.Emit(slog.LevelWarn, "llm", "llm.retry", "Provider request retry", map[string]any{
+					"attempt": call.Trace.Attempt + 1, "model": modelID, "provider": largeModel.ModelCfg.Provider,
+					"status": err.StatusCode, "delay_ms": int64(delaySeconds * 1000),
+					"err": admlog.E(classifyProviderCode(err.StatusCode), err.Message),
+				}, admlog.TraceFromContext(stepCtx).With("step", stepIdx+1).With("model", modelID))
 			},
 		}
 
@@ -902,18 +909,12 @@ stepLoop:
 		// is the fastest way to spot the regression.
 		prefixSHA := shortDigest(toolsDigest, sysBuilder.String())
 
-		slog.Info("Loop step request",
-			"step", stepIdx+1, "model", modelID,
-			"est_input_tokens", submittedTokens,
-			"tool_tokens", toolTokens,
-			"sys_tokens", sysTokens,
-			"recall_tokens", recalledTokens,
-			"recall_computed_step", recallComputedStep+1,
-			"messages", len(stepMessages),
-			"tools", len(llmTools),
-			"max_output_tokens", derefMaxTokens(maxOutputTokens),
-			"nudges", len(nudges),
-			"prefix_sha", prefixSHA)
+		stepStart = time.Now()
+		admlog.Emit(slog.LevelInfo, "llm.step", "llm.step.request", "Loop step request", map[string]any{
+			"step": stepIdx + 1, "model": modelID, "est_input_tokens": submittedTokens,
+			"message_count": len(stepMessages), "tool_count": len(llmTools), "prefix_sha": prefixSHA,
+			"max_output_tokens": derefMaxTokens(maxOutputTokens), "tool_tokens": toolTokens, "sys_tokens": sysTokens,
+		}, admlog.TraceFromContext(stepCtx).With("step", stepIdx+1).With("model", modelID))
 
 		// Remember how many step results existed before this stream so we can
 		// detect a stream that completes without emitting a StepFinish (an empty
@@ -966,6 +967,7 @@ stepLoop:
 				break stepLoop
 			}
 			if errors.Is(err, llm.ErrStreamInterrupted) {
+				admlog.Emit(slog.LevelWarn, "llm.stream", "llm.stream.interrupted", "LLM stream interrupted", map[string]any{"attempt": call.Trace.Attempt + 1, "step": stepIdx + 1, "model": modelID, "err": admlog.E("provider_stream_interrupted", err.Error())}, admlog.TraceFromContext(stepCtx).With("step", stepIdx+1).With("model", modelID))
 				// The provider's SSE stream was cut mid-generation (idle timeout,
 				// connection reset, proxy drop) — not a model output problem. The
 				// dangling assistant message carries half-streamed content that
@@ -1062,6 +1064,9 @@ stepLoop:
 				}
 			}
 			for _, id := range dropped {
+				tc := pendingToolCalls[id]
+				tr := admlog.TraceFromContext(genCtx).With("step", stepIdx+1).With("tool_call", id)
+				finishRejectedTool(tr, tc.Name, "dropped_cap", len(tc.Input))
 				delete(pendingToolCalls, id)
 				delete(sanitizedToolCalls, id)
 			}
@@ -1175,16 +1180,15 @@ stepLoop:
 		for _, id := range stepToolCallOrder {
 			stepToolNames = append(stepToolNames, pendingToolCalls[id].Name)
 		}
-		slog.Info("Loop step response",
-			"step", stepIdx+1, "model", modelID,
-			"finish_reason", lastStep.Response.FinishReason,
-			"input_tokens", lastStep.Response.Usage.InputTokens,
-			"cache_read_tokens", lastStep.Response.Usage.CacheReadTokens,
-			"cache_hit_pct", cacheHitPercent(lastStep.Response.Usage),
-			"output_tokens", lastStep.Response.Usage.OutputTokens,
-			"text_bytes", stepText.Len(),
-			"tool_calls", len(stepToolCallOrder),
-			"tools_called", stepToolNames)
+		admlog.Emit(slog.LevelInfo, "llm.step", "llm.step.response", "Loop step response", map[string]any{
+			"step": stepIdx + 1, "model": modelID, "finish_reason": lastStep.Response.FinishReason,
+			"prompt_tokens": lastStep.Response.Usage.InputTokens + lastStep.Response.Usage.CacheReadTokens,
+			"input_tokens":  lastStep.Response.Usage.InputTokens, "cache_read_tokens": lastStep.Response.Usage.CacheReadTokens,
+			"cache_write_tokens": lastStep.Response.Usage.CacheCreationTokens, "cache_hit_pct": cacheHitPercent(lastStep.Response.Usage),
+			"output_tokens": lastStep.Response.Usage.OutputTokens, "reasoning_bytes": 0,
+			"text_bytes": stepText.Len(), "tool_calls": len(stepToolCallOrder), "tools_called": stepToolNames,
+			"dur_ms": time.Since(stepStart).Milliseconds(),
+		}, admlog.TraceFromContext(stepCtx).With("step", stepIdx+1).With("model", modelID))
 		// Decide how to handle this step's finish reason.
 		//
 		// A truncated generation (finish_reason="length") that ALSO produced
@@ -1458,6 +1462,12 @@ stepLoop:
 		for pos, rc := range resolvedCalls {
 			tc := rc.tc
 			if rc.tool == nil {
+				logTr := admlog.TraceFromContext(genCtx).With("step", stepIdx+1).With("tool_call", tc.ID)
+				reason := "not_found"
+				if sanitizedToolCalls[tc.ID] {
+					reason = "invalid_input"
+				}
+				finishRejectedTool(logTr, tc.Name, reason, len(tc.Input))
 				// A tool the model asked for is not in this session's
 				// catalogue. This is deterministic — retrying can never
 				// succeed (e.g. the catalogue dropped edit/write, or
@@ -1597,11 +1607,11 @@ stepLoop:
 			// database.
 			switch {
 			case durMs == 0:
-				logArgs = append(logArgs, "error_text", truncateRunes(resp.Content, 200))
+				logArgs = append(logArgs, "error_kind", "validation", "error_hash", admlog.Hash(resp.Content))
 			case tools.IsStaleReadError(resp.Content):
-				logArgs = append(logArgs, "error_kind", "stale_read", "error_text", truncateRunes(resp.Content, 200))
+				logArgs = append(logArgs, "error_kind", "stale_read", "error_hash", admlog.Hash(resp.Content))
 			case tools.IsMustReadError(resp.Content):
-				logArgs = append(logArgs, "error_kind", "must_read", "error_text", truncateRunes(resp.Content, 200))
+				logArgs = append(logArgs, "error_kind", "must_read", "error_hash", admlog.Hash(resp.Content))
 			}
 			if res.compressed {
 				logArgs = append(logArgs, "compressed", true, "raw_tokens", res.rawTokens)
@@ -1797,8 +1807,8 @@ const maxParallelToolCalls = 4
 // oversized-result compression, so that LLM round trip overlaps too — and
 // returns the outcome for ordered post-processing. It never touches shared
 // loop state.
-func (a *sessionAgent) executeToolCall(genCtx, stepCtx context.Context, stepIdx int, largeModel Model, rc resolvedToolCall) *toolExecResult {
-	res := &toolExecResult{}
+func (a *sessionAgent) executeToolCall(genCtx, stepCtx context.Context, stepIdx int, largeModel Model, rc resolvedToolCall) (res *toolExecResult) {
+	res = &toolExecResult{}
 	toolStart := time.Now()
 	toolCtx, toolCancel := context.WithTimeout(stepCtx, toolExecutionTimeout)
 	toolInput := string(rc.tc.Input)
@@ -1807,6 +1817,30 @@ func (a *sessionAgent) executeToolCall(genCtx, stepCtx context.Context, stepIdx 
 		// ("limit": "80"); the canonical tool decodes strict ints.
 		toolInput = normalizeAliasedInput(toolInput)
 	}
+	tr := admlog.TraceFromContext(stepCtx).With("step", stepIdx+1).With("tool_call", rc.tc.ID)
+	emitToolStart(tr, rc.toolName, len(toolInput))
+	finalizer := admlog.NewToolCallFinalizer(tr, rc.toolName)
+	slow := time.AfterFunc(30*time.Second, func() {
+		admlog.Emit(slog.LevelWarn, "tool.call", "tool.call.slow", "Tool call is slow", map[string]any{"tool": rc.toolName, "elapsed_ms": finalizer.Elapsed().Milliseconds(), "threshold_ms": 30000}, tr)
+	})
+	defer func() {
+		slow.Stop()
+		if rec := recover(); rec != nil {
+			res.runErr = fmt.Errorf("tool panic: %v", rec)
+			finalizer.EndTool("panic", map[string]any{"err": admlog.E("panic", "tool panicked")})
+			return
+		}
+		reason := "ok"
+		attrs := map[string]any{"result_tokens": approxTokenCount(res.resp.Content), "compressed": res.compressed}
+		if res.runErr != nil {
+			reason = toolFailureReason(res.runErr, stepCtx)
+			attrs["err"] = toolErrorCode(res.runErr)
+		} else if res.resp.IsError {
+			reason = "error"
+			attrs["err"] = admlog.E("tool_execution", "tool returned an error")
+		}
+		finalizer.EndTool(reason, attrs)
+	}()
 	resp, runErr := rc.tool.Run(toolCtx, fantasy.ToolCall{ID: rc.tc.ID, Name: rc.toolName, Input: toolInput})
 	toolCancel()
 	if runErr != nil {

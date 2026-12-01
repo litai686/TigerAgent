@@ -212,9 +212,17 @@ func ingestAttachments(
 		// 3) 分类引导（错误矩阵 #1 / #1b / 文本 / 图片）
 		switch {
 		case message.IsTextMime(att.MimeType):
-			hints = append(hints, fmt.Sprintf(
-				"- 附件 '%s'（%s，路径: %s）: 用 view 工具分段读取（可用 offset/limit 控制行范围），不要一次读完整个文件。",
-				name, mimeOrUnknown(att.MimeType), filepath.ToSlash(att.FilePath)))
+			if message.IsJSONLinesMime(att.MimeType) {
+				// view 按行读且单行上限 2000 字节（tools/view.go），JSONL 单条记录
+				// 常超长会被截断；按字段过滤/聚合必须走 jq，否则模型会把截断行当完整记录。
+				hints = append(hints, fmt.Sprintf(
+					"- 附件 '%s'（%s，路径: %s）: JSON Lines（每行一个 JSON）。单行可能超过 view 的 2000 字节/行上限，按字段过滤/统计请用 bash 内置 jq（如 jq -c 'select(.level==\"ERROR\")' 文件），不要用 view 全量读。",
+					name, mimeOrUnknown(att.MimeType), filepath.ToSlash(att.FilePath)))
+			} else {
+				hints = append(hints, fmt.Sprintf(
+					"- 附件 '%s'（%s，路径: %s）: 用 view 工具分段读取（可用 offset/limit 控制行范围），不要一次读完整个文件。",
+					name, mimeOrUnknown(att.MimeType), filepath.ToSlash(att.FilePath)))
+			}
 		case strings.HasPrefix(att.MimeType, "image/"):
 			// 服务端直调识别：图片不交给模型执行命令，由服务端调用多模态模型
 			// 识别后把文字描述注入 <system_info>。路径不可用时（纯路径附件引用了

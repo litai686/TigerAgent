@@ -739,7 +739,14 @@ func (s *ConfigStore) ReloadFromDisk(ctx context.Context) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.reloadFromDiskLocked(ctx)
+	start := time.Now()
+	err := s.reloadFromDiskLocked(ctx)
+	if err != nil {
+		slog.Error("Config reload failed", "evt", "config.error", "comp", "config", "stage", "reload", "err", err)
+	} else {
+		slog.Info("Config reloaded", "evt", "config.reload", "comp", "config", "ok", true, "agent_rebuilt", true, "dur_ms", time.Since(start).Milliseconds(), "fingerprint", configFingerprint(GlobalConfig()))
+	}
+	return err
 }
 
 // reloadFromDiskLocked performs the actual reload. Caller must hold writeMu.
