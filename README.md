@@ -86,6 +86,22 @@ WARNING: HTTP is unencrypted; bind loopback or use an external TLS tunnel.
 
 ### 4. 部署脚本
 
+Linux 服务器推荐用根目录的 `install.sh` 一键部署：按系统架构下载 GitHub 最新 Release、校验 sha256、安装为 `tiger.service`（立即启动 + 开机自启 + 崩溃自动拉起），并打印访问地址与 token；重复执行会自动检测最新版本，有更新才下载并重启：
+
+```bash
+bash install.sh        # 非 root 自动 sudo 提权
+sudo bash install.sh
+```
+
+| 变量 | 默认值 |
+| --- | --- |
+| `TIGER_VERSION` / `TIGER_FORCE` | `latest`（可指定版本）/ 强制重新下载 |
+| `TIGER_HOST` | `tcp://:6464`（全部网卡，远程可访问） |
+| `TIGER_INSTALL_DIR` / `TIGER_DATA_DIR` | `/usr/local/bin` / `/var/lib/tigerAgent` |
+| `TIGER_SERVICE_NAME` / `TIGER_SERVICE_USER` | `tiger`（即 `tiger.service`）/ sudo 调用者 |
+
+需要装到用户目录、不写系统级服务时用下面的脚本。
+
 `scripts/install-server.sh` 会按当前系统的 OS / 架构挑选 GitHub Releases 中最新的 `*_server` 产物，校验 sha256 后安装到 `~/.local/bin`，用 nohup 后台启动，并回显 Web UI 地址与 token；重复执行即升级：
 
 ```bash
@@ -103,7 +119,7 @@ TIGER_VERSION=0.0.8 TIGER_INSTALL_DIR=/opt/tiger TIGER_HOST=tcp://:6464 bash scr
 | `TIGER_DATA_DIR` | `${XDG_DATA_HOME:-$HOME/.local/share}/tigerAgent/data` |
 | `TIGER_NO_START` / `TIGER_DEBUG` / `TIGER_FORCE` | 只安装不启动 / `--debug` 启动 / 强制重装 |
 
-Linux 服务器要开机自启、崩溃自动拉起时使用 systemd 版本（仅 Linux）：
+需要用户级 systemd 单元（不写 `/etc`、不需要 root）时用：
 
 ```bash
 bash scripts/install-server-systemd.sh          # 用户级单元
@@ -227,7 +243,7 @@ node --check internal/server/webui/views/<改动的>.js    # 改前端后至少�
 | `internal/skills/builtin/` | 嵌入二进制的内置 skill |
 | `docs/` | 服务端 API、hooks、项目管理、云电脑等协议 / 设计文档 |
 | `.agents/skills/` | 仓库级 skill（`builtin-skills`、`shell-builtins`、`upstream-sync`） |
-| `scripts/` | 部署脚本（`install-server.sh`、`install-server-systemd.sh`）、发布镜像与辅助脚本 |
+| `scripts/`、`install.sh` | 部署脚本：根目录 `install.sh`（一键 systemd）、`scripts/install-server.sh`（nohup）、`scripts/install-server-systemd.sh`（用户级 / 系统级 systemd），以及发布镜像与辅助脚本 |
 | `.github/workflows/` | CI：多平台编译、测试与 Release 发布 |
 
 ## 文档导航

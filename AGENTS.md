@@ -27,7 +27,7 @@
 | shell 内置命令 | `internal/shell`（先加载 `.agents/skills/shell-builtins`） |
 | hooks | `internal/hooks`（说明见 `docs/hooks/README.md`） |
 | 行为 eval 定义 | `internal/eval` |
-| 服务端部署脚本 | `scripts/install-server.sh`（nohup）、`scripts/install-server-systemd.sh`（systemd，仅 Linux） |
+| 服务端部署脚本 | `install.sh`（根目录，一键 systemd）、`scripts/install-server.sh`（nohup）、`scripts/install-server-systemd.sh`（systemd，仅 Linux） |
 | 发布镜像 | `sync-release.sh`（源 `litai686/TigerAgent` → 目标 `litai686/tiger`，可重跑） |
 
 ## 硬规则
