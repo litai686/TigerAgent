@@ -4,7 +4,7 @@
 
 ## 概述
 
-- 传输：TCP + 纯 HTTP（默认 `http://127.0.0.1:6464`），只支持 `tcp://`。
+- 传输：TCP + 纯 HTTP（默认 `http://127.0.0.1:6464`）；`--host` 接受 `host:port` 或 `tcp://host:port`。
 - Web UI：`/app/`（`go:embed` 内嵌）；`GET /` 302 到 `/app/`；`GET /favicon.ico` 204。
 - 认证：`tiger_web` HttpOnly cookie；写请求需 `X-Requested-With: tigerAgent-web` 且同源。
 - 无 Bearer、连接串、TLS 证书管理、`/admin/`、Swagger。
@@ -90,5 +90,5 @@ SSE 响应头含 `Content-Type: text/event-stream`、`Cache-Control: no-cache`�
 ## 兼容性
 
 - `/v1/*` 不再接受 `Authorization: Bearer`；旧桌面客户端已停止发布。
-- `unix://` / `npipe://` 已删除，只接受 `tcp://`。
+- `unix://` / `npipe://` 已删除，只接受 TCP：`host:port` 或 `tcp://host:port`。
 - 无 `/v1/tls/info`、`/v1/docs/`、`/admin/*`。

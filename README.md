@@ -45,7 +45,7 @@ tigerAgent 服务端（Go 单二进制）
 模型（内置池、云端 API 或本机推理服务，OpenAI 兼容协议）
 ```
 
-服务端只支持 **tcp** 监听（默认 `tcp://127.0.0.1:6464`），以纯 HTTP 提供 Web UI 与 API。浏览器用启动日志打印的 token 登录，登录后使用 `tiger_web` HttpOnly cookie（SameSite=Strict，有效期 1 年）鉴权；写请求还需带 `X-Requested-With: tigerAgent-web`。服务端不提供桌面安装包、Admin 页面、Bearer 或连接串模式。
+服务端只支持 **tcp** 监听（默认 `tcp://127.0.0.1:6464`，`--host` 可直接写 `host:port` 或 `tcp://host:port`），以纯 HTTP 提供 Web UI 与 API。浏览器用启动日志打印的 token 登录，登录后使用 `tiger_web` HttpOnly cookie（SameSite=Strict，有效期 1 年）鉴权；写请求还需带 `X-Requested-With: tigerAgent-web`。服务端不提供桌面安装包、Admin 页面、Bearer 或连接串模式。
 
 远程访问建议只绑定可信内网，或在前置反向代理 / 隧道（WireGuard、Tailscale、Nginx 等）后面终止 TLS；服务端自身不管理证书。
 
@@ -60,7 +60,7 @@ tigerAgent 服务端（Go 单二进制）
 tigerAgent
 
 # 监听所有网卡（请配合防火墙 / VPN 使用；日志会打印首个非环回 IPv4）
-tigerAgent --host tcp://:6464
+tigerAgent --host :6464
 
 # 指定数据目录与调试日志
 tigerAgent --data-dir /path/to/data --debug
@@ -154,7 +154,7 @@ sudo bash scripts/install-server-systemd.sh     # 系统级单元
 
 | 参数 | 说明 |
 | --- | --- |
-| `--host tcp://host:port`（`-H`） | 监听地址（默认 `tcp://127.0.0.1:6464`，只接受 `tcp://`） |
+| `--host host:port`（`-H`） | 监听地址，`host:port` 或 `tcp://host:port` 均可（默认 `tcp://127.0.0.1:6464`） |
 | `--data-dir <path>`（`-D`） | 覆盖运行时数据目录（会话 / SQLite 等），默认基于工作目录的 `.tigerAgent` |
 | `--debug`（`-d`） | 调试日志（同时提高日志级别） |
 | `--rotate-token` | 作废旧 Web 登录 token、生成新 token 并打印后退出 |

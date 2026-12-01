@@ -18,18 +18,25 @@ import (
 // ErrServerClosed is returned when the server is closed.
 var ErrServerClosed = http.ErrServerClosed
 
-// ParseHostURL parses a host URL into a [url.URL]. Only tcp:// is supported.
+// ParseHostURL parses a host flag value into a [url.URL]. Both host:port and
+// tcp://host:port are accepted; the server only listens on TCP.
 func ParseHostURL(host string) (*url.URL, error) {
+	if host == "" {
+		return nil, fmt.Errorf("invalid host: empty")
+	}
 	proto, addr, ok := strings.Cut(host, "://")
 	if !ok {
-		return nil, fmt.Errorf("invalid host format: %s", host)
+		proto, addr = "tcp", host
 	}
 	if proto != "tcp" {
-		return nil, fmt.Errorf("unsupported host scheme %q: only tcp:// is supported", proto)
+		return nil, fmt.Errorf("unsupported host scheme %q: only host:port or tcp://host:port is supported", proto)
 	}
 	parsed, err := url.Parse("tcp://" + addr)
 	if err != nil {
 		return nil, fmt.Errorf("invalid tcp address: %v", err)
+	}
+	if parsed.Port() == "" {
+		return nil, fmt.Errorf("invalid tcp address %q: missing port", addr)
 	}
 	return &url.URL{Scheme: "tcp", Host: parsed.Host, Path: parsed.Path}, nil
 }

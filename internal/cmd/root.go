@@ -20,7 +20,7 @@ func init() {
 	rootCmd.PersistentFlags().StringP("cwd", "c", "", "Current working directory")
 	rootCmd.PersistentFlags().StringP("data-dir", "D", "", "Custom tigerAgent data directory")
 	rootCmd.PersistentFlags().BoolP("debug", "d", false, "Debug")
-	rootCmd.PersistentFlags().StringVarP(&serverHost, "host", "H", server.DefaultHost(), "Server host to listen on (tcp://host:port)")
+	rootCmd.PersistentFlags().StringVarP(&serverHost, "host", "H", server.DefaultHost(), "Server host to listen on (host:port or tcp://host:port)")
 	rootCmd.Flags().BoolP("help", "h", false, "Help")
 
 	rootCmd.Flags().Bool("rotate-token", false, "Rotate the web login token and print the new token")
@@ -36,7 +36,7 @@ var rootCmd = &cobra.Command{
 tigerAgent
 
 # Start the server on an explicit TCP host
-tigerAgent --host tcp://127.0.0.1:18471
+tigerAgent --host 127.0.0.1:18471
 
 # Rotate the web login token
 tigerAgent --rotate-token
