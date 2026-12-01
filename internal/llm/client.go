@@ -24,8 +24,15 @@ import (
 
 // Default values for the client.
 const (
-	defaultMaxRetries  = 3
-	defaultIdleTimeout = 5 * time.Minute
+	defaultMaxRetries = 3
+	// defaultIdleTimeout is the maximum gap between consecutive SSE chunks.
+	// Local models loading a 40k+ context can stay silent for several minutes
+	// before the first token, so a short idle timeout aborts healthy turns with
+	// a misleading "stream idle timeout" error. 10 minutes is generous enough
+	// for that prompt-processing phase while still bounding a truly dead
+	// connection. Providers can override it via WithTimeout (or disable it with
+	// a non-positive duration).
+	defaultIdleTimeout = 10 * time.Minute
 	defaultAPIPath     = "/chat/completions"
 )
 
@@ -104,6 +111,11 @@ func WithMaxRetries(n int) Option { return func(c *Client) { c.maxRetries = n } 
 // producing tokens) is aborted after this duration, while a slow but active
 // stream may run for any length of time. Pass <=0 to disable the idle timeout.
 func WithTimeout(d time.Duration) Option { return func(c *Client) { c.timeout = d } }
+
+// IdleTimeout returns the configured idle timeout. It is primarily useful for
+// callers that build a Client from Options and want to confirm the effective
+// value (e.g. after translating a provider config field).
+func (c *Client) IdleTimeout() time.Duration { return c.timeout }
 
 // needsOpenCodeSession reports whether requests to rawURL should carry the
 // x-opencode-session header. The header is required by opencode's gateway

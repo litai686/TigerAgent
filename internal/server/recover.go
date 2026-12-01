@@ -55,3 +55,14 @@ func (rrw *recoverResponseWriter) Write(b []byte) (int, error) {
 func (rrw *recoverResponseWriter) Unwrap() http.ResponseWriter {
 	return rrw.ResponseWriter
 }
+
+// Flush forwards to the underlying writer so streaming handlers keep working
+// through this wrapper. Without it the type assertion in
+// loggingResponseWriter.Flush fails (this struct does not satisfy
+// http.Flusher) and SSE headers/events stay buffered in the http server until
+// its 4 KiB buffer fills, leaving EventSource clients stuck in "connecting".
+func (rrw *recoverResponseWriter) Flush() {
+	if f, ok := rrw.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}

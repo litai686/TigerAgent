@@ -89,8 +89,12 @@ func (w *loggingResponseWriter) Flush() {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
+	// Walk the wrapper chain via Unwrap instead of a direct type assertion:
+	// an intermediate middleware wrapper that embeds http.ResponseWriter
+	// without forwarding Flush used to make this a silent no-op, which
+	// buffered SSE headers and events for hours.
+	if err := http.NewResponseController(w.ResponseWriter).Flush(); err != nil {
+		return
 	}
 }
 func (w *loggingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {

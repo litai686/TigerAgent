@@ -1000,6 +1000,14 @@ func (c *coordinator) llmClientOpts(providerCfg config.ProviderConfig) []llm.Opt
 	if len(providerCfg.ExtraBody) > 0 {
 		opts = append(opts, llm.WithExtraBody(providerCfg.ExtraBody))
 	}
+	if providerCfg.IdleTimeoutSeconds != nil {
+		// Seconds -> duration. 0 means "use the client default" (do not pass
+		// WithTimeout at all); a negative value disables the idle timeout.
+		secs := *providerCfg.IdleTimeoutSeconds
+		if secs != 0 {
+			opts = append(opts, llm.WithTimeout(time.Duration(secs)*time.Second))
+		}
+	}
 	return opts
 }
 

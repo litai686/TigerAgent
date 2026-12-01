@@ -608,6 +608,11 @@
           "type": "boolean",
           "description": "Flat-rate mode for this provider"
         },
+        "idle_timeout_seconds": {
+          "type": "integer",
+          "description": "Max seconds between stream chunks before aborting; 0 uses default (600s), negative disables",
+          "default": 600
+        },
         "discover_models": {
           "type": "boolean",
           "description": "Auto-discover models from /v1/models endpoint. When true with existing models they are merged (yours win)",

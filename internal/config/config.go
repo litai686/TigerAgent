@@ -127,6 +127,12 @@ type ProviderConfig struct {
 	// Skip cost accumulation for this provider when using subscription or flat rate billing.
 	FlatRate bool `json:"flat_rate,omitempty" jsonschema:"description=Flat-rate mode for this provider"`
 
+	// IdleTimeoutSeconds bounds how long a streaming response may go without a
+	// new chunk before it is aborted. Local models loading a large context can
+	// stay silent for several minutes before the first token; 0 uses the
+	// package default (10 minutes), a negative value disables the idle timeout.
+	IdleTimeoutSeconds *int `json:"idle_timeout_seconds,omitempty" jsonschema:"description=Max seconds between stream chunks before aborting; 0 uses default (600s), negative disables,default=600,example=900,example=-1"`
+
 	// AutoDiscoverModels controls model discovery via /v1/models endpoint.
 	// When Models is empty and this is nil or true, tigerAgent auto-discovers
 	// models. When true and Models is non-empty, discovered models are
