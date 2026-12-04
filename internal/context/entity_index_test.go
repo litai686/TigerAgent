@@ -53,6 +53,22 @@ func TestEntityNgramIndex_RanksEntityOverNoise(t *testing.T) {
 	require.Equal(t, "a", ranked[0].Entry.ID, "entity-bearing entry must outrank noise")
 }
 
+// TestEntityNgramIndex_ReAddReplacesDocument: hydration retries and repeated
+// archives can Add the same entry twice; the entity index must keep a single
+// document and a single df increment, matching NgramIndex's upsert.
+func TestEntityNgramIndex_ReAddReplacesDocument(t *testing.T) {
+	e := Entry{ID: "dup", SessionID: "s", Text: "fix panic in internal/audit/trace_id.go TraceID returned nil"}
+	ix := NewEntityNgramIndex()
+	ix.Add(e)
+	ix.Add(e)
+
+	require.Len(t, ix.docs, 1, "re-add must replace, not append")
+	require.Equal(t, 1, ix.df["traceid"], "df must not double-count a re-added document")
+	ranked := ix.RankedSearch("s", "TraceID internal/audit/trace_id.go", 10)
+	require.Len(t, ranked, 1, "re-added entry must not surface twice")
+	require.Equal(t, "dup", ranked[0].Entry.ID)
+}
+
 // TestEntityNgramIndex_FusedWithNgramKeepsCJK confirms the n-gram fallback
 // still indexes CJK so Chinese-only queries are not lost when there is no
 // entity match.

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"strings"
@@ -954,7 +955,11 @@ func newContextManager(dataDir string, projectStore *railctx.ProjectStore) *rail
 				"dir", dataDir, "error", err)
 		}
 	}
-	mgr := railctx.NewManagerWithStore(store)
+	// Every agent built for the same data directory hydrates the same rail3
+	// archive; share one copy of the retrieval indexes instead of paying
+	// tens of megabytes per agent (the task sub-agent is rebuilt on every
+	// config revision).
+	mgr := railctx.NewManagerWithStoreKey(store, sharedIndexKey(dataDir))
 	// Cross-session project memory tier: durable constraints/decisions that
 	// survive session boundaries. Coordinators pass one shared store to every
 	// agent; direct callers fall back to a standalone store.
@@ -963,6 +968,19 @@ func newContextManager(dataDir string, projectStore *railctx.ProjectStore) *rail
 	}
 	mgr.Project = projectStore
 	return mgr
+}
+
+// sharedIndexKey scopes the shared Rail 3 retrieval indexes to one data
+// directory. An empty directory means in-memory only: those managers keep
+// private indexes so unrelated agents never leak recall into each other.
+func sharedIndexKey(dataDir string) string {
+	if dataDir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		return abs
+	}
+	return dataDir
 }
 
 // buildContextManager constructs the context manager and runs a best-effort
@@ -2420,7 +2438,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	var totalUsage fantasy.Usage
 	basePrompt := buildSummaryPrompt(currentSession.Todos)
 	if len(ancientMsgs) > 0 {
-		ancientInstruction := basePrompt + "\n\nThis is the OLDEST conversation history. Compress aggressively: keep only durable facts — decisions made, files changed, errors and their fixes, and any still-open tasks. Drop scaffolding and redundant detail."
+		ancientInstruction := basePrompt + "\n\nThis is the OLDEST conversation history. Compress aggressively: keep only what the six sections ask for — exact paths and commands, verbatim error text, files changed, dead ends, and the next step. Drop scaffolding and redundant detail."
 		if sErr := a.summarizeInto(genCtx, &summaryMessage, ancientMsgs, tierOldRatio, summaryMax, ancientInstruction, &totalUsage); sErr != nil {
 			if errors.Is(sErr, context.Canceled) {
 				deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
@@ -2435,7 +2453,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 		_ = a.messages.Update(genCtx, summaryMessage)
 	}
 	if len(midMsgs) > 0 {
-		midInstruction := basePrompt + "\n\nThis is the MORE RECENT history, just before the current turn. Compress lightly: preserve specifics the agent needs to continue — exact file paths, function/identifier names, pending steps, and the last action it was performing."
+		midInstruction := basePrompt + "\n\nThis is the MORE RECENT history, just before the current turn. Compress lightly: preserve specifics the agent needs to continue — exact file paths, commands, error text, identifiers, pending steps, and the last action it was performing."
 		if sErr := a.summarizeInto(genCtx, &summaryMessage, midMsgs, tierRecentRatio, summaryMax, midInstruction, &totalUsage); sErr != nil {
 			if errors.Is(sErr, context.Canceled) {
 				deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
@@ -2844,9 +2862,10 @@ func (a *sessionAgent) summarizeInto(
 	}
 	stepMessages = append(stepMessages, llm.Message{Role: llm.RoleSystem, RawText: systemText})
 	stepMessages = append(stepMessages, llmMsgs...)
-	stepMessages = append(stepMessages, llm.Message{Role: llm.RoleUser, RawText: userPrompt})
 
-	// Token budget of this tier.
+	// Token budget of this tier. The length hint derives from it so a large
+	// window can use the room it actually affords instead of a fixed cap sized
+	// for small windows.
 	var subsetTokens int64
 	for _, m := range subset {
 		subsetTokens += messageTokenCount(m)
@@ -2858,18 +2877,27 @@ func (a *sessionAgent) summarizeInto(
 	if summaryTarget < 512 {
 		summaryTarget = 512
 	}
+	stepMessages = append(stepMessages, llm.Message{Role: llm.RoleUser, RawText: userPrompt + summaryLengthHint(summaryTarget)})
 	req := &llm.Request{
 		Model:     largeModel.ModelCfg.Model,
 		Messages:  stepMessages,
 		MaxTokens: &summaryTarget,
-		Thinking:  effectiveThinking(largeModel),
+		// Summarization does not need chain-of-thought: reasoning tokens are
+		// billed against MaxTokens and can cut the six-section digest mid-way
+		// (the last sections, including 下一步, are lost). Disable reasoning the
+		// same way decision turns do; the llm client probes both spellings and
+		// caches whichever one the provider accepts.
+		ReasoningEffort: "none",
 	}
+	var wroteOutput bool
 	handlers := llm.Handlers{
 		ReasoningDelta: func(_ string, text string) error {
+			wroteOutput = true
 			summaryMessage.AppendReasoningContent(text)
 			return a.messages.Update(ctx, *summaryMessage)
 		},
 		TextDelta: func(_ string, text string) error {
+			wroteOutput = true
 			summaryMessage.AppendContent(text)
 			return a.messages.Update(ctx, *summaryMessage)
 		},
@@ -2880,7 +2908,39 @@ func (a *sessionAgent) summarizeInto(
 			return nil
 		},
 	}
-	return client.Stream(ctx, req, handlers)
+	err := client.Stream(ctx, req, handlers)
+	if err != nil && !wroteOutput && llm.ThinkingModeUnsupported(err) {
+		// The provider refuses every "stop reasoning" spelling. Fall back to
+		// the previous behaviour (parameter omitted) instead of failing the
+		// compaction: the six-section contract still applies to the output.
+		slog.Warn("Agent: summarizer cannot disable reasoning; retrying without the parameter",
+			"session", summaryMessage.SessionID, "error", err)
+		req.ReasoningEffort = ""
+		err = client.Stream(ctx, req, handlers)
+	}
+	return err
+}
+
+// summaryLengthHint renders the length budget for one summary tier. A fixed
+// cap (previously ~600 tokens in summary.md) under-used the room a large
+// window affords: at a 600k context the per-tier cap is 6144 tokens, so the
+// digest legitimately may need a few thousand tokens to keep the paths,
+// commands and errors of a much larger history. 80% of the hard MaxTokens
+// leaves headroom for tokenizer differences; the 600-token floor preserves the
+// brevity that keeps small tiers from truncating mid-section.
+func summaryLengthHint(summaryTarget int64) string {
+	budget := summaryTarget * 4 / 5
+	if budget < 600 {
+		budget = 600
+	}
+	maxItems := int(budget / 250)
+	if maxItems < 6 {
+		maxItems = 6
+	}
+	if maxItems > 12 {
+		maxItems = 12
+	}
+	return fmt.Sprintf("\n\n篇幅：全文尽量不超过约 %d tokens；每节最多 %d 条，每条一行，宁短勿长，但必须保住路径、命令和报错原文。", budget, maxItems)
 }
 
 func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall) (message.Message, error) {
@@ -3989,19 +4049,13 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 
 func buildSummaryPrompt(todos []session.Todo) string {
 	var sb strings.Builder
-	sb.WriteString("Provide a concise summary of our conversation above. " +
-		"Preserve the following verbatim so the resumed session does not lose context: " +
-		"decisions made and their rationale, file paths created or edited, exact error messages encountered, " +
-		"unfinished tasks and open questions, and key API signatures or identifiers. " +
-		"Drop verbose tool output, full file contents, and redundant prose. " +
-		"Most important items must come first.")
+	sb.WriteString("把上面的对话压缩成摘要。只输出要求的 6 个小节（1 目标、2 已确认、3 改动、4 检查、5 死路、6 下一步），" +
+		"不要新增其他小节，也不要写开场白。路径、命令、报错原文必须逐字保留。")
 	if len(todos) > 0 {
-		sb.WriteString("\n\n## Current Todo List\n\n")
+		sb.WriteString("\n\n当前待办（并入「6. 下一步」，保留各自状态，并要求接力者继续用 `todos` 工具跟踪）：\n")
 		for _, t := range todos {
 			fmt.Fprintf(&sb, "- [%s] %s\n", t.Status, t.Content)
 		}
-		sb.WriteString("\nInclude these tasks and their statuses in your summary. ")
-		sb.WriteString("Instruct the resuming assistant to use the `todos` tool to continue tracking progress on these tasks.")
 	}
 	return sb.String()
 }

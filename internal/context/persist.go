@@ -27,6 +27,11 @@ type StoredEntry struct {
 type EntryStore interface {
 	Save(e Entry, vec []float32)
 	LoadAll(sessionID string) []StoredEntry
+	// LoadAllErr is LoadAll with a failure signal: it distinguishes "the
+	// archive is empty" from "the read failed". Hydration of the shared Rail 3
+	// index must not treat a transient read error as an empty archive, or
+	// recall stays empty for the rest of the workspace's life.
+	LoadAllErr(sessionID string) ([]StoredEntry, error)
 	// LoadByTurns returns the archived entries of one session whose
 	// session-global #N is in turns. Order is not guaranteed; callers sort.
 	// Used by range/expand recall to fetch exactly the entries a summary
@@ -124,6 +129,18 @@ func (s *SQLiteStore) Save(e Entry, vec []float32) {
 // to re-hydrate the in-memory index; Search filters by session at query time.
 // A missing or corrupt row is skipped, never fatal.
 func (s *SQLiteStore) LoadAll(sessionID string) []StoredEntry {
+	entries, err := s.LoadAllErr(sessionID)
+	if err != nil {
+		slog.Warn("rail3: failed to query archived entries", "session", sessionID, "error", err)
+	}
+	return entries
+}
+
+// LoadAllErr is LoadAll with the query error surfaced instead of logged, so
+// the shared-index hydration can retry a transient failure instead of marking
+// the index permanently empty. rows.Err (a partial read) still yields the rows
+// read so far together with the error.
+func (s *SQLiteStore) LoadAllErr(sessionID string) ([]StoredEntry, error) {
 	var rows *sql.Rows
 	var err error
 	if sessionID == "" {
@@ -136,8 +153,7 @@ func (s *SQLiteStore) LoadAll(sessionID string) []StoredEntry {
 			 FROM rail3_entries WHERE session_id = ? ORDER BY turn ASC`, sessionID)
 	}
 	if err != nil {
-		slog.Warn("rail3: failed to query archived entries", "session", sessionID, "error", err)
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	out := make([]StoredEntry, 0)
@@ -153,11 +169,9 @@ func (s *SQLiteStore) LoadAll(sessionID string) []StoredEntry {
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
-		// Best-effort: return what was read, but leave a trace so a
-		// mid-iteration failure (truncated rehydrate) is not invisible.
-		slog.Warn("rail3: archived entry iteration ended early", "session", sessionID, "error", err)
+		return out, err
 	}
-	return out
+	return out, nil
 }
 
 // LoadByTurns returns the archived entries matching the given #N indices of

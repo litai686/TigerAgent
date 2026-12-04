@@ -26,6 +26,12 @@ import (
 type EntityNgramIndex struct {
 	mu   sync.RWMutex
 	docs []entityDoc
+	// positions maps Entry ID+session to its slot in docs so re-adding an
+	// entry replaces it instead of appending a duplicate, matching
+	// NgramIndex. A hydration retry can replay an entry that was added while
+	// the archive read was failing; without this the entity list and the df
+	// table would double-count it.
+	positions map[string]int
 	// df is the document frequency of every indexed token (across both the
 	// entity and n-gram maps) so IDF can be computed in O(1) per query token.
 	df map[string]int
@@ -51,7 +57,7 @@ var (
 
 // NewEntityNgramIndex returns an empty entity-aware index.
 func NewEntityNgramIndex() *EntityNgramIndex {
-	return &EntityNgramIndex{df: make(map[string]int)}
+	return &EntityNgramIndex{positions: make(map[string]int), df: make(map[string]int)}
 }
 
 // extractEntities pulls significant code entities from text. It reuses the
@@ -177,7 +183,9 @@ func splitIdentifier(s string) []string {
 }
 
 // Add archives an entry: its entities and n-grams are indexed and the global
-// document frequency table is updated once per unique token.
+// document frequency table is updated once per unique token. Re-adding an entry
+// with the same ID and session replaces the previous document, exactly like
+// NgramIndex, so a hydration retry cannot leave a duplicate behind.
 func (ix *EntityNgramIndex) Add(e Entry) {
 	ent := extractEntities(e.Text)
 	ng := tokenizeNgram(e.Text)
@@ -189,22 +197,68 @@ func (ix *EntityNgramIndex) Add(e Entry) {
 	for _, t := range ng {
 		ngMap[t]++
 	}
+	doc := entityDoc{Entry: e, Ent: entMap, Ngrams: ngMap}
+	key := e.ID + "\x00" + e.SessionID
 	ix.mu.Lock()
-	seen := make(map[string]bool, len(entMap)+len(ngMap))
-	for t := range entMap {
-		if !seen[t] {
-			seen[t] = true
-			ix.df[t]++
-		}
+	defer ix.mu.Unlock()
+	if ix.df == nil {
+		ix.df = make(map[string]int)
 	}
-	for t := range ngMap {
-		if !seen[t] {
-			seen[t] = true
-			ix.df[t]++
-		}
+	if ix.positions == nil {
+		ix.positions = make(map[string]int)
 	}
-	ix.docs = append(ix.docs, entityDoc{Entry: e, Ent: entMap, Ngrams: ngMap})
-	ix.mu.Unlock()
+	if i, ok := ix.positions[key]; ok {
+		ix.dropDFLocked(ix.docs[i])
+		ix.docs[i] = doc
+		ix.addDFLocked(doc)
+		return
+	}
+	ix.positions[key] = len(ix.docs)
+	ix.addDFLocked(doc)
+	ix.docs = append(ix.docs, doc)
+}
+
+// addDFLocked raises the document frequency once per unique token of doc.
+// Callers must hold ix.mu.
+func (ix *EntityNgramIndex) addDFLocked(d entityDoc) {
+	seen := make(map[string]struct{}, len(d.Ent)+len(d.Ngrams))
+	for t := range d.Ent {
+		if _, ok := seen[t]; ok {
+			continue
+		}
+		seen[t] = struct{}{}
+		ix.df[t]++
+	}
+	for t := range d.Ngrams {
+		if _, ok := seen[t]; ok {
+			continue
+		}
+		seen[t] = struct{}{}
+		ix.df[t]++
+	}
+}
+
+// dropDFLocked undoes one addDFLocked for a document that is being replaced.
+// Callers must hold ix.mu.
+func (ix *EntityNgramIndex) dropDFLocked(d entityDoc) {
+	seen := make(map[string]struct{}, len(d.Ent)+len(d.Ngrams))
+	drop := func(t string) {
+		if _, ok := seen[t]; ok {
+			return
+		}
+		seen[t] = struct{}{}
+		if ix.df[t] > 1 {
+			ix.df[t]--
+			return
+		}
+		delete(ix.df, t)
+	}
+	for t := range d.Ent {
+		drop(t)
+	}
+	for t := range d.Ngrams {
+		drop(t)
+	}
 }
 
 // AddPrecomputed is identical to Add for the entity index: it keeps no vectors.

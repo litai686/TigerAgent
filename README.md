@@ -22,7 +22,7 @@ Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、�
 - **内置工具集**：`bash`、`view` / `edit` / `multiedit` / `write`、`grep` / `glob` / `ls`、`todos`、`job_output` / `job_kill`、`fetch` / `web_fetch` / `web_search` / `agentic_fetch` / `download`、`sourcegraph`、`agent`（子代理）、`recall`、MCP 资源工具、`tigerAgent_info` / `tigerAgent_logs`；MCP 工具按配置动态追加。
 - **Skills 按需加载**：内置 skill（`git-commit`、`jq`、`tigerAgent-config`、`tigerAgent-hooks`）嵌入二进制分发，仓库级 skill 放在 `.agents/skills/`；Web「技能」页支持技能商店安装与 zip 上传。
 - **MCP 直连**：接入任意 MCP 服务器，工具 JSON Schema 原样透传（`$ref` 与组合关键字不丢），并可读取 MCP 资源。
-- **长上下文不崩**：自动压缩（按上下文窗口取 62% / 70% 阈值）+ 代码生成的 `[Session Facts]` 事实块 + 归档编号 `#N`，需要细节时用 `recall` 取回。
+- **长上下文不崩**：自动压缩（按上下文窗口取 62% / 70% 阈值）+ 压缩摘要固定六小节（目标 / 已确认 / 改动 / 检查 / 死路 / 下一步，篇幅按档位预算动态给出）+ 代码生成的 `[Session Facts]` 事实块 + 归档编号 `#N`，需要细节时用 `recall` 取回。
 - **每轮可撤销**：git 工作树中每轮开始前保存快照；跨轮撤销保留最近 `undo_checkpoints`（默认 10）轮，撤销会删除该轮消息并把文件回退到本轮开始前。
 - **多会话并行**：默认关闭；开启后同一工作目录最多 3 个会话并行，进程级文件写锁 + 读后写守卫。
 - **模型自由**：单一 ActiveModel 驱动全部 Agent 工作，另有可选视觉模型为纯文本模型转述图片；支持推理强度与 thinking 开关；PDF 自动按页分批发送。

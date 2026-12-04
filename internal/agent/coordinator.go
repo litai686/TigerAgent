@@ -163,10 +163,18 @@ type coordinator struct {
 	// context manager), which dominated the per-run UpdateModels rebuild.
 	// The cache is invalidated by the config revision: any published config
 	// snapshot (model change, skills reload, /config/set) rebuilds it.
-	taskToolMu    sync.Mutex
-	taskTool      fantasy.AgentTool
-	taskToolRev   uint64
-	taskToolBuilt bool
+	// taskAgent is the agent behind the cached tool, so a rebuild can retire
+	// the previous one instead of keeping every revision's agent alive until
+	// the workspace closes. taskToolBuildMu serializes builds: buildTools runs
+	// on every turn and concurrent sessions can miss the revision cache
+	// together, which without it would build (and retire) two sub-agents for
+	// the same revision.
+	taskToolMu      sync.Mutex
+	taskTool        fantasy.AgentTool
+	taskAgent       *taskToolAgent
+	taskToolRev     uint64
+	taskToolBuilt   bool
+	taskToolBuildMu sync.Mutex
 
 	// apiKeyRefreshMu serializes refreshApiKeyTemplate's read-modify-write
 	// of the shared provider config so concurrent 401 retries cannot lose

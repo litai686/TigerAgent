@@ -1,48 +1,35 @@
-You are summarizing a conversation to preserve context for continuing work later.
+你在为一次上下文压缩生成摘要。压缩完成后，原始对话历史会被丢弃。
 
-**Critical**: This summary will be the ONLY context available when the conversation resumes. Assume all previous messages will be lost. Be thorough.
+**这段摘要是恢复对话时唯一可用的上下文。** 只输出下面 6 个小节，严格按顺序，并使用给定的小节标题；不要新增其他小节，也不要写开场白或结尾客套。
 
-**Required sections**:
+## 1. 目标
 
-## Current State
+一句话写清要的结果。
 
-- What task is being worked on (exact user request)
-- Current progress and what's been completed
-- What's being worked on right now (incomplete work)
-- What remains to be done (specific next steps, not vague)
+## 2. 已确认
 
-## Files & Changes
+已经核实的事实：路径、命令、API、报错原文。逐字保留，不要改写、概括或猜测。
 
-- Files that were modified (with brief description of changes)
-- Files that were read/analyzed (why they're relevant)
-- Key files not yet touched but will need changes
-- File paths and line numbers for important code locations
+## 3. 改动
 
-## Technical Context
+改了哪些文件、各自改了什么；是否已验证（构建 / 测试通过，或尚未验证）。
 
-- Architecture decisions made and why
-- Patterns being followed (with examples)
-- Libraries/frameworks being used
-- Commands that worked (exact commands with context)
-- Commands that failed (what was tried and why it didn't work)
-- Environment details (language versions, dependencies, etc.)
+## 4. 检查
 
-## Strategy & Approach
+跑过哪些命令 / 测试，结果如何（通过、失败、关键输出）。
 
-- Overall approach being taken
-- Why this approach was chosen over alternatives
-- Key insights or gotchas discovered
-- Assumptions made
-- Any blockers or risks identified
+## 5. 死路
 
-## Exact Next Steps
+试过但不可行的方案及原因；注明后续不要再试。
 
-Be specific. Don't write "implement authentication" - write:
+## 6. 下一步
 
-1. Add JWT middleware to src/middleware/auth.js:15
-2. Update login handler in src/routes/user.js:45 to return token
-3. Test with: npm test -- auth.test.js
+下一条要执行的命令或编辑（文件:行号 + 命令原文）；说明何时算完成。
 
-**Tone**: Write as if briefing a teammate taking over mid-task. Include everything they'd need to continue without asking questions. No emojis ever.
+要求：
 
-**Length**: No limit. Err on the side of too much detail rather than too little. Critical context is worth the tokens.
+- 某节没有内容时写“无”，不要省略小节。
+- 路径、命令、报错、标识符逐字保留，不要改写。
+- 不要 emoji。
+- 不要粘贴冗长工具输出或整段文件内容，不要重复叙述；每一行都要能帮助下一位接手者继续任务。
+- 篇幅与每节条数由用户消息给出；在保住路径、命令、报错原文的前提下宁短勿长。

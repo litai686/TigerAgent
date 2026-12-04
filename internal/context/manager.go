@@ -92,45 +92,63 @@ type Manager struct {
 	turnMax    map[string]int
 	turnReady  map[string]bool
 	memEntries map[string]map[int]Entry
+	// indexSet is the Rail 3 retrieval state this manager reads and writes
+	// (see NewManagerWithStoreKey). Always non-nil; registered process-wide
+	// for managers sharing a data directory, private otherwise. Hydration
+	// from the store is lazy — see ensureIndexesLoaded.
+	indexSet *sharedIndexSet
+	// indexRelease drops this manager's reference to a shared index set
+	// (nil for private sets). Guarded by indexReleaseOnce so Close stays
+	// idempotent.
+	indexRelease     func()
+	indexReleaseOnce sync.Once
 }
 
 // NewManagerWithStore returns a manager wired with the default offline
-// components and, when store is non-nil, re-hydrates the in-memory index from
-// previously persisted history (across all sessions; Search filters by
-// sessionID). Rail 3 uses the CJK-aware NgramIndex so Chinese recall works
-// without an embedding model.
+// components. Rail 3 uses the CJK-aware NgramIndex so Chinese recall works
+// without an embedding model. The index is hydrated from store lazily, on the
+// first recall or compaction (see ensureIndexesLoaded).
+//
+// Indexes are private to this manager. Callers that build several managers for
+// the same data directory (the coder agent and the task sub-agent of a
+// coordinator) should use NewManagerWithStoreKey so they share one copy.
 func NewManagerWithStore(store EntryStore) *Manager {
+	return newManager(store, "")
+}
+
+// NewManagerWithStoreKey builds a manager whose Rail 3 indexes are shared by
+// every manager using the same indexKey (the data directory). Hydration is
+// lazy: the first manager to recall or compact loads the archive once, and
+// every later manager reuses that index without paying for its own copy.
+func NewManagerWithStoreKey(store EntryStore, indexKey string) *Manager {
+	return newManager(store, indexKey)
+}
+
+func newManager(store EntryStore, indexKey string) *Manager {
 	m := &Manager{
-		anchors:     make(map[string]*AnchorStore),
-		Index:       NewNgramIndex(),
-		EntityIndex: NewEntityNgramIndex(),
-		States:      NewStateStore(),
-		Extractor:   RuleExtractor{},
-		Store:       store,
-		facts:       make(map[string]*FactLedger),
-		turnUsed:    make(map[string]map[int]bool),
-		turnMax:     make(map[string]int),
-		turnReady:   make(map[string]bool),
-		memEntries:  make(map[string]map[int]Entry),
+		anchors:    make(map[string]*AnchorStore),
+		States:     NewStateStore(),
+		Extractor:  RuleExtractor{},
+		Store:      store,
+		facts:      make(map[string]*FactLedger),
+		turnUsed:   make(map[string]map[int]bool),
+		turnMax:    make(map[string]int),
+		turnReady:  make(map[string]bool),
+		memEntries: make(map[string]map[int]Entry),
 		// Deterministic facts are on by default: they are code-extracted
 		// (never model-written) and bounded, so the failure mode of a bad
 		// guess is "a few extra lines in the summary".
 		FactBlock: true,
 	}
-	if store != nil {
-		for _, se := range store.LoadAll("") {
-			m.Index.AddPrecomputed(se.Entry, se.Vec)
-			if m.EntityIndex != nil {
-				m.EntityIndex.AddPrecomputed(se.Entry, se.Vec)
-			}
-			if se.Entry.Turn >= 0 {
-				// Seed the used-index set but leave the session "not ready":
-				// a later BackfillTurns must still be able to rewrite these
-				// legacy slice-local turns before numbering continues.
-				m.markTurnLocked(se.SessionID, se.Entry.Turn)
-			}
-		}
+	if indexKey != "" && store != nil {
+		set := acquireSharedIndexes(indexKey)
+		m.indexSet = set
+		m.indexRelease = func() { set.release(indexKey) }
+	} else {
+		m.indexSet = newIndexSet()
 	}
+	m.Index = m.indexSet.kw
+	m.EntityIndex = m.indexSet.ent
 	return m
 }
 
@@ -138,6 +156,25 @@ func NewManagerWithStore(store EntryStore) *Manager {
 // NewManagerWithStore when a data directory is available so history persists.
 func NewManager() *Manager {
 	return NewManagerWithStore(nil)
+}
+
+// ensureIndexesLoaded hydrates this manager's Rail 3 index from the store on
+// first use. Construction stays cheap so an idle workspace (or a background
+// one) never pays tens of megabytes for an archive it is not recalling from.
+func (m *Manager) ensureIndexesLoaded() {
+	if m.indexSet != nil {
+		m.indexSet.ensureLoaded(m.Store)
+	}
+}
+
+// addIndexed archives e into the retrieval indexes. The durable store is
+// written by the caller.
+func (m *Manager) addIndexed(e Entry) {
+	m.ensureIndexesLoaded()
+	m.Index.Add(e)
+	if m.EntityIndex != nil {
+		m.EntityIndex.Add(e)
+	}
 }
 
 // AnchorsFor returns the Rail 0 anchor store for sessionID, creating it on
@@ -262,10 +299,7 @@ func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, bu
 			Turn:      -1,
 			CreatedAt: createdAt,
 		}
-		m.Index.Add(e)
-		if m.EntityIndex != nil {
-			m.EntityIndex.Add(e)
-		}
+		m.addIndexed(e)
 		if m.Store != nil {
 			m.Store.Save(e, nil)
 		}
@@ -306,10 +340,7 @@ func (m *Manager) CompactWithBudget(sessionID string, msgs []message.Message, bu
 			Turn:      turn,
 			CreatedAt: msg.CreatedAt,
 		}
-		m.Index.Add(e)
-		if m.EntityIndex != nil {
-			m.EntityIndex.Add(e)
-		}
+		m.addIndexed(e)
 		// Phase B: durably persist the archived text so recall survives
 		// restarts. Best-effort: a persistence failure must never break a
 		// summarization step.
@@ -357,10 +388,7 @@ func (m *Manager) ArchiveOriginal(sessionID, id, text string) {
 		Turn:      -1,
 		CreatedAt: time.Now().Unix(),
 	}
-	m.Index.Add(e)
-	if m.EntityIndex != nil {
-		m.EntityIndex.Add(e)
-	}
+	m.addIndexed(e)
 	if m.Store != nil {
 		m.Store.Save(e, nil)
 	}
@@ -761,6 +789,7 @@ func clipEntriesToBudget(entries []Entry, tokenBudget, maxEntryTokens int64) (ke
 // Recall retrieves the most relevant archived history for a query, skipping
 // entries already present verbatim in the session's live summary.
 func (m *Manager) Recall(sessionID, query string, k int) []Entry {
+	m.ensureIndexesLoaded()
 	entries := m.Index.Search(sessionID, query, k)
 	summary := m.liveSummaryFor(sessionID)
 	if summary == "" {
@@ -819,6 +848,7 @@ func (m *Manager) RecallRanked(ctx context.Context, sessionID, query string, n i
 
 // baseRanked collects the per-query ranked lists from each active retriever.
 func (m *Manager) baseRanked(sessionID, query string, n int) [][]RankedEntry {
+	m.ensureIndexesLoaded()
 	var lists [][]RankedEntry
 	if m.Index == nil && m.EntityIndex == nil {
 		return lists
@@ -1155,6 +1185,11 @@ func (m *Manager) Reconcile(validSessionIDs []string) (int64, error) {
 // idempotent and post-Close Save/Delete calls fail safely (best-effort, logged
 // by their callers), so the field stays write-once from construction.
 func (m *Manager) Close() error {
+	m.indexReleaseOnce.Do(func() {
+		if m.indexRelease != nil {
+			m.indexRelease()
+		}
+	})
 	if m.Store == nil {
 		return nil
 	}

@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"strings"
+	"sync"
 	"text/template"
 
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
@@ -65,6 +66,15 @@ func (c *coordinator) agentTool(ctx context.Context) (fantasy.AgentTool, error) 
 		return cached, nil
 	}
 
+	// Serialize the build: two turns can miss the revision cache together.
+	// Without the lock both would build a sub-agent and the later one would
+	// retire the earlier, which a concurrent run may already be using.
+	c.taskToolBuildMu.Lock()
+	defer c.taskToolBuildMu.Unlock()
+	if cached, ok := c.cachedTaskTool(rev); ok {
+		return cached, nil
+	}
+
 	agentCfg, ok := c.cfg.Config().Agents[config.AgentTask]
 	if !ok {
 		return nil, errors.New("task agent not configured")
@@ -78,6 +88,7 @@ func (c *coordinator) agentTool(ctx context.Context) (fantasy.AgentTool, error) 
 	if err != nil {
 		return nil, err
 	}
+	state := &taskToolAgent{agent: agent}
 	tool := fantasy.NewParallelAgentTool(
 		AgentToolName,
 		renderAgentToolDescription(agentCfg.AllowedTools),
@@ -96,8 +107,13 @@ func (c *coordinator) agentTool(ctx context.Context) (fantasy.AgentTool, error) 
 				return fantasy.ToolResponse{}, errors.New("agent message id missing from context")
 			}
 
+			if !state.begin() {
+				return fantasy.NewTextErrorResponse("the task agent was rebuilt after a configuration change; retry this call"), nil
+			}
+			defer state.end()
+
 			return c.runSubAgent(ctx, subAgentParams{
-				Agent:          agent,
+				Agent:          state.agent,
 				SessionID:      sessionID,
 				AgentMessageID: agentMessageID,
 				ToolCallID:     call.ID,
@@ -106,8 +122,47 @@ func (c *coordinator) agentTool(ctx context.Context) (fantasy.AgentTool, error) 
 			})
 		},
 	)
-	c.storeTaskTool(tool, rev)
+	c.releaseAgent(c.storeTaskTool(tool, rev, state))
 	return tool, nil
+}
+
+// taskToolAgent ties the cached task tool to the agent serving it. A rebuild
+// retires the pair instead of closing the store underneath a call that is
+// already running. The live counter covers the window between entering the
+// tool callback and the sub-agent registering itself busy inside Run, where
+// IsBusy alone is still false.
+type taskToolAgent struct {
+	agent   SessionAgent
+	mu      sync.Mutex
+	live    int
+	retired bool
+}
+
+// begin reserves the agent for one tool invocation; false means the agent was
+// retired and the call must not start.
+func (t *taskToolAgent) begin() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.retired {
+		return false
+	}
+	t.live++
+	return true
+}
+
+func (t *taskToolAgent) end() {
+	t.mu.Lock()
+	t.live--
+	t.mu.Unlock()
+}
+
+// retire marks the pair unusable for new calls and reports whether it can be
+// closed now (no invocation in flight, none can start afterwards).
+func (t *taskToolAgent) retire() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.retired = true
+	return t.live == 0
 }
 
 // cachedTaskTool returns the cached task sub-agent tool when it was built from
@@ -122,11 +177,43 @@ func (c *coordinator) cachedTaskTool(rev uint64) (fantasy.AgentTool, bool) {
 }
 
 // storeTaskTool caches the tool together with the config revision it was built
-// from (sampled before the build started).
-func (c *coordinator) storeTaskTool(tool fantasy.AgentTool, rev uint64) {
+// from (sampled before the build started) and the agent backing it. The
+// previously cached pair is returned so the caller can retire it: keeping
+// every revision's sub-agent alive until the workspace closes accumulated one
+// Rail 3 store handle and agent state per config change.
+func (c *coordinator) storeTaskTool(tool fantasy.AgentTool, rev uint64, agent *taskToolAgent) (previous *taskToolAgent) {
 	c.taskToolMu.Lock()
-	defer c.taskToolMu.Unlock()
+	previous = c.taskAgent
 	c.taskTool = tool
+	c.taskAgent = agent
 	c.taskToolRev = rev
 	c.taskToolBuilt = true
+	c.taskToolMu.Unlock()
+	return previous
+}
+
+// releaseAgent retires a replaced sub-agent and closes it when no tool call is
+// running on it. A busy agent keeps its rail3.db handle and is closed at
+// workspace teardown instead of cutting off archive writes mid-run. Called
+// with nil when there was no previous agent.
+func (c *coordinator) releaseAgent(state *taskToolAgent) {
+	if state == nil || state.agent == nil {
+		return
+	}
+	if !state.retire() {
+		// An invocation is still in flight and needs the store; the agent
+		// stays registered in builtAgents for teardown.
+		return
+	}
+	c.builtAgentsMu.Lock()
+	for i, a := range c.builtAgents {
+		if a == state.agent {
+			c.builtAgents = append(c.builtAgents[:i], c.builtAgents[i+1:]...)
+			break
+		}
+	}
+	c.builtAgentsMu.Unlock()
+	// Close is idempotent: when the coordinator already drained builtAgents
+	// it closed this agent then, and closing again is a no-op for the store.
+	state.agent.Close()
 }

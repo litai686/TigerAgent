@@ -53,7 +53,8 @@
 ## 上游同步（admAgent → 服务端）
 
 - 上游 `https://github.com/autoDeploymentModel/admAgent`；本地副本 `F:/trae/adm/admAgent`，或克隆到已忽略的 `admAgent/`。
-- 已同步基线 **`b35124af`（2026-11-27）**，之后逐个提交判断。本次移植：`5c1a1551` 会话列表 `limit/offset` 与消息 `limit/before` 游标分页、`4c519073` 提示词策略修正、`0a9d8a6c` 推理强度被模型模板拒绝时自动降级、`76b8dcda` 工作区切换性能、`b0b96a48` `job_output` 默认 120s 长等待。未采纳：版本号与 LSP 相关提交。
+- 已同步基线 **`690dd178`（2026-12-02）**，之后逐个提交判断。本次移植：`0115469e` 压缩摘要改固定六小节（1 目标 / 2 已确认 / 3 改动 / 4 检查 / 5 死路 / 6 下一步）并按档位动态控篇幅、摘要请求显式关闭思考、`maxAgentSteps` 256→1000、`25bdd0aa` 同一数据目录的代理共享 Rail 3 召回索引并退休被替换的子代理、`314fb88c` 索引惰性加载且失败可重试。此前改动已落地、本次核对确认：`46ac20ba` JSON Lines 附件、`a897994f` JSONL 日志与恢复推断、`a15b5e37` 读后写守卫覆盖度与内容指纹（`a897994f` 的桌面日志源与 `cmd diagnose/logs` 未搬，本仓库以 `/v1/logs` API 与 Web UI 替代）。未采纳：`690dd178` 版本号 bump（保留本地版本线）、全部 LSP 相关文件。
+- 上游行为文档已核对到 ADM `1c3d9d7`（`5d69614` Rail 3 索引共享与子代理释放、`1c3d9d7` 摘要六小节与步数预算）；本仓库无 `desktop/doc`，要点已并入本节与 README 核心能力。
 - **LSP 已整体删除**：`internal/lsp/**`、LSP 工具、`/v1/lsp/*`、`/lsps*`、`lsp` 子命令与配置键均不存在；仅 LSP 相关的上游提交一律跳过。
 - 完整手册：加载 `.agents/skills/upstream-sync/SKILL.md`。最小流程：`git -C <admAgent> log --oneline <基线>..HEAD` → 逐提交 `git diff <sha>^ <sha>` → 补丁内 `github.com/admAgent/admAgent` 全替换为 `github.com/tigerAgent/tigerAgent` → `git apply`。
 - 分叉处手工合并，禁止整文件覆盖：`internal/agent/coordinator.go`、`internal/agent/tools/bash.go` 等（`TigerAgentInfo*` 命名、shell denylist、ProjectMemory、Web UI 字段）。
@@ -62,6 +63,6 @@
 
 ## 运行时日志
 
-- `%LOCALAPPDATA%\tigerAgent\cache\tigerAgent.log`（Windows）/ `~/.cache/tigerAgent/tigerAgent.log`（macOS、Linux）：单文件，每次启动截断重写，以内容为准。
-- panic 栈：同目录 `tigerAgent-panic.log`（只追加，超 8MB 轮转 `.prev`）；排查「对话突然中断 / 服务异常退出」先看它。
+- `%LOCALAPPDATA%\tigerAgent\cache\tigerAgent.jsonl`（Windows）/ `~/.cache/tigerAgent/tigerAgent.jsonl`（macOS、Linux）：单文件 JSONL，只追加不清空，每行一条事件（`evt`/`msg` + 结构化字段），健康检查与「日志」页读的是同一文件；`TIGERAGENT_CACHE_DIR` 可改目录。
+- panic 栈：同文件内 `evt=proc.panic`（含 `stack`），fatal runtime 输出留在 stderr，不再单独写 `tigerAgent-panic.log`；排查「对话突然中断 / 服务异常退出」先按该事件找。
 - 排查「对话突然中断」grep `Loop step response|ending turn|nudg`：`text_bytes=0` 且 `output_tokens` 很大 = 模型输出全漏进 reasoning（本地模型 40k+ 上下文退化的典型症状）。

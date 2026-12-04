@@ -28,7 +28,7 @@ import (
 // maxAgentSteps bounds the agentic loop so a stuck model (e.g. one that keeps
 // emitting tool calls) cannot loop forever. fantasy previously relied on
 // StopWhen conditions; this is a hard safety cap.
-const maxAgentSteps = 256
+const maxAgentSteps = 1000
 
 // maxEmptyStopRetries bounds how many times we re-prompt a model that returns
 // a degenerate empty "stop" response (no text AND no tool calls) before

@@ -22,6 +22,8 @@ type mockSessionAgent struct {
 	cancelled []string
 	// activeIDs is what ActiveSessionIDs reports (empty = no run in flight).
 	activeIDs []string
+	// closed counts Close calls (releaseAgent closes replaced sub-agents).
+	closed int
 }
 
 func (m *mockSessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
@@ -51,7 +53,7 @@ func (m *mockSessionAgent) Summarize(context.Context, string, fantasy.ProviderOp
 	return nil
 }
 func (m *mockSessionAgent) GenerateTitle(context.Context, string, string) {}
-func (m *mockSessionAgent) Close()                                        {}
+func (m *mockSessionAgent) Close()                                        { m.closed++ }
 
 // newTestCoordinator creates a minimal coordinator for unit testing runSubAgent.
 func newTestCoordinator(t *testing.T, env fakeEnv, providerID string, providerCfg config.ProviderConfig) *coordinator {
