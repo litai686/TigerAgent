@@ -41,6 +41,7 @@ func TestConfigKeyWhitelist(t *testing.T) {
 		"agent_vision_model.model",
 		"work_directories",
 		"recent_models",
+		"browser",
 		"providers.mycloud",
 		"providers.mycloud.api_key",
 		"providers.mycloud.models",
@@ -67,6 +68,7 @@ func TestConfigKeyWhitelist(t *testing.T) {
 		"providers",
 		"mcp",
 		"agent_proxy.extra",
+		"browser.enabled",
 	}
 	for _, key := range denied {
 		require.False(t, configKeyAllowed(key), "expected %q to be rejected", key)
@@ -94,6 +96,30 @@ func TestApplySettingsWritesProxyAndReportsView(t *testing.T) {
 	require.True(t, view.AgentProxy.Enabled)
 	require.Equal(t, "http://127.0.0.1:7890", view.AgentProxy.URL)
 	require.NotNil(t, b.cfg.Config().AgentProxy, "config must be persisted in memory")
+}
+
+func TestApplySettingsWritesBrowserAndReportsView(t *testing.T) {
+	b := newSettingsBackend(t)
+
+	view, err := b.ApplySettings(SettingsPatch{
+		Browser: &config.BrowserConfig{Enabled: true},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, view.Browser)
+	require.True(t, view.Browser.Enabled)
+	require.Equal(t, 300, view.Browser.IdleTimeoutSec, "defaults are filled in the view")
+	require.Equal(t, []string{"localhost", "127.0.0.1", "::1"}, view.Browser.AllowedHosts)
+	require.True(t, b.cfg.Config().BrowserToolsEnabled(), "config must be persisted in memory")
+}
+
+func TestApplySettingsRejectsInvalidBrowserPolicy(t *testing.T) {
+	b := newSettingsBackend(t)
+
+	_, err := b.ApplySettings(SettingsPatch{
+		Browser: &config.BrowserConfig{Enabled: true, ManagedDownload: "sometimes"},
+	})
+	require.ErrorIs(t, err, ErrSettingsInvalid)
+	require.False(t, b.cfg.Config().BrowserToolsEnabled(), "invalid patch must not be written")
 }
 
 func TestApplySettingsRejectsMissingWorkDir(t *testing.T) {

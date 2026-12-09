@@ -66,30 +66,8 @@ changelog:
   sort: asc
   disable: "false"
   use: github
-  filters:
-    exclude:
-      - "^(build|ci): "
-      - "^chore: auto-update generated files$"
-      - "^chore: docs$"
-      - "^chore: schema update$"
-      - "^chore: schema$"
-      - "^chore: typo$"
-      - "^chore: update schema$"
-      - "^chore: update$"
-      - "^chore\\(legal\\): "
-      - "^chore\\(deps\\): "
-      - "^docs: update$"
-      - "^test:"
-      - "^test\\("
-      - "^v\\d.*"
-      - "merge conflict"
-      - "merge conflict"
-      - Merge branch
-      - Merge pull request
-      - Merge remote-tracking branch
-      - go mod tidy
-      - "^wip "
-      - "^wip:"
+  # 发布页更新内容 = 上一个版本 tag 到当前版本之间的全部提交，不做任何过滤；
+  # 新增/修复/文档等仍按 groups 分组，其余归入 Other stuff。
   groups:
     - title: "Deps"
       regexp: "^.*\\(deps\\)*:+.*$"

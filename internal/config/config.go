@@ -151,6 +151,11 @@ type ProviderConfig struct {
 	DefaultLargeModelID string `json:"default_large_model,omitempty" jsonschema:"description=Model ID to use as the large model when the user has not pinned one"`
 }
 
+// BrowserToolName is the built-in browser tool name. It lives here so both
+// setupAgents and the tools package can use one contract string without an
+// import cycle.
+const BrowserToolName = "browser"
+
 type MCPType string
 
 const (
@@ -158,6 +163,86 @@ const (
 	MCPSSE   MCPType = "sse"
 	MCPHttp  MCPType = "http"
 )
+
+type BrowserConfig struct {
+	Enabled           bool     `json:"enabled,omitempty" jsonschema:"description=Enable the built-in browser tool. Off by default because the tool catalogue costs context on every request"`
+	Executable        string   `json:"executable,omitempty" jsonschema:"description=Path to a Chrome/Chromium executable. Empty auto-detects"`
+	AllowedHosts      []string `json:"allowed_hosts,omitempty" jsonschema:"description=Hosts the browser may navigate to. Empty means localhost/127.0.0.1/::1; [\"*\"] allows all"`
+	AllowFile         bool     `json:"allow_file,omitempty" jsonschema:"description=Allow file:// URLs"`
+	IdleTimeoutSec    int      `json:"idle_timeout_sec,omitempty" jsonschema:"description=Seconds before an idle browser session is closed. 0 uses 300"`
+	MaxSessions       int      `json:"max_sessions,omitempty" jsonschema:"description=Maximum concurrent browser sessions. 0 uses 3; values above 10 clamp"`
+	NoSandbox         bool     `json:"no_sandbox,omitempty" jsonschema:"description=Pass --no-sandbox. Only for trusted Linux containers/root environments"`
+	MaxConsoleEntries int      `json:"max_console_entries,omitempty" jsonschema:"description=Console ring buffer size. 0 uses 200"`
+	MaxNetworkEntries int      `json:"max_network_entries,omitempty" jsonschema:"description=Network ring buffer size. 0 uses 200"`
+	ProfileDir        string   `json:"profile_dir,omitempty" jsonschema:"description=Persistent browser profile root; each session gets a subdirectory. Empty uses a temporary profile"`
+	ManagedDownload   string   `json:"managed_download,omitempty" jsonschema:"description=Chrome for Testing download policy: ask, auto, or off,enum=ask,enum=auto,enum=off,default=ask"`
+	ManagedDeps       string   `json:"managed_deps,omitempty" jsonschema:"description=Linux missing-library policy: ask, auto, or off,enum=ask,enum=auto,enum=off,default=ask"`
+}
+
+// CloneWithDefaults returns a copy of the browser config with optional
+// settings normalized. A nil receiver yields the default (disabled) config.
+func (b *BrowserConfig) CloneWithDefaults() *BrowserConfig {
+	out := BrowserConfig{}
+	if b != nil {
+		out = *b
+	}
+	out.AllowedHosts = slices.Clone(out.AllowedHosts)
+	out.applyDefaults()
+	return &out
+}
+
+// Validate checks the explicit browser settings before they are persisted.
+func (b *BrowserConfig) Validate() error {
+	for _, policy := range []struct{ field, value string }{
+		{"managed_download", b.ManagedDownload},
+		{"managed_deps", b.ManagedDeps},
+	} {
+		switch policy.value {
+		case "", "ask", "auto", "off":
+		default:
+			return fmt.Errorf("browser.%s must be ask, auto, or off", policy.field)
+		}
+	}
+	if b.MaxSessions < 0 || b.MaxSessions > 10 {
+		return fmt.Errorf("browser.max_sessions must be between 0 and 10")
+	}
+	return nil
+}
+
+// applyDefaults normalizes optional browser settings. Explicit enum values are
+// validated by the settings API so a bad config is reported instead of
+// silently rewritten.
+func (b *BrowserConfig) applyDefaults() {
+	if b.IdleTimeoutSec <= 0 {
+		b.IdleTimeoutSec = 300
+	}
+	if b.MaxSessions <= 0 {
+		b.MaxSessions = 3
+	}
+	if b.MaxSessions > 10 {
+		b.MaxSessions = 10
+	}
+	if b.MaxConsoleEntries <= 0 {
+		b.MaxConsoleEntries = 200
+	}
+	if b.MaxNetworkEntries <= 0 {
+		b.MaxNetworkEntries = 200
+	}
+	if b.ManagedDownload == "" {
+		b.ManagedDownload = "ask"
+	}
+	if b.ManagedDeps == "" {
+		b.ManagedDeps = "ask"
+	}
+	if len(b.AllowedHosts) == 0 {
+		b.AllowedHosts = []string{"localhost", "127.0.0.1", "::1"}
+	}
+}
+
+// BrowserToolsEnabled is the single gate for both SetupAgents and buildTools.
+func (c *Config) BrowserToolsEnabled() bool {
+	return c != nil && c.Browser != nil && c.Browser.Enabled
+}
 
 type MCPConfig struct {
 	Command       string            `json:"command,omitempty" jsonschema:"description=Command to execute for stdio MCP servers,example=npx"`
@@ -603,6 +688,11 @@ type Config struct {
 	// the server host (a remote desktop cannot open its own folders).
 	WorkDirectories []WorkDirEntry `json:"work_directories,omitempty"`
 
+	// Browser configures the built-in headless browser tool. It is off by
+	// default so the tool catalogue does not grow for users who never debug
+	// web pages.
+	Browser *BrowserConfig `json:"browser,omitempty" jsonschema:"description=Built-in browser debugging tool configuration"`
+
 	Agents map[string]Agent `json:"-"`
 }
 
@@ -786,7 +876,11 @@ func filterSlice(data []string, mask []string, include bool) []string {
 }
 
 func (c *Config) SetupAgents() {
-	allowedTools := resolveAllowedTools(allToolNames(), c.Options.DisabledTools)
+	names := allToolNames()
+	if c.BrowserToolsEnabled() {
+		names = append(names, BrowserToolName)
+	}
+	allowedTools := resolveAllowedTools(names, c.Options.DisabledTools)
 
 	agents := map[string]Agent{
 		AgentCoder: {

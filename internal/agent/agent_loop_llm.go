@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/tigerAgent/tigerAgent/internal/agent/notify"
@@ -117,6 +118,38 @@ func stepCapError(stepIdx int, loopErr error, summarize bool, ctxErr error) erro
 // repeat (the model echoing itself). A 2048-byte exact repeat is almost always
 // a genuine loop.
 const outputDegradationWindowBytes = 2048
+
+// Normalized-repeat detection constants. Verbatim repeats (the window above)
+// are the easy case; degraded models often loop with small mutations instead
+// ("Emit." / "(Emit.)", "Okay." / "(Okay.)", reordered enumerations), which
+// never repeats a 2048-byte window verbatim. The detector therefore also
+// normalizes the stream (lowercase letters/digits only, whitespace and
+// punctuation dropped) and flags a loop when the same short normalized window
+// has already occurred enough times nearby. Thresholds were calibrated against
+// a 12-01 loop that the verbatim gate caught at ~5k estimated tokens and the
+// 12-05 variant loop (~2.9k estimated tokens of reasoning, longest exact repeat
+// only 214 bytes): 6 occurrences of an 80-rune window within the last 2048
+// normalized runes trips the 12-05 text in ~2.2k normalized runes, while 293
+// long real reasoning transcripts (~2k-70k chars) contain no such repeat.
+const (
+	// outputDegradationNormWindowRunes is the normalized window length.
+	outputDegradationNormWindowRunes = 80
+	// outputDegradationNormRecentRunes bounds how far back occurrences are
+	// counted, so a phrase quoted once in a long analysis cannot accumulate
+	// across the whole step.
+	outputDegradationNormRecentRunes = 2048
+	// outputDegradationNormRepeatMinCount includes the trailing window.
+	outputDegradationNormRepeatMinCount = 6
+	// outputDegradationNormMinBufferRunes avoids judging tiny preambles.
+	outputDegradationNormMinBufferRunes = 2048
+	// outputDegradationNormCheckEveryRunes / outputDegradationExactCheckEveryBytes
+	// throttle the repeat scans. The normalized scan is bounded to the recent
+	// window (2k runes), so a fine cadence is cheap; 64 runes catches the real
+	// 12-05 loop at ~2.2k normalized runes instead of ~5.4k at a 256-rune
+	// cadence (which sampled unlucky window offsets).
+	outputDegradationNormCheckEveryRunes  = 64
+	outputDegradationExactCheckEveryBytes = 512
+)
 
 // maxReasoningOverrunRetries is how many times a single turn may recover from
 // a reasoning overrun (soft-cap trip or a max_tokens truncation with zero
@@ -244,6 +277,17 @@ type outputDegradationDetector struct {
 	// window below slices it by byte offset.
 	asciiBytes int
 	wideRunes  int
+	// norm accumulates the lowercased letters/digits of the same stream, for
+	// the variant-repeat check (see feed); punctuation and whitespace are
+	// dropped so cosmetic mutations between loop iterations do not hide it.
+	// It is a rune slice (not a byte buffer) so windows never split a CJK rune.
+	norm []rune
+	// lastExactCheck/lastNormCheck hold the buffer sizes at the previous scan,
+	// so repeat detection runs at a bounded cadence rather than per chunk.
+	lastExactCheck int
+	lastNormCheck  int
+	// reason records which check tripped (for the loop's diagnostic log/event).
+	reason string
 	// maxTokens is the soft reasoning budget for this step (0 = unbounded);
 	// see reasoningOverrunMaxTokens.
 	maxTokens int
@@ -268,7 +312,10 @@ func (d *outputDegradationDetector) feed(chunk string, usable bool) bool {
 		// producing output. Stop tracking so a long preamble of reasoning
 		// cannot carry over and trip the checks later.
 		d.buf.Reset()
+		d.norm = d.norm[:0]
 		d.asciiBytes, d.wideRunes = 0, 0
+		d.lastExactCheck, d.lastNormCheck = 0, 0
+		d.reason = ""
 		return false
 	}
 	d.buf.WriteString(chunk)
@@ -278,20 +325,58 @@ func (d *outputDegradationDetector) feed(chunk string, usable bool) bool {
 		} else {
 			d.wideRunes++
 		}
+		// Keep only the semantic characters (CJK is a letter, so it stays).
+		// Degenerate loops mutate case and punctuation between iterations;
+		// dropping those makes the repeated span recognizable.
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			d.norm = append(d.norm, unicode.ToLower(r))
+		}
 	}
 	if d.maxTokens > 0 && d.tokens() >= d.maxTokens {
+		d.reason = "token_budget"
 		return true
 	}
+	// Verbatim repeat: the trailing 2048-byte window already occurred earlier.
 	n := d.buf.Len()
-	if n >= 2*outputDegradationWindowBytes {
+	if n >= 2*outputDegradationWindowBytes && n-d.lastExactCheck >= outputDegradationExactCheckEveryBytes {
+		d.lastExactCheck = n
 		s := d.buf.String()
 		win := s[n-outputDegradationWindowBytes:]
-		prefix := s[:n-outputDegradationWindowBytes]
-		if strings.Contains(prefix, win) {
+		if strings.Contains(s[:n-outputDegradationWindowBytes], win) {
+			d.reason = "verbatim_repeat"
+			return true
+		}
+	}
+	// Variant repeat: the trailing normalized window already occurred enough
+	// times in the recent past. A real loop restates the same short span
+	// densely (about once per line); legitimate long reasoning does not.
+	m := len(d.norm)
+	if m >= outputDegradationNormMinBufferRunes && m-d.lastNormCheck >= outputDegradationNormCheckEveryRunes {
+		d.lastNormCheck = m
+		win := string(d.norm[m-outputDegradationNormWindowRunes:])
+		from := m - outputDegradationNormWindowRunes - outputDegradationNormRecentRunes
+		if from < 0 {
+			from = 0
+		}
+		if strings.Count(string(d.norm[from:m-outputDegradationNormWindowRunes]), win) >= outputDegradationNormRepeatMinCount-1 {
+			d.reason = "normalized_repeat"
 			return true
 		}
 	}
 	return false
+}
+
+// emitOutputDegraded records a degradation trip in the JSONL log. The
+// slog.Warn calls at the call sites stay for console output; this event is the
+// machine-readable record documented as llm.output.degraded, which the loop
+// previously never emitted (post-mortems had to infer reasoning volume from
+// llm.step.response's output_tokens).
+func emitOutputDegraded(trace admlog.Trace, det *outputDegradationDetector, attempt, step, budgetTokens int, modelID, reason, outcome string, textBytes, toolCalls int) {
+	admlog.Emit(slog.LevelWarn, "llm.output", "llm.output.degraded", "Output degradation detected", map[string]any{
+		"attempt": attempt, "step": step, "model": modelID, "reason": reason, "outcome": outcome,
+		"budget_tokens": budgetTokens, "est_output_tokens": det.tokens(),
+		"output_bytes": det.buf.Len(), "text_bytes": textBytes, "tool_calls": toolCalls,
+	}, trace.With("step", step).With("model", modelID))
 }
 
 // runMainLoopWithLLM is the Phase 1 agentic loop. It replaces fantasy.Agent:
@@ -945,24 +1030,28 @@ stepLoop:
 					slog.Warn("Agent loop: detected output degradation, retrying with nudge",
 						"attempt", reasoningOverrunRetries,
 						"step", stepIdx+1, "model", modelID,
+						"reason", det.reason,
 						"reasoning_effort", reasoningEffort,
 						"budget_tokens", det.maxTokens,
 						"est_output_tokens", det.tokens(),
 						"output_bytes", det.buf.Len(),
 						"text_bytes", stepText.Len(),
 						"tool_calls", len(stepToolCallOrder))
+					emitOutputDegraded(admlog.TraceFromContext(stepCtx), det, reasoningOverrunRetries, stepIdx+1, det.maxTokens, modelID, det.reason, "retrying", stepText.Len(), len(stepToolCallOrder))
 					nudges = reasoningOverrunNudge()
 					continue
 				}
 				slog.Warn("Agent loop: detected output degradation, ending turn",
 					"attempts", reasoningOverrunRetries,
 					"step", stepIdx+1, "model", modelID,
+					"reason", det.reason,
 					"reasoning_effort", reasoningEffort,
 					"budget_tokens", det.maxTokens,
 					"est_output_tokens", det.tokens(),
 					"output_bytes", det.buf.Len(),
 					"text_bytes", stepText.Len(),
 					"tool_calls", len(stepToolCallOrder))
+				emitOutputDegraded(admlog.TraceFromContext(stepCtx), det, reasoningOverrunRetries, stepIdx+1, det.maxTokens, modelID, det.reason, "ending_turn", stepText.Len(), len(stepToolCallOrder))
 				loopErr = fmt.Errorf("model output degradation: the model kept streaming reasoning without producing any text or tool call after %d attempt(s); the task is left incomplete", reasoningOverrunRetries+1)
 				break stepLoop
 			}
@@ -1180,12 +1269,20 @@ stepLoop:
 		for _, id := range stepToolCallOrder {
 			stepToolNames = append(stepToolNames, pendingToolCalls[id].Name)
 		}
+		// reasoning_bytes used to be hardcoded to 0, which made post-mortems of
+		// reasoning-only overruns blind (only output_tokens hinted at the
+		// volume). The reasoning part accumulates every streamed delta, so its
+		// byte length is the exact figure for this step.
+		reasoningBytes := 0
+		if *currentAssistant != nil {
+			reasoningBytes = len((*currentAssistant).ReasoningContent().String())
+		}
 		admlog.Emit(slog.LevelInfo, "llm.step", "llm.step.response", "Loop step response", map[string]any{
 			"step": stepIdx + 1, "model": modelID, "finish_reason": lastStep.Response.FinishReason,
 			"prompt_tokens": lastStep.Response.Usage.InputTokens + lastStep.Response.Usage.CacheReadTokens,
 			"input_tokens":  lastStep.Response.Usage.InputTokens, "cache_read_tokens": lastStep.Response.Usage.CacheReadTokens,
 			"cache_write_tokens": lastStep.Response.Usage.CacheCreationTokens, "cache_hit_pct": cacheHitPercent(lastStep.Response.Usage),
-			"output_tokens": lastStep.Response.Usage.OutputTokens, "reasoning_bytes": 0,
+			"output_tokens": lastStep.Response.Usage.OutputTokens, "reasoning_bytes": reasoningBytes,
 			"text_bytes": stepText.Len(), "tool_calls": len(stepToolCallOrder), "tools_called": stepToolNames,
 			"dur_ms": time.Since(stepStart).Milliseconds(),
 		}, admlog.TraceFromContext(stepCtx).With("step", stepIdx+1).With("model", modelID))
@@ -1234,14 +1331,16 @@ stepLoop:
 				}
 				slog.Warn("Agent loop: model hit max_tokens with no output, retrying with nudge",
 					"attempt", reasoningOverrunRetries, "model", modelID,
-					"step", stepIdx+1, "reasoning_effort", reasoningEffort)
+					"step", stepIdx+1, "reason", "max_tokens_reasoning", "reasoning_effort", reasoningEffort)
+				emitOutputDegraded(admlog.TraceFromContext(stepCtx), det, reasoningOverrunRetries, stepIdx+1, int(derefMaxTokens(maxOutputTokens)), modelID, "max_tokens_reasoning", "retrying", stepText.Len(), len(stepToolCallOrder))
 				nudges = reasoningOverrunNudge()
 				continue
 			} else {
 				slog.Warn("Agent loop: model hit max_tokens with no output, ending turn",
 					"attempts", reasoningOverrunRetries,
 					"step", stepIdx+1, "model", modelID,
-					"reasoning_effort", reasoningEffort)
+					"reason", "max_tokens_reasoning", "reasoning_effort", reasoningEffort)
+				emitOutputDegraded(admlog.TraceFromContext(stepCtx), det, reasoningOverrunRetries, stepIdx+1, int(derefMaxTokens(maxOutputTokens)), modelID, "max_tokens_reasoning", "ending_turn", stepText.Len(), len(stepToolCallOrder))
 				loopErr = fmt.Errorf("model consumed its entire output budget without producing any text or tool call after %d attempt(s); the task is left incomplete", reasoningOverrunRetries+1)
 				endTurn = true
 			}
@@ -1598,20 +1697,17 @@ stepLoop:
 				"dur_ms", durMs,
 			}
 			// Validation failures reject the call before it runs (dur_ms=0) and
-			// their text names the offending parameter. Execution errors are not
-			// logged: their text can embed URLs (fetch) or command output, and
-			// input is deliberately not logged because bash commands may carry
-			// secrets. Read-guard rejections are the exception: the text is
-			// tool-generated (a path plus two mtimes or a content snippet), and
-			// without it a rejected edit can only be diagnosed from the session
-			// database.
-			switch {
-			case durMs == 0:
-				logArgs = append(logArgs, "error_kind", "validation", "error_hash", admlog.Hash(resp.Content))
-			case tools.IsStaleReadError(resp.Content):
-				logArgs = append(logArgs, "error_kind", "stale_read", "error_hash", admlog.Hash(resp.Content))
-			case tools.IsMustReadError(resp.Content):
-				logArgs = append(logArgs, "error_kind", "must_read", "error_hash", admlog.Hash(resp.Content))
+			// their text names the offending parameter. Only errored results are
+			// classified: instant in-memory tools (todos, view) also finish with
+			// dur_ms=0, and tagging them as validation made the log read like a
+			// wall of failures. Execution errors are not logged: their text can
+			// embed URLs (fetch) or command output, and input is deliberately not
+			// logged because bash commands may carry secrets. Read-guard
+			// rejections are the exception: the text is tool-generated (a path
+			// plus two mtimes or a content snippet), and without it a rejected
+			// edit can only be diagnosed from the session database.
+			if kind := toolResultErrorKind(resp, durMs); kind != "" {
+				logArgs = append(logArgs, "error_kind", kind, "error_hash", admlog.Hash(resp.Content))
 			}
 			if res.compressed {
 				logArgs = append(logArgs, "compressed", true, "raw_tokens", res.rawTokens)
@@ -2814,6 +2910,24 @@ func toolResultMediaParts(m fantasy.Message) []llm.ContentPart {
 		parts = append(parts, llm.ContentPart{Type: llm.PartImage, ImageURL: dataURI(media.MediaType, raw)})
 	}
 	return parts
+}
+
+// toolResultErrorKind classifies an errored tool result for log analytics.
+// Successful results return "": instant in-memory tools (todos, view) also
+// finish with durMs == 0, so duration alone must not imply a rejected call.
+func toolResultErrorKind(resp fantasy.ToolResponse, durMs int64) string {
+	if !resp.IsError {
+		return ""
+	}
+	switch {
+	case durMs == 0:
+		return "validation"
+	case tools.IsStaleReadError(resp.Content):
+		return "stale_read"
+	case tools.IsMustReadError(resp.Content):
+		return "must_read"
+	}
+	return ""
 }
 
 // toolResponseToToolResult maps a fantasy.ToolResponse (the result of executing

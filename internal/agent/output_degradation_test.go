@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"math/rand"
 	"strings"
 	"testing"
 )
@@ -14,11 +15,14 @@ func TestOutputDegradationDetector_SoftCapTrips(t *testing.T) {
 	d := &outputDegradationDetector{maxTokens: reasoningOverrunMaxTokens}
 	degraded := false
 	for i := 0; i < 1200 && !degraded; i++ {
-		// Unique chunks so only the soft cap (not the repeat check) can trip.
-		degraded = d.feed(fmt.Sprintf("chunk-%d ", i)+strings.Repeat("x", 512), false)
+		// Unique chunks so only the soft cap (not a repeat check) can trip.
+		degraded = d.feed(fmt.Sprintf("chunk-%d ", i)+uniqueASCII(i, 512), false)
 	}
 	if !degraded {
 		t.Fatalf("expected soft-cap trip after exceeding %d est. tokens with no usable result", d.maxTokens)
+	}
+	if d.reason != "token_budget" {
+		t.Fatalf("tripped by %q, want token_budget", d.reason)
 	}
 }
 
@@ -40,12 +44,17 @@ func TestOutputDegradationDetector_UnboundedWhenZero(t *testing.T) {
 // echoing itself), degradation is flagged well before the soft cap.
 func TestOutputDegradationDetector_VerbatimRepeat(t *testing.T) {
 	d := &outputDegradationDetector{maxTokens: reasoningOverrunMaxTokens}
-	block := strings.Repeat("a", outputDegradationWindowBytes)
+	// Unique content, so only an exact repeat can trip; repeating a block of
+	// one glyph would (correctly) trip the normalized loop check instead.
+	block := uniqueASCII(7, outputDegradationWindowBytes)
 	if d.feed(block, false) {
 		t.Fatalf("a single unique window should not be flagged")
 	}
 	if !d.feed(block, false) {
 		t.Fatalf("expected degradation on verbatim repeat of a %d-byte window", outputDegradationWindowBytes)
+	}
+	if d.reason != "verbatim_repeat" {
+		t.Fatalf("tripped by %q, want verbatim_repeat", d.reason)
 	}
 }
 
@@ -87,13 +96,82 @@ func TestReasoningOverrunMaxTokens(t *testing.T) {
 	d := &outputDegradationDetector{maxTokens: reasoningOverrunMaxTokens}
 	trippedAt := 0
 	for i := 0; i < 1500 && trippedAt == 0; i++ {
-		if d.feed(fmt.Sprintf("chunk-%d ", i)+strings.Repeat("x", 512), false) {
+		if d.feed(fmt.Sprintf("chunk-%d ", i)+uniqueASCII(i, 512), false) {
 			trippedAt = d.tokens()
 		}
 	}
 	if trippedAt < reasoningOverrunMaxTokens {
 		t.Fatalf("tripped at %d est. tokens, before the %d-token budget (or never tripped)", trippedAt, reasoningOverrunMaxTokens)
 	}
+}
+
+// TestOutputDegradationDetector_NormalizedVariantRepeat covers the 2026-12-05
+// degeneration: the model looped through the same few clauses with cosmetic
+// mutations ("Okay." / "(Okay.)", reordered sentences), so the trailing
+// 2048-byte window never repeats verbatim and the 120k-token budget never
+// comes close. The normalized check must catch it well before the budget.
+func TestOutputDegradationDetector_NormalizedVariantRepeat(t *testing.T) {
+	d := &outputDegradationDetector{maxTokens: reasoningOverrunMaxTokens}
+	lines := []string{
+		"I'll produce the final message.",
+		"(Ensure no mention of internal tools.)",
+		"Let's go. Now. Write. Okay. Here. Now. (Do it.) Emit.",
+		"Okay. Writing... Now. Let's go. (Okay.) Emit.",
+		"Now. Let's go. (Stop.) Emit.",
+		"Now. Let's go. (Okay.) Emit.",
+		"Now. Let's go. (Enough.) Emit.",
+		"I will now write the final answer.",
+	}
+	degraded := false
+	for i := 0; i < 200 && !degraded; i++ {
+		degraded = d.feed(lines[i%len(lines)]+"\n", false)
+	}
+	if !degraded {
+		t.Fatalf("variant loop not flagged (buf=%d bytes)", d.buf.Len())
+	}
+	if d.reason != "normalized_repeat" {
+		t.Fatalf("tripped by %q, want normalized_repeat", d.reason)
+	}
+	if d.tokens() >= reasoningOverrunMaxTokens {
+		t.Fatalf("variant loop only flagged at %d est. tokens; should be far below the %d budget", d.tokens(), reasoningOverrunMaxTokens)
+	}
+}
+
+// TestOutputDegradationDetector_NormalizedRepeatNoFalsePositive feeds a long,
+// genuinely varied reasoning stream and requires the normalized gate to stay
+// quiet. The corpus behind the 80-rune/6-occurrence threshold was 293 real
+// reasoning transcripts with no such repeat.
+func TestOutputDegradationDetector_NormalizedRepeatNoFalsePositive(t *testing.T) {
+	d := &outputDegradationDetector{maxTokens: reasoningOverrunMaxTokens}
+	for i := 0; i < 300; i++ {
+		chunk := fmt.Sprintf("step %d: inspect module %d, finding %d, next action %d; ", i, i*7, i*13, i*29)
+		if d.feed(chunk, false) {
+			t.Fatalf("unique reasoning flagged by %q at %d est. tokens", d.reason, d.tokens())
+		}
+	}
+}
+
+// uniqueASCII returns a deterministic pseudo-random ASCII filler. Repetitive
+// filler such as strings.Repeat("x", n) now trips the normalized loop check,
+// which would mask what the budget-focused tests are measuring.
+func uniqueASCII(seed, n int) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	r := rand.New(rand.NewSource(int64(seed) + 1))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = alphabet[r.Intn(len(alphabet))]
+	}
+	return string(b)
+}
+
+// uniqueCJK is uniqueASCII for CJK runes, keeping the 3-byte/1-token cost.
+func uniqueCJK(seed, n int) string {
+	r := rand.New(rand.NewSource(int64(seed) + 1))
+	b := make([]rune, n)
+	for i := range b {
+		b[i] = rune(0x4E00 + r.Intn(20000))
+	}
+	return string(b)
 }
 
 // TestOutputDegradationDetector_CountsTokensNotBytes locks the unit: a CJK
@@ -104,9 +182,10 @@ func TestOutputDegradationDetector_CountsTokensNotBytes(t *testing.T) {
 	d := &outputDegradationDetector{maxTokens: reasoningOverrunMaxTokens}
 	// 230 chunks × 500 CJK runes ≈ 116k est. tokens, while the byte length is
 	// already ≈347k — a byte-based cap would have tripped at 120k bytes
-	// (≈80 chunks) long ago.
+	// (≈80 chunks) long ago. The runes are random (not one repeated glyph) so
+	// the repeat checks stay out of the measurement.
 	for i := 0; i < 230; i++ {
-		chunk := fmt.Sprintf("思考第%d步：", i) + strings.Repeat("思", 500)
+		chunk := fmt.Sprintf("思考第%d步：", i) + uniqueCJK(i, 500)
 		if d.feed(chunk, false) {
 			t.Fatalf("CJK stream tripped at %d est. tokens (buf=%d bytes), want no trip before %d tokens",
 				d.tokens(), d.buf.Len(), reasoningOverrunMaxTokens)
@@ -118,12 +197,15 @@ func TestOutputDegradationDetector_CountsTokensNotBytes(t *testing.T) {
 	// Dash to the budget with ASCII and confirm the trip lands at/after it.
 	tripped := false
 	for i := 0; i < 200 && !tripped; i++ {
-		tripped = d.feed(fmt.Sprintf("ascii-%d ", i)+strings.Repeat("y", 512), false)
+		tripped = d.feed(fmt.Sprintf("ascii-%d ", i)+uniqueASCII(i, 512), false)
 	}
 	if !tripped {
 		t.Fatalf("expected a trip once the %d-token budget was crossed", reasoningOverrunMaxTokens)
 	}
 	if got := d.tokens(); got < reasoningOverrunMaxTokens {
 		t.Fatalf("tripped at %d est. tokens, before the %d-token budget", got, reasoningOverrunMaxTokens)
+	}
+	if d.reason != "token_budget" {
+		t.Fatalf("tripped by %q, want token_budget", d.reason)
 	}
 }

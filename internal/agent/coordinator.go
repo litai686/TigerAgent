@@ -836,6 +836,16 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewWriteTool(c.permissions, c.history, c.filetracker, c.cfg.WorkingDir(), injectedHash),
 	)
 
+	if c.cfg.Config().BrowserToolsEnabled() {
+		allTools = append(allTools, tools.NewBrowserTool(
+			c.cfg,
+			c.permissions,
+			c.cfg.WorkingDir(),
+			supportsImageViewing(c.cfg),
+			visionDescriber(c.cfg),
+		))
+	}
+
 	if len(c.cfg.Config().EnabledMCPNames()) > 0 {
 		allTools = append(
 			allTools,

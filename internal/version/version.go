@@ -1,10 +1,12 @@
 package version
 
 import (
+	"context"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/tigerAgent/tigerAgent/internal/executil"
 )
 
 // Version is the application version. In CI/release builds it is set via
@@ -27,7 +29,7 @@ func init() {
 		hash := ""
 		if Commit != "" && Commit != "unknown" {
 			hash = Commit
-		} else if out, err := exec.Command("git", "rev-parse", "--short=6", "HEAD").Output(); err == nil {
+		} else if out, err := executil.CommandContext(context.Background(), "git", "rev-parse", "--short=6", "HEAD").Output(); err == nil {
 			hash = strings.TrimSpace(string(out))
 		}
 		if hash != "" {

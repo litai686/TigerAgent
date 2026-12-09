@@ -33,6 +33,9 @@ func configKeyAllowed(key string) bool {
 		return len(parts) == 2 && (parts[1] == "provider" || parts[1] == "model")
 	case "work_directories":
 		return len(parts) == 1
+	case "browser":
+		// Whole browser tool config (POST /v1/settings writes it as one object).
+		return len(parts) == 1
 	case "recent_models":
 		// 仅由删除 provider 时的清理逻辑写入，桌面端不直接编辑。
 		return len(parts) == 1

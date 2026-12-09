@@ -34,6 +34,27 @@
 | POST | `/v1/settings` | cookie + CSRF | 增量更新设置 |
 | POST | `/config/reload` | cookie + CSRF | 只读重载配置 |
 
+### 设置字段：browser（内置浏览器工具）
+
+`POST /v1/settings` 的 `browser` 为整对象写入（`config.BrowserConfig`）；`GET /v1/settings` 返回补齐默认值后的有效配置。服务端无 GUI 桌面，浏览器固定以无头模式运行，没有 `headless` 开关。
+
+| 字段 | 类型 | 默认/约束 | 说明 |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | 是否注册 `browser` 工具；实际变化时服务端重建已初始化工作区的工具集 |
+| `executable` | string | 自动探测 | Chrome/Chromium 路径；空则按 `CHROME_PATH` → `TIGERAGENT_BROWSER_EXE` → 平台候选 → rod 探测 |
+| `allowed_hosts` | string[] | `localhost` / `127.0.0.1` / `::1` | 允许导航的 host；支持 `*.example.com`，`["*"]` 表示全部 |
+| `allow_file` | bool | `false` | 是否允许 `file://` |
+| `idle_timeout_sec` | int | `300` | 空闲回收秒数 |
+| `max_sessions` | int | `3`，范围 `0-10` | 并发浏览器会话上限，超限按 LRU 关闭 |
+| `no_sandbox` | bool | `false` | 传给 Chrome 的 `--no-sandbox`，仅限受信任的 Linux root/容器 |
+| `max_console_entries` | int | `200` | console/异常环形缓冲条数 |
+| `max_network_entries` | int | `200` | network 环形缓冲条数 |
+| `profile_dir` | string | 临时目录 | 持久化 profile 根目录；相对路径按工作区解析，每个会话在其下使用独立子目录（避免 Chrome 单实例交接） |
+| `managed_download` | string | `ask` | Chrome for Testing 下载策略：`ask` / `auto` / `off` |
+| `managed_deps` | string | `ask` | Linux 缺失库处理策略：`ask` / `auto` / `off` |
+
+非法枚举或 `max_sessions` 越界返回 400。浏览器按工作区 + 会话隔离，始终无头运行（服务器上没有可见窗口），工作区删除与进程退出时自动关闭；默认只允许本机 host，`chrome://` / `devtools://` / `javascript:` 一律拒绝。
+
 ## 工作区与会话
 
 | 方法 | 路径 | 鉴权 | 说明 |

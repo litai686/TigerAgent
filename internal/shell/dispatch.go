@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/tigerAgent/tigerAgent/internal/executil"
 	"github.com/tigerAgent/tigerAgent/internal/filepathext"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
@@ -190,7 +191,7 @@ func dispatchShebang(ctx context.Context, scriptPath string, probe []byte, args 
 	cmdArgs = append(cmdArgs, scriptPath)
 	cmdArgs = append(cmdArgs, args[1:]...)
 
-	cmd := exec.CommandContext(ctx, interpreter, cmdArgs...)
+	cmd := executil.CommandContext(ctx, interpreter, cmdArgs...)
 	hc := interp.HandlerCtx(ctx)
 	cmd.Dir = hc.Dir
 	cmd.Env = execEnvList(hc.Env)

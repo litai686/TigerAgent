@@ -556,7 +556,7 @@ function bindEvents() {
   }
 
   // 设置项即时生效：任一字段变更立即应用并持久化（无保存/取消按钮）
-  ["settings-reasoning-effort", "settings-temperature", "settings-vision-model", "settings-allow-all-tools"].forEach(function(id) {
+  ["settings-reasoning-effort", "settings-temperature", "settings-vision-model", "settings-allow-all-tools", "settings-browser-enabled"].forEach(function(id) {
     $input(id).addEventListener("change", applySettings);
   });
 
@@ -573,6 +573,8 @@ function bindEvents() {
     S.settings.agent_vision_model = $input("settings-vision-model").value || BUILTIN_VISION_KEY;
     // 开启所有工具调用：关闭 Agent 内置 bash 命令黑名单（写入 tigerAgent.json 的 options.bash_allow_all）
     S.settings.agent_allow_all_tools = $input("settings-allow-all-tools").checked;
+    // 启用浏览器工具：写入 browser.enabled，由平台层同步到服务端并重建工具集（固定无头）
+    S.settings.agent_browser_enabled = $input("settings-browser-enabled").checked;
     await saveSettings();
     updateModelBtn();
     var selectedKey = S.settings.agent_default_provider || "";

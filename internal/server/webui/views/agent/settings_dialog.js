@@ -28,6 +28,9 @@ export function updateSettingsUI() {
   // 开启所有工具调用（关闭 Agent 内置 bash 命令黑名单）
   $input("settings-allow-all-tools").checked = !!S.settings.agent_allow_all_tools;
 
+  // 启用浏览器工具（默认关：开启后才注册 browser 工具，固定无头运行）
+  $input("settings-browser-enabled").checked = S.settings.agent_browser_enabled === true;
+
 
   // 推理强度（含「关闭」= 不启用模型思考，与旧版独立的思考开关同义）
   reasoningSelect.value = reasoningSettingValue(S.settings.agent_thinking_enabled, S.settings.agent_reasoning_effort);
@@ -120,6 +123,7 @@ export async function saveSettings() {
     s.agent_temperature = S.settings.agent_temperature || null;
     s.agent_vision_model = S.settings.agent_vision_model || BUILTIN_VISION_KEY;
     s.agent_allow_all_tools = S.settings.agent_allow_all_tools === true;
+    s.agent_browser_enabled = S.settings.agent_browser_enabled === true;
     // 压缩时自动提取记忆规则（默认开：只有显式 false 才关闭），
     // 后端 save_settings 会同步进 tigerAgent.json 的 options.project_memory_sync
     s.agent_project_memory_sync = S.settings.agent_project_memory_sync !== false;

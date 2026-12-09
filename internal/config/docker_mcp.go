@@ -3,13 +3,14 @@ package config
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/tigerAgent/tigerAgent/internal/executil"
 )
 
 var dockerMCPVersionRunner = func(ctx context.Context) error {
-	cmd := exec.CommandContext(ctx, "docker", "mcp", "version")
+	cmd := executil.CommandContext(ctx, "docker", "mcp", "version")
 	return cmd.Run()
 }
 

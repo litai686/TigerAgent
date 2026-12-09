@@ -2040,6 +2040,16 @@ export const template = `
             <div class="param-desc">${_t("开启后 Agent 不再拦截 sudo / apt / systemctl / curl 等提权、包管理与系统管理命令（Linux 上装依赖、改系统服务需要它）。由 Agent 的 options.bash_allow_all 生效，需使用支持该配置的 Agent 版本；请仅在你信任本机与当前项目时打开")}</div>
           </div>
         </div>
+        <div class="param-row">
+          <div class="param-label">${_t("启用浏览器工具")}</div>
+          <div class="param-input">
+            <div class="checkbox-wrap">
+              <input type="checkbox" id="settings-browser-enabled">
+              <span>${_t("允许 agent 使用内置浏览器调试网页")}</span>
+            </div>
+            <div class="param-desc">${_t("默认关闭。开启后 tigerAgent 会注册 browser 工具，agent 可按需启动无头 Chrome/Chromium 打开页面、点击、读取 console/network 和截图；服务端无桌面，浏览器不弹窗口。需要本机已安装 Chrome/Chromium/Edge。写入 tigerAgent.json 的 browser.enabled，保存后会重建工具集")}</div>
+          </div>
+        </div>
       </div>
 
       <!-- 模型配置 -->

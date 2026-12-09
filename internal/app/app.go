@@ -14,6 +14,7 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/agent"
 	"github.com/tigerAgent/tigerAgent/internal/agent/notify"
 	"github.com/tigerAgent/tigerAgent/internal/agent/tools/mcp"
+	"github.com/tigerAgent/tigerAgent/internal/browser"
 	"github.com/tigerAgent/tigerAgent/internal/clipboard"
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	railctx "github.com/tigerAgent/tigerAgent/internal/context"
@@ -175,6 +176,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		app.cleanupFuncs,
 		func(context.Context) error { return db.Release(dataDir) },
 		func(ctx context.Context) error { return mcp.Close(ctx) },
+		func(context.Context) error { browser.Default().CloseWorkspace(store.WorkingDir()); return nil },
 	)
 
 	// TODO: remove the concept of agent config, most likely.

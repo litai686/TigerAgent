@@ -45,6 +45,75 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "BrowserConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable the built-in browser tool. Off by default because the tool catalogue costs context on every request"
+        },
+        "executable": {
+          "type": "string",
+          "description": "Path to a Chrome/Chromium executable. Empty auto-detects"
+        },
+        "allowed_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Hosts the browser may navigate to. Empty means localhost/127.0.0.1/::1; [\"*\"] allows all"
+        },
+        "allow_file": {
+          "type": "boolean",
+          "description": "Allow file:// URLs"
+        },
+        "idle_timeout_sec": {
+          "type": "integer",
+          "description": "Seconds before an idle browser session is closed. 0 uses 300"
+        },
+        "max_sessions": {
+          "type": "integer",
+          "description": "Maximum concurrent browser sessions. 0 uses 3; values above 10 clamp"
+        },
+        "no_sandbox": {
+          "type": "boolean",
+          "description": "Pass --no-sandbox. Only for trusted Linux containers/root environments"
+        },
+        "max_console_entries": {
+          "type": "integer",
+          "description": "Console ring buffer size. 0 uses 200"
+        },
+        "max_network_entries": {
+          "type": "integer",
+          "description": "Network ring buffer size. 0 uses 200"
+        },
+        "profile_dir": {
+          "type": "string",
+          "description": "Persistent browser profile root; each session gets a subdirectory. Empty uses a temporary profile"
+        },
+        "managed_download": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "auto",
+            "off"
+          ],
+          "description": "Chrome for Testing download policy: ask",
+          "default": "ask"
+        },
+        "managed_deps": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "auto",
+            "off"
+          ],
+          "description": "Linux missing-library policy: ask",
+          "default": "ask"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "Completions": {
       "properties": {
         "max_depth": {
@@ -121,6 +190,10 @@
             "$ref": "#/$defs/WorkDirEntry"
           },
           "type": "array"
+        },
+        "browser": {
+          "$ref": "#/$defs/BrowserConfig",
+          "description": "Built-in browser debugging tool configuration"
         }
       },
       "additionalProperties": false,
@@ -502,10 +575,6 @@
           "type": "integer",
           "description": "Number of per-turn undo snapshots kept per session (file-level undo reach). 0 uses the default of 10; values above 100 are clamped. Each snapshot is a full working-tree git commit",
           "default": 10
-        },
-        "server": {
-          "$ref": "#/$defs/ServerOptions",
-          "description": "Transport security for server mode (tcp:// only): TLS 1.3 with SPKI pinning and a bearer token"
         }
       },
       "additionalProperties": false,
@@ -610,8 +679,12 @@
         },
         "idle_timeout_seconds": {
           "type": "integer",
-          "description": "Max seconds between stream chunks before aborting; 0 uses default (600s), negative disables",
-          "default": 600
+          "description": "Max seconds between stream chunks before aborting; 0 uses default (600s)",
+          "default": 600,
+          "examples": [
+            900,
+            -1
+          ]
         },
         "discover_models": {
           "type": "boolean",
@@ -713,40 +786,6 @@
         "model",
         "provider"
       ]
-    },
-    "ServerOptions": {
-      "properties": {
-        "tls": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "on",
-            "off"
-          ],
-          "description": "TLS mode for the server transport: auto (on for tcp",
-          "default": "auto"
-        },
-        "cert_file": {
-          "type": "string",
-          "description": "Server certificate file (PEM or DER). Requires key_file"
-        },
-        "key_file": {
-          "type": "string",
-          "description": "Server private key file (PKCS#8 PEM or DER). Requires cert_file"
-        },
-        "cert_validity_days": {
-          "type": "integer",
-          "description": "Lifetime of the self-signed server certificate in days",
-          "default": 3650
-        },
-        "allow_plaintext_tcp": {
-          "type": "boolean",
-          "description": "Allow a plaintext tcp listener without TLS (dangerous)",
-          "default": false
-        }
-      },
-      "additionalProperties": false,
-      "type": "object"
     },
     "TUIOptions": {
       "properties": {

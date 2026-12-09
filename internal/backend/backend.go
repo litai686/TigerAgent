@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tigerAgent/tigerAgent/internal/app"
+	"github.com/tigerAgent/tigerAgent/internal/browser"
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	"github.com/tigerAgent/tigerAgent/internal/csync"
 	"github.com/tigerAgent/tigerAgent/internal/db"
@@ -483,6 +484,9 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	// workspace.
 	if err := b.admitLocked(clientID); err != nil {
 		b.mu.Unlock()
+		if ws.Cfg != nil {
+			browser.Default().CloseWorkspace(ws.Cfg.WorkingDir())
+		}
 		ws.invokeShutdown()
 		return nil, proto.Workspace{}, err
 	}
@@ -842,6 +846,9 @@ func (b *Backend) teardown(ws *Workspace) {
 	autoExit := b.autoExitOnIdle
 	b.mu.Unlock()
 
+	if ws.Cfg != nil {
+		browser.Default().CloseWorkspace(ws.Cfg.WorkingDir())
+	}
 	ws.invokeShutdown()
 
 	if !idle {
@@ -859,6 +866,7 @@ func (b *Backend) teardown(ws *Workspace) {
 	b.closing = true
 	b.mu.Unlock()
 	slog.Info("Last workspace removed, shutting down server...")
+	browser.Default().CloseAll()
 	b.shutdownFn()
 }
 

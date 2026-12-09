@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/tigerAgent/tigerAgent/internal/agent/tools"
+	"github.com/tigerAgent/tigerAgent/internal/executil"
 	"github.com/tigerAgent/tigerAgent/internal/message"
 )
 
@@ -729,7 +730,7 @@ func (s *Snapshotter) runGitStdin(ctx context.Context, input string, args ...str
 // gitCommand builds a git invocation with the working dir and identity env
 // shared by runGit / runGitStdin.
 func (s *Snapshotter) gitCommand(ctx context.Context, indexFile string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := executil.CommandContext(ctx, "git", args...)
 	cmd.Dir = s.workingDir
 	env := append(
 		os.Environ(),

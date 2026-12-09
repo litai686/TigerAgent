@@ -39,11 +39,14 @@ async function loadSettings() {
   const view = await getSettings();
   const local = prefs.localSettings();
   const vision = view && view.agent_vision_model;
+  const browser = view && view.browser;
   return Object.assign({}, local, {
     agent_proxy: view.agent_proxy || { enabled: false, url: "" },
     agent_vision_model: vision && vision.provider && vision.model ? vision.provider + "/" + vision.model : "",
     agent_allow_all_tools: !!(view.options && view.options.bash_allow_all),
     agent_project_memory_sync: !(view.options && view.options.project_memory_sync === false),
+    agent_browser_enabled: !!(browser && browser.enabled),
+    browser_config: browser || null,
     server: {},
   });
 }
@@ -65,6 +68,13 @@ async function saveSettings(settings) {
     options.project_memory_sync = s.agent_project_memory_sync !== false;
   }
   if (Object.keys(options).length) patch.options = options;
+  if (Object.prototype.hasOwnProperty.call(s, "agent_browser_enabled")) {
+    // 服务端 browser 为整对象写入：以最近一次快照为底，只改 enabled，
+    // 不丢 allowed_hosts / executable 等手工配置。浏览器固定无头运行。
+    const browser = Object.assign({}, s.browser_config || {});
+    browser.enabled = s.agent_browser_enabled === true;
+    patch.browser = browser;
+  }
   if (Object.keys(patch).length) await request("POST", "/v1/settings", patch);
 }
 

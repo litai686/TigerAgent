@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -24,6 +23,7 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/csync"
 	"github.com/tigerAgent/tigerAgent/internal/discover"
 	"github.com/tigerAgent/tigerAgent/internal/env"
+	"github.com/tigerAgent/tigerAgent/internal/executil"
 	"github.com/tigerAgent/tigerAgent/internal/filepathext"
 	"github.com/tigerAgent/tigerAgent/internal/fsext"
 	"github.com/tigerAgent/tigerAgent/internal/home"
@@ -32,6 +32,10 @@ import (
 // Load loads the configuration from the default paths and returns a
 // ConfigStore that owns both the pure-data Config and all runtime state.
 func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
+	// Keep a rollback snapshot before any load/repair path can touch the
+	// global file. Failure is non-fatal: the file may not exist yet.
+	_ = EnsureGlobalBackup()
+
 	// Migrate deprecated disable_notifications before loading config.
 	migrateDisableNotifications()
 
@@ -525,6 +529,10 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 		c.MCP = make(map[string]MCPConfig)
 	}
 
+	if c.Browser != nil {
+		c.Browser.applyDefaults()
+	}
+
 	// Add the default context paths if they are not already present
 	c.Options.ContextPaths = append(slices.Clone(defaultContextPaths), c.Options.ContextPaths...)
 
@@ -967,7 +975,7 @@ func worktreeRoot(dir string) string {
 }
 
 func computeWorktreeRoot(dir string) string {
-	cmd := exec.CommandContext(
+	cmd := executil.CommandContext(
 		context.Background(),
 		"git", "rev-parse", "--show-toplevel",
 	)

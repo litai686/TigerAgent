@@ -42,6 +42,7 @@ type SettingsView struct {
 	MCP                 []SettingsMCPView        `json:"mcp"`
 	WorkDirectories     []config.WorkDirEntry    `json:"work_directories"`
 	Server              SettingsServerView       `json:"server"`
+	Browser             *config.BrowserConfig    `json:"browser,omitempty"`
 }
 
 // SettingsOptionsView carries the agent behaviour switches the desktop can
@@ -112,6 +113,7 @@ type SettingsPatch struct {
 	MCP              map[string]config.MCPConfig      `json:"mcp,omitempty"`
 	RemoveMCP        []string                         `json:"remove_mcp,omitempty"`
 	WorkDirectories  *[]config.WorkDirEntry           `json:"work_directories,omitempty"`
+	Browser          *config.BrowserConfig            `json:"browser,omitempty"`
 }
 
 // SettingsOptionsPatch carries the optional boolean switches.
@@ -145,6 +147,7 @@ func (b *Backend) SettingsView() SettingsView {
 		WorkDirectories: cfg.WorkDirectories,
 		Providers:       []SettingsProviderView{},
 		MCP:             []SettingsMCPView{},
+		Browser:         cfg.Browser.CloneWithDefaults(),
 	}
 	if cfg.AgentProxy != nil {
 		proxy := *cfg.AgentProxy
@@ -255,6 +258,7 @@ func (b *Backend) ApplySettings(patch SettingsPatch) (SettingsView, error) {
 	cfg := b.cfg.Config()
 	kv := map[string]any{}
 	var removals []string
+	wasBrowserEnabled := cfg.BrowserToolsEnabled()
 
 	if patch.AgentProxy != nil {
 		proxy := *patch.AgentProxy
@@ -353,6 +357,13 @@ func (b *Backend) ApplySettings(patch SettingsPatch) (SettingsView, error) {
 		kv["work_directories"] = dirs
 	}
 
+	if patch.Browser != nil {
+		if err := patch.Browser.Validate(); err != nil {
+			return SettingsView{}, fmt.Errorf("%w: %v", ErrSettingsInvalid, err)
+		}
+		kv["browser"] = patch.Browser.CloneWithDefaults()
+	}
+
 	// Reject unknown/hostile keys even though this handler builds the map
 	// itself: the whitelist is the single source of truth for what a remote
 	// client may write.
@@ -384,6 +395,17 @@ func (b *Backend) ApplySettings(patch SettingsPatch) (SettingsView, error) {
 	// （/providers 快照与 agent 模型构建读的都是 ws.Cfg），桌面端只能提示
 	// 「重启 Agent 后生效」。这里一次性刷新所有存活 workspace。
 	b.reloadLiveWorkspaceConfigs()
+
+	// Toggling the browser tool changes the tool catalogue, which agents cache
+	// in their coordinator; rebuild them so the tool appears/disappears without
+	// a server restart.
+	if patch.Browser != nil && b.cfg.Config().BrowserToolsEnabled() != wasBrowserEnabled {
+		for _, ws := range b.ListWorkspaces() {
+			if err := b.UpdateAgent(context.Background(), ws.ID); err != nil {
+				slog.Warn("browser config: failed to rebuild agent tools", "workspace", ws.ID, "error", err)
+			}
+		}
+	}
 
 	b.publishAllConfigChanged()
 	return b.SettingsView(), nil

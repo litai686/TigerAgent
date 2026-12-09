@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/tigerAgent/tigerAgent/internal/executil"
 	"github.com/tigerAgent/tigerAgent/internal/log"
 )
 
@@ -44,7 +45,7 @@ func getRgCmd(ctx context.Context, globPattern string) *exec.Cmd {
 		}
 		args = append(args, "--glob", globPattern)
 	}
-	return exec.CommandContext(ctx, name, args...)
+	return executil.CommandContext(ctx, name, args...)
 }
 
 func getRgSearchCmd(ctx context.Context, pattern, path string, opts grepOptions) *exec.Cmd {
@@ -72,5 +73,5 @@ func getRgSearchCmd(ctx context.Context, pattern, path string, opts grepOptions)
 	}
 	args = append(args, "-e", pattern, "--", path)
 
-	return exec.CommandContext(ctx, name, args...)
+	return executil.CommandContext(ctx, name, args...)
 }

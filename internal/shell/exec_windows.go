@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tigerAgent/tigerAgent/internal/executil"
 	"mvdan.cc/sh/v3/interp"
 )
 
@@ -28,6 +29,7 @@ func isolateProcess(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.CreationFlags |= createNewProcessGroup
+	executil.HideWindow(cmd)
 }
 
 // processGroupExecHandler returns an ExecHandlerFunc that creates processes
@@ -78,7 +80,7 @@ func processGroupExecHandler(killTimeout time.Duration) interp.ExecHandlerFunc {
 // It uses taskkill /T /F which reliably terminates the entire process
 // tree by calling TerminateProcess on every process in the tree.
 func killProcessTree(pid int) {
-	killCmd := exec.Command("taskkill", "/T", "/F", "/PID", fmt.Sprintf("%d", pid))
+	killCmd := executil.Command("taskkill", "/T", "/F", "/PID", fmt.Sprintf("%d", pid))
 	killCmd.Stdout = io.Discard
 	killCmd.Stderr = io.Discard
 	_ = killCmd.Run()
