@@ -44,8 +44,9 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	removeLegacyWorkDirectories()
 
 	configPaths := lookupConfigs(workingDir)
+	configEntries := snapshotConfigPaths(configPaths)
 
-	cfg, loadedPaths, err := loadFromConfigPaths(configPaths)
+	cfg, loadedPaths, err := loadFromConfigEntries(configEntries)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config from paths %v: %w", configPaths, err)
 	}
@@ -65,7 +66,8 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	}
 
 	// Load workspace config last so it has highest priority.
-	if wsData, err := os.ReadFile(store.workspacePath); err == nil && len(wsData) > 0 {
+	workspaceEntry := readConfigSource(store.workspacePath)
+	if wsData := workspaceEntry.data; workspaceEntry.err == nil && len(wsData) > 0 {
 		if !json.Valid(wsData) {
 			return nil, fmt.Errorf("invalid JSON in config file %s", store.workspacePath)
 		}
@@ -147,6 +149,15 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 
 	// Capture initial staleness snapshot
 	store.captureStalenessSnapshot(loadedPaths)
+	fingerprintEntries := slices.Clone(configEntries)
+	if dataDir := store.Config().Options.DataDirectory; dataDir != "" {
+		effectiveWorkspacePath := filepath.Join(dataDir, fmt.Sprintf("%s.json", appName))
+		if effectiveWorkspacePath != store.workspacePath {
+			workspaceEntry = readConfigSource(effectiveWorkspacePath)
+		}
+		fingerprintEntries = append(fingerprintEntries, workspaceEntry)
+	}
+	store.reloadFingerprint = configSourceFingerprint(fingerprintEntries)
 
 	return store, nil
 }
@@ -693,25 +704,28 @@ func dedupeConfigPaths(paths []string) []string {
 }
 
 func loadFromConfigPaths(configPaths []string) (*Config, []string, error) {
+	return loadFromConfigEntries(snapshotConfigPaths(configPaths))
+}
+
+func loadFromConfigEntries(entries []configSourceEntry) (*Config, []string, error) {
 	var configs [][]byte
 	var loaded []string
 
-	for _, path := range configPaths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			if os.IsNotExist(err) {
+	for _, entry := range entries {
+		if entry.err != nil {
+			if os.IsNotExist(entry.err) {
 				continue
 			}
-			return nil, nil, fmt.Errorf("failed to open config file %s: %w", path, err)
+			return nil, nil, fmt.Errorf("failed to open config file %s: %w", entry.path, entry.err)
 		}
-		if len(data) == 0 {
+		if len(entry.data) == 0 {
 			continue
 		}
-		if !json.Valid(data) {
-			return nil, nil, fmt.Errorf("invalid JSON in config file %s", path)
+		if !json.Valid(entry.data) {
+			return nil, nil, fmt.Errorf("invalid JSON in config file %s", entry.path)
 		}
-		configs = append(configs, data)
-		loaded = append(loaded, path)
+		configs = append(configs, entry.data)
+		loaded = append(loaded, entry.path)
 	}
 
 	cfg, err := loadFromBytes(configs)

@@ -1,5 +1,5 @@
-// Agent 权限模式同步：审批模式已移除，执行模式 = YOLO 直通（服务端 skip=true，不产生权限请求）
-import { t as _t } from "../../i18n.js";
+// Agent 权限模式同步：审批模式已移除，服务端固定 YOLO 直通（不产生权限请求），
+// 无需再向服务端同步 skip 状态。
 import { S } from "./store.js";
 import { api } from "./api.js";
 
@@ -7,21 +7,11 @@ import { api } from "./api.js";
 // 弹窗与排队逻辑已删除，保留空实现以兼容各调用点（session/sse/workspace）。
 export function resetPermissionState() {}
 
-// 将本地权限模式实时同步到 Agent 服务端（中途切换下一轮 run 时生效）。
-// 服务端状态只在创建工作区时传入一次，之后必须靠这个接口更新。
-export async function syncModeToServer() {
-  if (!S.serverInfo || !S.serverInfo.workspace_id) return;
-  try {
-    await api("POST", "/v1/workspaces/" + S.serverInfo.workspace_id + "/permissions/skip", {
-      skip: true
-    });
-  } catch (e) {
-    console.warn("[agent] 同步 skip 状态到服务端失败:", e);
-  }
-}
+// 服务端固定 YOLO，不再需要把权限模式同步到 /permissions/skip（接口已删除）。
+export async function syncModeToServer() {}
 
-// SSE permission_request 兜底处理：正常情况下 skip=true 服务端不会发权限请求，
-// 只有同步瞬间的竞态才可能到达这里 → 直接放行（执行模式本就直通）。
+// 旧服务端兼容：正常固定 YOLO 服务端不会发送 permission_request，
+// 若收到则直接授予，避免阻塞到工具超时。
 export function handlePermissionRequest(data) {
   api("POST", "/v1/workspaces/" + S.serverInfo.workspace_id + "/permissions/grant", {
     permission: data, action: "allow"

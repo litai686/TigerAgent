@@ -6,10 +6,10 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"html/template"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"text/template"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -110,7 +110,7 @@ func blockFuncs(allowAll bool) []shell.BlockFunc {
 func NewBashTool(permissions permission.Service, workingDir string, attribution *config.Attribution, modelID string, allowAll bool, ft filetracker.Service) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
 		BashToolName,
-		string(bashDescription(attribution, modelID, allowAll)),
+		bashDescription(attribution, modelID, allowAll),
 		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Command == "" {
 				return fantasy.NewTextErrorResponse("missing command"), nil
@@ -151,8 +151,9 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 				startTime := time.Now()
 				bgManager := shell.GetBackgroundShellManager()
 				bgManager.Cleanup()
+				ownerID := shell.OwnerFromContext(ctx)
 				// Use background context so it continues after tool returns
-				bgShell, err := bgManager.Start(context.Background(), execWorkingDir, blockFuncs(allowAll), params.Command, params.Description)
+				bgShell, err := bgManager.StartForOwner(context.Background(), ownerID, sessionID, execWorkingDir, blockFuncs(allowAll), params.Command, params.Description)
 				if err != nil {
 					return fantasy.ToolResponse{}, fmt.Errorf("error starting background shell: %w", err)
 				}
@@ -231,7 +232,8 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 			// Start with detached context so it can survive if moved to background
 			bgManager := shell.GetBackgroundShellManager()
 			bgManager.Cleanup()
-			bgShell, err := bgManager.Start(context.Background(), execWorkingDir, blockFuncs(allowAll), params.Command, params.Description)
+			ownerID := shell.OwnerFromContext(ctx)
+			bgShell, err := bgManager.StartForOwner(context.Background(), ownerID, sessionID, execWorkingDir, blockFuncs(allowAll), params.Command, params.Description)
 			if err != nil {
 				return fantasy.ToolResponse{}, fmt.Errorf("error starting shell: %w", err)
 			}

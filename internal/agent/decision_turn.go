@@ -21,9 +21,8 @@ const decisionMaxAttempts = 2
 
 // runDecisionTurn is the server-side decision mode. It is a parallel pipeline
 // to runMainLoopWithLLM, not a branch inside it: the main loop keeps its
-// empty-stop / narrative-stop / todos-nudge / degradation-watchdog recovery
-// untouched, so ordinary turns (TUI + desktop chat) run exactly the code they
-// ran before.
+// empty-stop / narrative-stop / degradation-watchdog recovery untouched, so
+// ordinary turns (TUI + desktop chat) run exactly the code they ran before.
 //
 // The turn reuses the same plumbing as the main loop — history/attachment
 // preparation, the message store (which publishes the SSE created/updated
@@ -114,6 +113,15 @@ func (a *sessionAgent) runDecisionTurn(
 		totalText   strings.Builder
 		lastParseEr error
 	)
+	// Report steps/text_bytes on agent.turn.end like the main loop does.
+	// text_bytes is the raw streamed text (totalText): the decision payload is
+	// stripped from the persisted message, so Content().Text is usually empty.
+	defer func() {
+		if result == nil {
+			return
+		}
+		addTurnLoopStats(call.Trace, len(result.Steps), totalText.Len(), 0)
+	}()
 	// max_output_tokens is internal only (never sent): the provider decides
 	// how much a decision turn may generate.
 	// Structured output is probed per request. It is also dropped for the

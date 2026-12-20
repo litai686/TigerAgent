@@ -6,13 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tigerAgent/tigerAgent/internal/shell"
 	"github.com/stretchr/testify/require"
+	"github.com/tigerAgent/tigerAgent/internal/shell"
 )
 
 func startJobShell(t *testing.T, command string) *shell.BackgroundShell {
 	t.Helper()
-	bgShell, err := shell.GetBackgroundShellManager().Start(context.Background(), t.TempDir(), nil, command, "test job")
+	bgShell, err := shell.GetBackgroundShellManager().Start(context.Background(), "test-session", t.TempDir(), nil, command, "test job")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = shell.GetBackgroundShellManager().Kill(bgShell.ID) })
 	return bgShell

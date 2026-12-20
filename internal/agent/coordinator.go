@@ -33,6 +33,7 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
 	"github.com/tigerAgent/tigerAgent/internal/session"
+	"github.com/tigerAgent/tigerAgent/internal/shell"
 	"github.com/tigerAgent/tigerAgent/internal/skills"
 	"github.com/tigerAgent/tigerAgent/internal/undo"
 	"github.com/tigerAgent/tigerAgent/internal/vision"
@@ -127,9 +128,13 @@ type coordinator struct {
 	permissions permission.Service
 	history     history.Service
 	filetracker filetracker.Service
-	notify      pubsub.Publisher[notify.Notification]
-	runComplete pubsub.Publisher[notify.RunComplete]
-	snapshotter *undo.Snapshotter
+	// shellOwnerID identifies this workspace's jobs in the process-wide
+	// background shell manager. Runs carry it in their context so bash/job_*
+	// only resolve jobs owned by this workspace while quotas stay process-wide.
+	shellOwnerID string
+	notify       pubsub.Publisher[notify.Notification]
+	runComplete  pubsub.Publisher[notify.RunComplete]
+	snapshotter  *undo.Snapshotter
 	// projectStore is shared by the top-level and task agents so concurrent
 	// compactions cannot overwrite each other's project_memory.json updates.
 	projectStore *railctx.ProjectStore
@@ -190,6 +195,17 @@ type coordinator struct {
 	prefixWarnOnce sync.Once
 }
 
+// CoordinatorOption configures a coordinator built by NewCoordinator.
+type CoordinatorOption func(*coordinator)
+
+// WithBackgroundShellOwner binds the coordinator's agent runs to the given
+// workspace ownership token for background shell jobs. Runs carry it in their
+// context so bash/job_output/job_kill only resolve jobs owned by this
+// workspace. Empty leaves the legacy ownerless scope.
+func WithBackgroundShellOwner(ownerID string) CoordinatorOption {
+	return func(c *coordinator) { c.shellOwnerID = ownerID }
+}
+
 func NewCoordinator(
 	ctx context.Context,
 	cfg *config.ConfigStore,
@@ -201,6 +217,7 @@ func NewCoordinator(
 	notify pubsub.Publisher[notify.Notification],
 	runComplete pubsub.Publisher[notify.RunComplete],
 	skillsMgr *skills.Manager,
+	options ...CoordinatorOption,
 ) (Coordinator, error) {
 	// Skills are pre-discovered by the caller (see app.New /
 	// backend.CreateWorkspace) and passed in via the manager. If no
@@ -229,6 +246,11 @@ func NewCoordinator(
 		allSkills:    allSkills,
 		activeSkills: activeSkills,
 		skillTracker: skillTracker,
+	}
+	for _, opt := range options {
+		if opt != nil {
+			opt(c)
+		}
 	}
 
 	// The snapshotter underpins per-turn undo. Its index lives under the
@@ -285,6 +307,9 @@ func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sess
 // dispatchMu; when nil (the in-process/local path) no accept tracking
 // applies.
 func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+	// Carry the workspace ownership token through every tool call in this
+	// run (including sub-agents, which inherit the parent tool ctx).
+	ctx = shell.WithOwner(ctx, c.shellOwnerID)
 	tReady := time.Now()
 	if err := c.readyWg.Wait(); err != nil {
 		return nil, err
@@ -643,6 +668,12 @@ func (c *coordinator) buildAgent(ctx context.Context, prompt *prompt.Prompt, age
 		ProjectMemorySync:         projectMemorySync,
 		ReadFiles:                 readFiles,
 		MaxSummarizeTokens:        opts.MaxSummarizeTokens,
+		WorkingDir:                c.cfg.WorkingDir(),
+		NoWriteNudgeAfter:         c.cfg.Config().Options.NoWriteNudgeAfter,
+		NoWriteNudge2After:        c.cfg.Config().Options.NoWriteNudge2After,
+		NoWriteHardStopAfter:      c.cfg.Config().Options.NoWriteHardStopAfter,
+		NoWriteTimeBudget:         time.Duration(c.cfg.Config().Options.NoWriteTimeBudgetMS) * time.Millisecond,
+		JobWaitTimeBudget:         time.Duration(c.cfg.Config().Options.JobWaitTimeBudgetMS) * time.Millisecond,
 		// LLM query expansion (no-embedding recall) is wired on
 		// unconditionally: this is a local-model agent with no per-call
 		// cost, and the goal is to keep recall accurate as history grows

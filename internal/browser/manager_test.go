@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,34 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tigerAgent/tigerAgent/internal/config"
 )
+
+func TestManagerGetReusesLiveSession(t *testing.T) {
+	store, err := config.Init(t.TempDir(), "", false)
+	require.NoError(t, err)
+	store.Config().Browser = &config.BrowserConfig{Enabled: true}
+
+	m := NewManager()
+	key := sessionKey(store.WorkingDir(), "s1")
+	live := &Browser{}
+	m.sessions[key] = live
+	m.lastUsed[key] = time.Now().Add(-time.Hour)
+
+	got, err := m.Get(context.Background(), store, "s1")
+	require.NoError(t, err)
+	require.Same(t, live, got)
+}
+
+func TestManagerGetRequiresEnabledBrowser(t *testing.T) {
+	store, err := config.Init(t.TempDir(), "", false)
+	require.NoError(t, err)
+	store.Config().Browser = &config.BrowserConfig{Enabled: false}
+
+	_, err = NewManager().Get(context.Background(), store, "s1")
+	require.Error(t, err)
+	browserErr, ok := AsError(err)
+	require.True(t, ok)
+	require.Equal(t, ErrNotStarted, browserErr.Kind)
+}
 
 func TestManagerCleanupStaleProfiles(t *testing.T) {
 	dataDir := t.TempDir()

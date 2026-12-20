@@ -314,7 +314,6 @@ async function setupWorkspace(workdir) {
         if (!S.workspaceInfo) {
           const newWs = await api("POST", "/v1/workspaces", {
             path: workdir,
-            yolo: true, // 审批模式已移除：权限请求直通
             client_id: S.clientId
           });
           S.workspaceInfo = { id: newWs.id, path: newWs.path, name: workspaceName(newWs.path) };

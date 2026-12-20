@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -187,6 +188,10 @@ const (
 	// discardStreamInterrupted: the provider's SSE stream was cut
 	// mid-generation and the partial step was discarded.
 	discardStreamInterrupted = "discard_stream_interrupted"
+	// discardRepetition: the step's assistant output repeated the step
+	// before it verbatim; the duplicate was discarded and its tool batch was
+	// not executed.
+	discardRepetition = "discard_repetition"
 )
 
 // reasoningOverrunMaxTokens is the maximum output (reasoning + text) a single
@@ -224,31 +229,6 @@ func crossTurnAnchorCompensation(messages []llm.Message) int64 {
 		}
 	}
 	return comp
-}
-
-// todosProgressedSince reports whether the todo list moved forward since the
-// snapshot taken at the previous incomplete-todos nudge: some snapshotted
-// item is now completed, or the incomplete set shrank (items may be reworded
-// by the model, so a shrinking count is accepted as progress too).
-func todosProgressedSince(snapshot, current []session.Todo) bool {
-	if len(snapshot) == 0 {
-		return false
-	}
-	completed := make(map[string]struct{})
-	incompleteNow := 0
-	for _, td := range current {
-		if td.Status == session.TodoStatusCompleted {
-			completed[td.Content] = struct{}{}
-		} else {
-			incompleteNow++
-		}
-	}
-	for _, td := range snapshot {
-		if _, ok := completed[td.Content]; ok {
-			return true
-		}
-	}
-	return incompleteNow < len(snapshot)
 }
 
 // isMutatingToolName reports whether a successful call of this tool is
@@ -451,14 +431,98 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// change between steps of a turn.
 	toolsDigest := toolCatalogueDigest(llmTools)
 
+	// Session-level guard: a fresh turn clears the run-scoped write flag but
+	// keeps the repetition windows; a compaction resume keeps both, because
+	// the loop that caused the compaction is usually still in progress.
+	if call.summarizeResumes == 0 {
+		a.resetRunLoopGuard(call.SessionID)
+	}
+	// noWriteSteps counts consecutive tool steps without a successful file
+	// write. It is run-scoped (reset on resume) while mutatedRun lives on the
+	// session guard so a post-compaction segment still knows the run already
+	// edited files.
+	noWriteSteps := 0
+	noWriteNudged := false
+	noWriteNudge2Sent := false
+	noWriteFinalNudged := false
+	noWriteGraceSteps := 0
+	// lastWriteAt is when the run last changed the workspace (write tool, or a
+	// bash/download step whose git fingerprint changed). The wall-clock budget
+	// is measured from here but only counts idle gaps (neither model generation
+	// nor tool execution), so a slow reasoning model is never stopped for
+	// thinking; a genuinely stuck run is bounded by the step limits instead.
+	var lastWriteAt time.Time
+	// toolBusySinceWrite accumulates time spent inside tools after the last
+	// workspace change. The wall-clock no-write budget must exclude it: a
+	// legitimate long build/test run is not idle spin and must not trigger the
+	// final-summary nudge as soon as it finishes.
+	var toolBusySinceWrite time.Duration
+	// llmBusySinceWrite accumulates model generation time after the last
+	// workspace change. A slow reasoning model can spend minutes per step;
+	// that is not idle spin either, and counting it made the 5-minute budget
+	// stop legitimate verification after a handful of steps (field 2026-12-11:
+	// turn stopped at 3 steps with ~383 s of excluded tool time but ~2 min of
+	// thinking per step).
+	var llmBusySinceWrite time.Duration
+	// wsFingerprint is the git dirty-state hash captured after the last write;
+	// wsFingerprintValid is false outside git repositories, where bash changes
+	// cannot be observed and only the step/time budgets apply.
+	wsFingerprint := ""
+	wsFingerprintValid := false
+	noWriteLimits := resolveNoWriteGuardLimits(a.noWriteNudgeAfter, a.noWriteNudge2After, a.noWriteHardStopAfter, a.noWriteTimeBudget)
+	emitNoWriteGuard := func(reason string, step int, workspaceChanged bool) {
+		elapsed := time.Duration(0)
+		if !lastWriteAt.IsZero() {
+			elapsed = time.Since(lastWriteAt)
+		}
+		idle := elapsed - toolBusySinceWrite - llmBusySinceWrite
+		if idle < 0 {
+			idle = 0
+		}
+		// workspace_changed is a progress reset (a bash/download step changed
+		// the workspace after a write), not a guard trip: logging it at WARN
+		// with the same "no-write guard" message made healthy runs look stuck.
+		level, msg := slog.LevelWarn, "Agent loop no-write guard"
+		if reason == "workspace_changed" {
+			level, msg = slog.LevelInfo, "Agent loop no-write guard reset after workspace change"
+		}
+		admlog.Emit(level, "agent.loop", "agent.loop.guard", msg, map[string]any{
+			"reason": reason, "no_write_steps": noWriteSteps,
+			"nudge_after": noWriteLimits.nudgeAfter, "nudge2_after": noWriteLimits.nudge2After,
+			"hard_stop_after":        noWriteLimits.hardStopAfter,
+			"time_budget_ms":         noWriteLimits.timeBudget.Milliseconds(),
+			"elapsed_since_write_ms": elapsed.Milliseconds(),
+			"tool_busy_ms":           toolBusySinceWrite.Milliseconds(),
+			"llm_busy_ms":            llmBusySinceWrite.Milliseconds(),
+			"idle_since_write_ms":    idle.Milliseconds(),
+			"workspace_changed":      workspaceChanged,
+			"fingerprint_available":  wsFingerprintValid,
+		}, admlog.TraceFromContext(genCtx).With("step", step))
+	}
+	// pendingJobPolls counts consecutive polls for logs; jobWaitStartedAt
+	// bounds blocking waits by wall-clock time; quickJobPolls bounds
+	// non-blocking wait=false spins; lastPollCompanion keeps the bash status
+	// command of the previous pending poll so a changed command is not
+	// exempted as the same wait.
+	pendingJobPolls := 0
+	quickJobPolls := 0
+	jobWaitStartedAt := time.Time{}
+	jobPollNudged := false
+	lastPollCompanion := ""
+	// toolRepeatNudged bounds the warning injected when the same tool input
+	// shows up in consecutive steps. It resets when the streak breaks so a
+	// later streak gets its own warning.
+	toolRepeatNudged := false
+
 	var steps []fantasy.StepResult
-	// stepContents mirrors steps but carries each step's real tool
-	// interactions (call + result) so the loop detector
-	// (hasRepeatedToolCalls) can actually inspect them. The StepResult
-	// itself is left content-free on purpose so we don't change the
-	// shape of the returned AgentResult.
-	var stepContents []fantasy.ResponseContent
 	var totalText strings.Builder
+	// turnToolCalls counts the tool calls the model emitted in this loop
+	// segment (one per distinct call id), reported with the step count and
+	// text size on agent.turn.end via the turn-level stats store.
+	turnToolCalls := 0
+	defer func() {
+		addTurnLoopStats(call.Trace, len(steps), totalText.Len(), turnToolCalls)
+	}()
 	sessionLock := sync.Mutex{}
 	sanitizedToolCalls := make(map[string]bool)
 	// consecutiveToolFailures tracks, per tool name, how many times it has
@@ -491,33 +555,14 @@ func (a *sessionAgent) runMainLoopWithLLM(
 	// got compacted, then replied "OK" and ended the turn).
 	resumeNudges := 0
 	const maxResumeNudges = 1
-	// Incomplete-todo nudge budget, progress-aware: instead of a fixed
-	// lifetime allowance we count CONSECUTIVE nudges that produced no
-	// observable progress — no snapshotted todo got completed and no
-	// state-mutating tool ran successfully since the nudge. Real progress
-	// resets the streak, so a slow-but-working model keeps getting pushed
-	// to the finish line; only a verifiably stuck model runs out.
-	// todoNudgesTotal is the hard lifetime circuit breaker bounding the
-	// turn regardless (successful-but-useless mutations could otherwise
-	// refill the streak forever).
-	todoNoProgressNudges := 0
-	const maxTodoNoProgressNudges = 3
-	todoNudgesTotal := 0
-	const maxTodoNudgesTotal = 10
-	// Fake-completion detection: when the model responds to a todo nudge by
-	// only calling the todos tool (marking items as completed without doing
-	// the actual work), we detect this and nudge again to do real work.
-	// This prevents the common failure where the model "fake-completes" all
-	// todos to end the turn, leaving the actual code changes undone.
-	todoNudgeSent := false
-	productiveWorkSinceTodoNudge := false
-	// mutatingWorkSinceTodoNudge tracks whether a state-mutating tool
-	// (edit/write/bash/...) ran successfully since the last todo nudge —
-	// the "real work" signal that refills the no-progress streak above.
-	mutatingWorkSinceTodoNudge := false
-	var todoNudgeSnapshot []session.Todo
-	todoFakeCompleteNudges := 0
-	const maxTodoFakeCompleteNudges = 2
+	// Stop with incomplete todos is terminal: the todo list is a model-
+	// maintained aid, so a prose final answer is never turned into an in-turn
+	// retry. Field run 2026-12-16: a 35-minute turn ended 11 times in prose and
+	// each stop was answered with another "Reminder #N" nudge (10 total), so
+	// users saw a complete final answer followed by more reasoning and tool
+	// calls over and over. Clients surface run_complete.incomplete_todos and
+	// let the user decide whether to send "继续" (a fresh turn). The mid-run
+	// reminders below keep the list fresh while the model is actually working.
 	// Mid-run todo progress reminder: the model's only signal about the list is
 	// its own earlier `todos` call, so on long turns it silently drops the
 	// per-item write-backs and dumps the whole list once at the very end — the
@@ -538,15 +583,22 @@ func (a *sessionAgent) runMainLoopWithLLM(
 		narrativeMax = 2
 	}
 	// A resumed turn usually still owes work on a list the previous turn left
-	// half-done; state it up front instead of waiting for the first
-	// mid-run reminder (the stop-time nudge is far too late — by then the work
-	// is over and the only write-back is a batch "all completed"). The list may
-	// also belong to a task this prompt has nothing to do with, so the turn-start
-	// wording stays conditional and lets the model judge relevance (a
-	// prompt-keyword gate cannot: "继续" vs an unrelated Chinese question are
-	// indistinguishable to any word list we would keep here).
+	// half-done; state it up front instead of waiting for the first mid-run
+	// reminder — by the time the model stops, the work is over and the only
+	// write-back is a batch "all completed", while a stop must stay terminal.
+	// The list may also belong to a task this prompt has nothing to do with,
+	// so the turn-start wording stays conditional and lets the model judge
+	// relevance (a prompt-keyword gate cannot: "继续" vs an unrelated Chinese
+	// question are indistinguishable to any word list we would keep here).
 	if toolInCatalogue(agentTools, tools.TodosToolName) {
 		nudges = todoStateReminder(currentSession.Todos)
+	}
+	// A fresh turn resumed after a repetition stop starts with the persisted
+	// signature window, so its first identical call would end the turn
+	// immediately. Explain the stop once, on the wire only, before the model
+	// picks its first action.
+	if call.summarizeResumes == 0 && a.takeToolInputRepetitionStop(call.SessionID) {
+		nudges = append(nudges, toolInputRepetitionResumeNudge()...)
 	}
 
 	// Context-estimate anchoring state (see the committedTokens block below).
@@ -813,6 +865,9 @@ stepLoop:
 		pendingToolCalls := map[string]llm.ToolCall{}
 		stepToolCallOrder := []string{}
 		var stepText strings.Builder
+		// totalTextStart lets a discarded duplicate step rewind the turn's
+		// accumulated text so it never reaches the final AgentResult.
+		totalTextStart := totalText.Len()
 		// Per-step output-degradation watchdog. It accumulates the step's
 		// streamed output (reasoning + text) and trips when the model exceeds
 		// its soft reasoning budget or verbatim-repeats itself without
@@ -879,6 +934,7 @@ stepLoop:
 				if _, ok := pendingToolCalls[id]; !ok {
 					pendingToolCalls[id] = llm.ToolCall{ID: id, Name: toolName, Input: json.RawMessage("{}")}
 					stepToolCallOrder = append(stepToolCallOrder, id)
+					turnToolCalls++
 				}
 				return a.messages.Update(genCtx, **currentAssistant)
 			},
@@ -891,6 +947,7 @@ stepLoop:
 				(*currentAssistant).AddToolCall(mtc)
 				if _, ok := pendingToolCalls[tc.ToolCallID]; !ok {
 					stepToolCallOrder = append(stepToolCallOrder, tc.ToolCallID)
+					turnToolCalls++
 				}
 				pendingToolCalls[tc.ToolCallID] = llm.ToolCall{ID: tc.ToolCallID, Name: tc.ToolName, Input: json.RawMessage(input)}
 				return a.messages.Update(genCtx, **currentAssistant)
@@ -1006,7 +1063,19 @@ stepLoop:
 		// response): in that case no new entry is appended and indexing steps
 		// below would panic on the first step (or read a stale prior step).
 		stepsBefore := len(steps)
-		if err := client.Stream(stepCtx, req, handlers); err != nil {
+		// Generation time is not idle spin: exclude it from the no-write time
+		// budget alongside tool execution (a slow reasoning model can spend
+		// minutes per step without that meaning it is stuck).
+		streamStartedAt := time.Now()
+		err = client.Stream(stepCtx, req, handlers)
+		llmBusySinceWrite += time.Since(streamStartedAt)
+		if err != nil {
+			if ctxErr := genCtx.Err(); ctxErr != nil {
+				return nil, shouldSummarize, ctxErr
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, shouldSummarize, err
+			}
 			if errors.Is(err, errOutputDegraded) {
 				// The model produced a large volume of output (typically
 				// reasoning) without ever yielding text or a tool call — it
@@ -1066,7 +1135,10 @@ stepLoop:
 				// e.g. "stream interrupted: stream idle timeout ...") instead of
 				// silently ending the turn.
 				if *currentAssistant != nil {
-					if delErr := a.messages.Delete(genCtx, (*currentAssistant).ID); delErr != nil {
+					cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(genCtx), 5*time.Second)
+					delErr := a.messages.Delete(cleanupCtx, (*currentAssistant).ID)
+					cleanupCancel()
+					if delErr != nil {
 						slog.Warn("Agent loop: failed to delete interrupted assistant message", "error", delErr)
 					}
 					*currentAssistant = nil
@@ -1222,16 +1294,6 @@ stepLoop:
 		messages = append(messages, assistantLLM)
 		if len(stepToolCallOrder) > 0 {
 			actedThisRun = true
-			// Track whether the model did productive work (non-todos tools)
-			// since the last todo nudge, for fake-completion detection.
-			if todoNudgeSent {
-				for _, id := range stepToolCallOrder {
-					if pendingToolCalls[id].Name != "todos" {
-						productiveWorkSinceTodoNudge = true
-						break
-					}
-				}
-			}
 		}
 
 		if len(steps) == stepsBefore {
@@ -1286,6 +1348,60 @@ stepLoop:
 			"text_bytes": stepText.Len(), "tool_calls": len(stepToolCallOrder), "tools_called": stepToolNames,
 			"dur_ms": time.Since(stepStart).Milliseconds(),
 		}, admlog.TraceFromContext(stepCtx).With("step", stepIdx+1).With("model", modelID))
+
+		// ---- Immediate degradation correction ----
+		// A model that has started repeating itself keeps producing the same
+		// reasoning text and often the same tool batch. Detect the first repeat
+		// here, BEFORE the tools run: the duplicate step is discarded so it
+		// cannot poison the history, then the turn gets one corrective retry,
+		// one forced compaction, and finally ends.
+		stepCalls := make([]llm.ToolCall, 0, len(stepToolCallOrder))
+		for _, id := range stepToolCallOrder {
+			stepCalls = append(stepCalls, pendingToolCalls[id])
+		}
+		// job_output-only steps are waiting, not degenerating: a repeated
+		// "still running" reply is expected. Completed polls are still counted
+		// by the post-tool tool-input guard below.
+		if !allJobOutputCalls(stepCalls) {
+			reasoningText := ""
+			if *currentAssistant != nil {
+				reasoningText = (*currentAssistant).ReasoningContent().String()
+			}
+			assistantSig := assistantOutputSignature(reasoningText, stepText.String())
+			if n := a.recordAssistantSignature(call.SessionID, assistantSig); n >= 2 {
+				if *currentAssistant != nil {
+					if delErr := a.messages.Delete(genCtx, (*currentAssistant).ID); delErr != nil {
+						slog.Warn("Agent loop: failed to delete repeated assistant message", "error", delErr)
+					}
+				}
+				*currentAssistant = nil
+				if n := len(messages); n > 0 && messages[n-1].Role == llm.RoleAssistant {
+					messages = messages[:n-1]
+				}
+				truncateTextBuilder(&totalText, totalTextStart)
+				a.dropLastAssistantSignature(call.SessionID)
+				a.notifyDiscard(call, discardRepetition)
+
+				switch a.nextDegradationCorrection(call.SessionID) {
+				case degradationCorrectionNudge:
+					slog.Warn("Agent loop: repeated assistant output, discarding the step and retrying with a correction",
+						"session", call.SessionID, "step", stepIdx+1, "sig", assistantSig[:12])
+					nudges = repetitionCorrectionNudge()
+					continue
+				case degradationCorrectionCompact:
+					slog.Warn("Agent loop: repeated assistant output after the correction, forcing a compaction",
+						"session", call.SessionID, "step", stepIdx+1, "sig", assistantSig[:12])
+					shouldSummarize = true
+					break stepLoop
+				default:
+					slog.Warn("Agent loop: repeated assistant output after correction and compaction, ending turn",
+						"session", call.SessionID, "step", stepIdx+1, "sig", assistantSig[:12])
+					loopErr = fmt.Errorf("model output degradation: the model repeated the same output after a correction retry and a context compaction; ending the turn to stop the loop")
+					break stepLoop
+				}
+			}
+		}
+
 		// Decide how to handle this step's finish reason.
 		//
 		// A truncated generation (finish_reason="length") that ALSO produced
@@ -1369,13 +1485,12 @@ stepLoop:
 					"attempt", resumeNudges, "model", modelID, "step", stepIdx+1)
 				nudges = resumeContinuationNudge()
 				continue
-			} else if !isLikelyCodingTask(call.Prompt) && !session.HasIncompleteTodos(currentSession.Todos) {
+			} else if !isLikelyCodingTask(call.Prompt) {
 				// Non-coding prompts (e.g. "what's the weather?", "explain this
 				// concept") are expected to be answered in prose. Don't force a
 				// tool call; weak models otherwise invent irrelevant calls like
-				// bash curl that just get rejected. However, if there are
-				// incomplete todos, the task is not truly finished — fall through
-				// to the incomplete-todos nudge below.
+				// bash curl that just get rejected. Leftover todos never turn a
+				// narrative stop into a retry here either.
 				slog.Info("Agent loop: ending turn with narrative answer for non-coding prompt",
 					"model", modelID, "step", stepIdx+1)
 				endTurn = true
@@ -1393,80 +1508,17 @@ stepLoop:
 				slog.Warn("Agent loop: model repeatedly returned narrative stop without tools, ending turn",
 					"attempts", narrativeStopRetries, "model", modelID, "step", stepIdx+1)
 			}
-			// Check for incomplete todos: if the model is trying to finish (stop)
-			// but there are pending or in_progress todos, nudge it to continue
-			// working on them. This prevents two issues:
-			//  1. The model completes all work but forgets to mark todos as done.
-			//  2. The model stops prematurely without doing the work, and needs
-			//     a nudge to continue rather than just update status.
-			// Skipped when the todos tool is not in the catalogue: the model
-			// can neither execute leftover todos from an earlier turn nor mark
-			// them, so nudging would only spin.
-			if session.HasIncompleteTodos(currentSession.Todos) && toolInCatalogue(agentTools, tools.TodosToolName) {
-				// Progress since the previous nudge (a snapshotted todo got
-				// completed, or a state-mutating tool ran successfully)
-				// resets the no-progress streak: keep pushing a model that
-				// is verifiably moving, only give up on one that is stuck.
-				if todoNudgeSent && (mutatingWorkSinceTodoNudge ||
-					todosProgressedSince(todoNudgeSnapshot, currentSession.Todos)) {
-					todoNoProgressNudges = 0
-				}
-				if todoNoProgressNudges < maxTodoNoProgressNudges && todoNudgesTotal < maxTodoNudgesTotal {
-					todoNoProgressNudges++
-					todoNudgesTotal++
-					todoNudgeSent = true
-					productiveWorkSinceTodoNudge = false
-					mutatingWorkSinceTodoNudge = false
-					// Build a summary of incomplete todos for the nudge message.
-					var incompleteList []string
-					for _, td := range currentSession.Todos {
-						if td.Status != session.TodoStatusCompleted {
-							incompleteList = append(incompleteList, fmt.Sprintf("- [%s] %s", td.Status, td.Content))
-						}
-					}
-					// Snapshot incomplete todos for progress and fake-completion
-					// detection at the next stop attempt.
-					todoNudgeSnapshot = todoNudgeSnapshot[:0]
-					for _, td := range currentSession.Todos {
-						if td.Status != session.TodoStatusCompleted {
-							todoNudgeSnapshot = append(todoNudgeSnapshot, td)
-						}
-					}
-					slog.Warn("Agent loop: model stopping with incomplete todos, nudging to continue work",
-						"no_progress_streak", todoNoProgressNudges, "total_nudges", todoNudgesTotal,
-						"model", modelID, "step", stepIdx+1,
-						"incomplete_count", len(incompleteList))
-					nudges = incompleteTodosNudge(incompleteList, todoNudgesTotal)
-					continue
-				}
-			}
-			// Fake-completion detection: the model was nudged about incomplete
-			// todos, responded by only calling the todos tool (marking items as
-			// completed without doing the actual work), and now stops again with
-			// all todos "completed". Nudge it to actually do the work rather than
-			// letting the turn end with unfinished code changes.
-			if todoNudgeSent && !productiveWorkSinceTodoNudge &&
-				!session.HasIncompleteTodos(currentSession.Todos) &&
-				len(todoNudgeSnapshot) > 0 &&
-				todoFakeCompleteNudges < maxTodoFakeCompleteNudges {
-				todoFakeCompleteNudges++
-				productiveWorkSinceTodoNudge = false
-				var itemsList []string
-				for _, td := range todoNudgeSnapshot {
-					itemsList = append(itemsList, fmt.Sprintf("- %s", td.Content))
-				}
-				slog.Warn("Agent loop: detected fake todo completion, nudging to do actual work",
-					"attempt", todoFakeCompleteNudges, "model", modelID, "step", stepIdx+1,
-					"fake_completed_count", len(todoNudgeSnapshot))
-				nudges = fakeCompletionNudge(itemsList)
-				continue
-			}
+			// Incomplete todos are reported to clients (run_complete.incomplete_todos)
+			// and do NOT trigger another in-turn nudge. Forcing continuation on a
+			// stop reinterpreted every final answer as premature and produced
+			// repeated answer -> reasoning loops (2026-12-16 field log: 11 prose
+			// stops and 10 nudges in one 35-minute turn; the lifetime cap was the
+			// only thing that ended it). The user can send "继续" for a fresh turn.
 			if session.HasIncompleteTodos(currentSession.Todos) {
 				slog.Warn("Agent loop: ending turn with incomplete todos",
 					"model", modelID, "step", stepIdx+1,
 					"total_todos", len(currentSession.Todos),
-					"no_progress_streak", todoNoProgressNudges,
-					"total_nudges", todoNudgesTotal)
+					"incomplete_count", session.CountIncompleteTodos(currentSession.Todos))
 			}
 			slog.Info("Agent loop: ending turn",
 				"finish_reason", lastStep.Response.FinishReason,
@@ -1486,6 +1538,9 @@ stepLoop:
 		// in the (wire-only) request history on subsequent steps.
 		nudges = nil
 
+		// Time spent inside this step's tools. The no-write time budget must
+		// exclude it: a legitimate long build/test is not idle spin.
+		toolExecStart := time.Now()
 		// ---- Execute tool calls ----
 		stopTurn := false
 		var stepToolOutTokens int64
@@ -1498,6 +1553,8 @@ stepLoop:
 		// ran successfully, which clears the missing-tool counters below.
 		unavailableThisStep := make(map[string]int)
 		stepMadeProgress := false
+		stepWrote := false
+		stepMutatedNonWrite := false
 		// Resolve every call against the catalogue first (pure lookup, no
 		// side effects), then execute in order-preserving segments: a maximal
 		// run of read-only calls (parallelSafeTools) runs concurrently with a
@@ -1661,12 +1718,14 @@ stepLoop:
 			} else {
 				consecutiveToolFailures[toolName] = 0
 				stepMadeProgress = true
-				// A successful state-mutating call is the "real work" signal
-				// that refills the incomplete-todos nudge budget. Checked
-				// against the tool that actually ran: a call routed through an
-				// alias (shell → bash) must count as the work it really did.
-				if todoNudgeSent && isMutatingToolName(toolName) {
-					mutatingWorkSinceTodoNudge = true
+				if isWriteToolName(toolName) {
+					stepWrote = true
+				}
+				// bash/download are state-mutating tools that can change the
+				// workspace without being file-write tools. Only these steps are
+				// worth a git fingerprint probe in the guard below.
+				if isMutatingToolName(toolName) && !isWriteToolName(toolName) {
+					stepMutatedNonWrite = true
 				}
 				// Mid-run reminder pacing: a `todos` write-back resets the
 				// window (the model just reported progress itself), otherwise
@@ -1700,12 +1759,11 @@ stepLoop:
 			// their text names the offending parameter. Only errored results are
 			// classified: instant in-memory tools (todos, view) also finish with
 			// dur_ms=0, and tagging them as validation made the log read like a
-			// wall of failures. Execution errors are not logged: their text can
-			// embed URLs (fetch) or command output, and input is deliberately not
-			// logged because bash commands may carry secrets. Read-guard
-			// rejections are the exception: the text is tool-generated (a path
-			// plus two mtimes or a content snippet), and without it a rejected
-			// edit can only be diagnosed from the session database.
+			// wall of failures. Execution errors keep their raw text out of the
+			// log (fetch URLs or command output can carry credentials), but still
+			// carry a stable classification and content hash so timeouts, proxy
+			// failures, HTTP statuses and connection errors are distinguishable:
+			// an unclassified "error=true" was impossible to diagnose.
 			if kind := toolResultErrorKind(resp, durMs); kind != "" {
 				logArgs = append(logArgs, "error_kind", kind, "error_hash", admlog.Hash(resp.Content))
 			}
@@ -1734,11 +1792,207 @@ stepLoop:
 				"step", stepIdx+1,
 				"tools_run", len(stepToolCallOrder),
 				"tool_result_tokens_total", stepToolOutTokens)
-			stepContents = append(stepContents, stepRC)
 		}
 
 		if stopTurn {
 			break
+		}
+		toolExecDuration := time.Since(toolExecStart)
+		// Tool time counts toward the no-write budget's exclusion set even for
+		// steps exempted as background-job waits: the wall clock still runs
+		// during the wait, so skipping it would charge the whole wait as idle
+		// on the next non-exempt step and trip the time budget right after a
+		// legitimate build/test. A write step resets the counter below.
+		if len(stepToolCallOrder) > 0 {
+			toolBusySinceWrite += toolExecDuration
+		}
+
+		// ---- Session-level repetition / no-progress guard ----
+		// These signals are persisted on the session agent (see
+		// loop_detection.go), so a loop that survives a turn boundary or a
+		// compaction is still recognised.
+		// A pending job poll is waiting, not spinning; it is exempt from all
+		// three signals while it keeps the same companion command. Blocking
+		// waits are bounded by the wall-clock budget; non-blocking polls are
+		// nudged to wait=true and capped by jobPollQuickMaxSteps.
+		pendingPoll := false
+		pollCompanion := ""
+		if len(stepToolCallOrder) > 0 {
+			pendingPoll, pollCompanion = isPendingJobPoll(stepRC)
+		}
+		// A changed companion command still counts toward the wait cap but is
+		// not exempt from the repeat/no-write guards: only the same status
+		// check is "waiting", a different command is real work.
+		pendingPollExempt := pendingPoll && (pendingJobPolls == 0 || pollCompanion == lastPollCompanion)
+		if pendingPoll {
+			if jobWaitStartedAt.IsZero() {
+				jobWaitStartedAt = time.Now()
+			}
+			pendingJobPolls++
+			lastPollCompanion = pollCompanion
+			if jobPollUsesWait(stepRC) {
+				quickJobPolls = 0
+			} else {
+				quickJobPolls++
+				if quickJobPolls >= jobPollQuickMaxSteps {
+					slog.Warn("Agent loop: model quick-polled a background job too many times, ending turn",
+						"session", call.SessionID, "step", stepIdx+1, "polls", quickJobPolls)
+					loopErr = fmt.Errorf("job_wait_guard: the model polled a still-running background job %d consecutive times without wait=true; ending the turn so it cannot spin", quickJobPolls)
+					break
+				}
+				if quickJobPolls >= jobPollQuickNudgeAfter && !jobPollNudged {
+					jobPollNudged = true
+					nudges = append(nudges, jobPollWaitNudge()...)
+					slog.Warn("Agent loop: model is quick-polling a background job, nudging it to wait",
+						"session", call.SessionID, "step", stepIdx+1, "polls", quickJobPolls)
+				}
+			}
+			if a.jobWaitTimeBudget > 0 {
+				waited := time.Since(jobWaitStartedAt)
+				if waited > a.jobWaitTimeBudget {
+					slog.Warn("Agent loop: background job still running past the wait budget, ending turn",
+						"session", call.SessionID, "step", stepIdx+1, "polls", pendingJobPolls,
+						"waited", waited.Round(time.Second).String(), "budget", a.jobWaitTimeBudget.String())
+					loopErr = fmt.Errorf("job_wait_guard: the model has waited on a still-running background job for %s (budget %s); ending the turn so it cannot wait forever", waited.Round(time.Second), a.jobWaitTimeBudget)
+					break
+				}
+			}
+		} else {
+			pendingJobPolls = 0
+			quickJobPolls = 0
+			jobWaitStartedAt = time.Time{}
+			jobPollNudged = false
+			lastPollCompanion = ""
+		}
+		if len(stepToolCallOrder) > 0 && !pendingPollExempt {
+			mutatedRun := a.recordGuardWrite(call.SessionID, stepWrote)
+			workspaceChanged := false
+			// A bash/download step can be the actual code change. Only probe the
+			// git fingerprint for those steps, and only once the run has already
+			// changed something: read-only steps cannot mutate the workspace.
+			if mutatedRun && !stepWrote && stepMutatedNonWrite && a.fingerprintWorkspace != nil {
+				if current, ok := a.fingerprintWorkspace(genCtx, a.workingDir); ok {
+					if wsFingerprintValid && current != wsFingerprint {
+						workspaceChanged = true
+					}
+					wsFingerprint, wsFingerprintValid = current, true
+				}
+			}
+			if stepWrote || workspaceChanged {
+				noWriteSteps = 0
+				noWriteNudged = false
+				noWriteNudge2Sent = false
+				noWriteFinalNudged = false
+				noWriteGraceSteps = 0
+				lastWriteAt = time.Now()
+				toolBusySinceWrite = 0
+				llmBusySinceWrite = 0
+				if stepWrote && a.fingerprintWorkspace != nil {
+					// Baseline after the write so the next bash/download step
+					// that changes files is detected as progress instead of
+					// being absorbed into the first observation.
+					if current, ok := a.fingerprintWorkspace(genCtx, a.workingDir); ok {
+						wsFingerprint, wsFingerprintValid = current, true
+					} else {
+						wsFingerprintValid = false
+					}
+				}
+				if workspaceChanged {
+					slog.Info("Agent loop: non-write tool changed the workspace; resetting the no-write streak",
+						"session", call.SessionID, "step", stepIdx+1)
+					emitNoWriteGuard("workspace_changed", stepIdx+1, true)
+				}
+			} else if mutatedRun {
+				if lastWriteAt.IsZero() {
+					// Resumed mid-run (compaction) without a local write step:
+					// start the time budget now rather than treating it as
+					// infinitely old. The busy counters start with this
+					// invocation, so any time they already accumulated belongs
+					// before the anchor and must not be subtracted from the new
+					// window (it would under-count idle for the whole segment).
+					lastWriteAt = time.Now()
+					toolBusySinceWrite = 0
+					llmBusySinceWrite = 0
+				}
+				noWriteSteps++
+				elapsed := time.Since(lastWriteAt)
+				idleElapsed := elapsed - toolBusySinceWrite - llmBusySinceWrite
+				if idleElapsed < 0 {
+					idleElapsed = 0
+				}
+				if noWriteSteps >= noWriteLimits.nudgeAfter && !noWriteNudged {
+					noWriteNudged = true
+					nudges = append(nudges, noWriteProgressNudge(noWriteSteps)...)
+					slog.Warn("Agent loop: no write progress, nudging model to act or summarize",
+						"session", call.SessionID, "step", stepIdx+1, "no_write_steps", noWriteSteps)
+					emitNoWriteGuard("nudge", stepIdx+1, false)
+				}
+				if noWriteSteps >= noWriteLimits.nudge2After && !noWriteNudge2Sent {
+					noWriteNudge2Sent = true
+					nudges = append(nudges, noWriteProgressEscalationNudge(noWriteSteps)...)
+					slog.Warn("Agent loop: no write progress, escalating before the hard stop",
+						"session", call.SessionID, "step", stepIdx+1, "no_write_steps", noWriteSteps)
+					emitNoWriteGuard("nudge_escalation", stepIdx+1, false)
+				}
+				// A negative time budget disables the wall-clock limit (same
+				// convention as job_wait_time_budget_ms); the nudges and the step
+				// cap above still apply.
+				timeBudgetHit := noWriteLimits.timeBudget > 0 && idleElapsed >= noWriteLimits.timeBudget
+				if noWriteSteps >= noWriteLimits.hardStopAfter || timeBudgetHit {
+					if !noWriteFinalNudged {
+						// P2: give the model exactly one step to summarize or
+						// write. Ending immediately throws away everything it
+						// learned during the verification phase.
+						noWriteFinalNudged = true
+						noWriteGraceSteps = 1
+						nudges = append(nudges, noWriteFinalNudge(noWriteSteps)...)
+						slog.Warn("Agent loop: no write progress budget exhausted, asking for a final summary",
+							"session", call.SessionID, "step", stepIdx+1,
+							"no_write_steps", noWriteSteps, "idle", idleElapsed.String(),
+							"tool_busy", toolBusySinceWrite.String())
+						emitNoWriteGuard("final_nudge", stepIdx+1, false)
+					} else if noWriteGraceSteps > 0 {
+						noWriteGraceSteps = 0
+						slog.Warn("Agent loop: no write progress after a run that already modified files, ending turn",
+							"session", call.SessionID, "step", stepIdx+1,
+							"no_write_steps", noWriteSteps, "idle", idleElapsed.String(),
+							"tool_busy", toolBusySinceWrite.String())
+						emitNoWriteGuard("stop", stepIdx+1, false)
+						loopErr = fmt.Errorf("no_progress_guard: %d consecutive steps ran without changing any file after this run had already edited files; ending the turn to stop the read-only spin", noWriteSteps)
+						break
+					}
+				}
+			}
+
+			// Identical *failing* calls are the consecutive-failure breaker's
+			// job (nudge at 3, hard stop at 5). Counting them here would
+			// pre-empt that more specific mechanism, so only tool-input
+			// repeats of a step that actually did something are a loop signal.
+			if stepMadeProgress {
+				if sig := toolInputSignature(stepRC); sig != "" {
+					n := a.recordToolInputSignature(call.SessionID, sig)
+					if n >= loopGuardRepeatLimit {
+						a.markToolInputRepetitionStop(call.SessionID)
+						slog.Warn("Agent loop: model repeated the same tool call(s), ending turn",
+							"session", call.SessionID, "step", stepIdx+1, "repeats", n,
+							"window", loopGuardWindowSize, "sig", sig[:12])
+						loopErr = fmt.Errorf("repetition_guard: the model repeated the same tool call(s) %d consecutive steps; ending the turn to stop the loop", n)
+						break
+					}
+					if n == 1 {
+						// A different signature broke the streak; a later one
+						// deserves its own warning.
+						toolRepeatNudged = false
+					}
+					if n == loopGuardRepeatNudgeAt && !toolRepeatNudged {
+						toolRepeatNudged = true
+						nudges = append(nudges, toolInputRepetitionNudge(n)...)
+						slog.Warn("Agent loop: model repeated the same tool call(s), nudging it to change approach",
+							"session", call.SessionID, "step", stepIdx+1, "repeats", n,
+							"window", loopGuardWindowSize, "sig", sig[:12])
+					}
+				}
+			}
 		}
 
 		// Missing-tool tracking, folded step by step so the nudge below only
@@ -1801,14 +2055,7 @@ stepLoop:
 			}
 		}
 
-		// StopWhen #2: bail out of obviously stuck tool-call loops
-		// (identical tool+input+output repeated across steps).
-		if hasRepeatedToolCalls(stepContents, loopDetectionWindowSize, loopDetectionMaxRepeats) {
-			slog.Warn("Agent loop: detected repeated tool-call loop, ending turn",
-				"step", stepIdx+1, "model", modelID)
-			break
-		}
-		// StopWhen #1 (context-window auto-summarize) takes effect after the
+		// StopWhen: context-window auto-summarize takes effect after the
 		// tools for this step have executed, matching fantasy's ordering.
 		if shouldSummarize {
 			break
@@ -2106,49 +2353,6 @@ func narrativeStopNudge() []llm.Message {
 	}}
 }
 
-// todoNudgeEscalateAfter is the 1-based nudge count from which the wording
-// stops being a gentle reminder. Field runs showed the soft text read as
-// "keep re-verifying with bash": the model ran bash for ten-plus steps,
-// answered "done" in prose, and never touched the list, so the turn ended with
-// the UI still showing 0/N (tigerAgent.log 2026-10-28 10:38-10:44).
-const todoNudgeEscalateAfter = 3
-
-// incompleteTodosNudge builds the nudge sent when the model tries to stop while
-// todo items are still unfinished. incompleteList is the pre-formatted list of
-// outstanding items.
-//
-// The text must name the todos tool explicitly: the generic "call the
-// appropriate tools (read, edit, write, bash, grep, …)" list never mentions it
-// and weak models then re-verify finished work instead of writing the list
-// back. attempt is the 1-based lifetime nudge counter for this turn; from
-// todoNudgeEscalateAfter on, the text turns into an explicit either/or so the
-// model cannot answer in prose again.
-func incompleteTodosNudge(incompleteList []string, attempt int) []llm.Message {
-	list := strings.Join(incompleteList, "\n")
-	if attempt >= todoNudgeEscalateAfter {
-		return []llm.Message{{
-			Role: llm.RoleUser,
-			RawText: fmt.Sprintf("Reminder #%d: these todo items are STILL not finished:\n%s\n\n"+
-				"Do NOT answer in prose and do NOT re-run bash to re-verify work you already did. "+
-				"Pick exactly one action now:\n"+
-				"- finish the remaining items with edit/write/bash, then call the `todos` tool with the FULL list and the finished items set to 'completed'; or\n"+
-				"- if an item's work is already done, call the `todos` tool right now and set it to 'completed'.\n"+
-				"The turn is not finished while the todo list still shows pending or in_progress items.",
-				attempt, list),
-		}}
-	}
-	return []llm.Message{{
-		Role: llm.RoleUser,
-		RawText: fmt.Sprintf("You are stopping but the following todo items are NOT finished yet:\n%s\n\n"+
-			"IMPORTANT: Do NOT mark these items as 'completed' unless you have actually completed the work for each one. "+
-			"Continue working on these items now by calling the appropriate tools (read, edit, write, bash, grep, etc.). "+
-			"Only update the todo status AFTER the actual work is done. "+
-			"When an item is finished — including work you already did earlier in this turn — call the `todos` tool with the FULL updated list and set that item to 'completed'; do not re-verify finished work with bash. "+
-			"If every item is genuinely finished, your next action must be a `todos` call that marks them all 'completed', followed by the final answer.",
-			list),
-	}}
-}
-
 // todoStateReminder renders the up-front (turn start) status line. Unlike
 // todoProgressReminder it is worded conditionally: the list may belong to a task
 // this prompt has nothing to do with (a turn interrupted mid-list, then the user
@@ -2176,7 +2380,7 @@ func todoStateReminder(todos []session.Todo) []llm.Message {
 // (2026-11-09 19:40: one call at step 18, then 83 steps with none). The text
 // therefore has to (a) state the current counts so the model can see it is
 // behind, (b) name the `todos` tool explicitly — a generic "keep working" line
-// gets read as "re-verify with bash" (see incompleteTodosNudge) — and (c)
+// gets read as "re-verify with bash" (2026-10-28 field log) — and (c)
 // forbid batching, which is the actual failure mode.
 //
 // Returns nil when there is nothing to report (empty list or everything done):
@@ -2232,19 +2436,6 @@ func todoStatusLine(todos []session.Todo) (string, bool) {
 		line += fmt.Sprintf(" No item is in_progress yet: mark %s as in_progress before working on it.", nextPending)
 	}
 	return line, true
-}
-
-// fakeCompletionNudge builds the nudge sent when the model marked todos as
-// completed without doing the real work. itemsList is the pre-formatted list
-// of the falsely-completed items.
-func fakeCompletionNudge(itemsList []string) []llm.Message {
-	return []llm.Message{{
-		Role: llm.RoleUser,
-		RawText: fmt.Sprintf("You marked these todo items as 'completed' but did NOT actually do the work for them:\n%s\n\n"+
-			"Do NOT just update the todo status again. You MUST actually execute the work for each item using the appropriate tools "+
-			"(read, edit, write, bash, grep, etc.). Only after the real work is done should you update the todo status.",
-			strings.Join(itemsList, "\n")),
-	}}
 }
 
 // recallContextForStep returns a formatted recall block containing the most
@@ -2912,22 +3103,56 @@ func toolResultMediaParts(m fantasy.Message) []llm.ContentPart {
 	return parts
 }
 
+// httpStatusErrorRE matches status codes in fetch-style error messages such as
+// "Request failed with status code: 404" or "HTTP 429".
+var httpStatusErrorRE = regexp.MustCompile(`(?i)(?:status(?:\s+code)?|http)\s*[:=]?\s*(\d{3})\b`)
+
 // toolResultErrorKind classifies an errored tool result for log analytics.
 // Successful results return "": instant in-memory tools (todos, view) also
 // finish with durMs == 0, so duration alone must not imply a rejected call.
+// The returned tokens are a fixed vocabulary; the error text itself is never
+// logged (it may embed URLs, command output or credentials).
 func toolResultErrorKind(resp fantasy.ToolResponse, durMs int64) string {
 	if !resp.IsError {
 		return ""
 	}
+	content := resp.Content
 	switch {
 	case durMs == 0:
 		return "validation"
-	case tools.IsStaleReadError(resp.Content):
+	case tools.IsStaleReadError(content):
 		return "stale_read"
-	case tools.IsMustReadError(resp.Content):
+	case tools.IsMustReadError(content):
 		return "must_read"
 	}
-	return ""
+	lower := strings.ToLower(content)
+	switch {
+	case strings.Contains(lower, "deadline exceeded"), strings.Contains(lower, "timed out"), strings.Contains(lower, "timeout"):
+		return "timeout"
+	case strings.Contains(lower, "context canceled"):
+		return "canceled"
+	case strings.Contains(lower, "proxyconnect"):
+		return "proxy"
+	case strings.Contains(lower, "no such host"):
+		return "dns"
+	case strings.Contains(lower, "permission denied"), strings.Contains(lower, "access is denied"):
+		return "permission"
+	case strings.Contains(lower, "no such file or directory"), strings.Contains(lower, "does not exist"):
+		return "not_found"
+	case strings.Contains(lower, "too large"), strings.Contains(lower, "exceeds maximum"), strings.Contains(lower, "exceeds limit"):
+		return "too_large"
+	case strings.Contains(lower, "connection refused"), strings.Contains(lower, "actively refused"),
+		strings.Contains(lower, "connection reset"), strings.Contains(lower, "broken pipe"),
+		strings.Contains(lower, "unexpected eof"), strings.Contains(lower, "connection is closed"),
+		strings.Contains(lower, "connectex"):
+		return "connection"
+	case strings.Contains(lower, "x509"), strings.Contains(lower, "tls:"), strings.Contains(lower, "tls handshake"), strings.Contains(lower, "certificate"):
+		return "tls"
+	}
+	if m := httpStatusErrorRE.FindStringSubmatch(content); m != nil {
+		return "http_" + m[1]
+	}
+	return "execution"
 }
 
 // toolResponseToToolResult maps a fantasy.ToolResponse (the result of executing

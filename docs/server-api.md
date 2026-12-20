@@ -32,7 +32,7 @@
 | DELETE | `/v1/logs` | cookie + CSRF | 清空日志 |
 | GET | `/v1/settings` | cookie | 读取设置 |
 | POST | `/v1/settings` | cookie + CSRF | 增量更新设置 |
-| POST | `/config/reload` | cookie + CSRF | 只读重载配置 |
+| POST | `/config/reload` | cookie + CSRF | 只读重载配置；配置源指纹未变化时直接跳过（不递增版本、不重建 Agent） |
 
 ### 设置字段：browser（内置浏览器工具）
 
@@ -53,7 +53,7 @@
 | `managed_download` | string | `ask` | Chrome for Testing 下载策略：`ask` / `auto` / `off` |
 | `managed_deps` | string | `ask` | Linux 缺失库处理策略：`ask` / `auto` / `off` |
 
-非法枚举或 `max_sessions` 越界返回 400。浏览器按工作区 + 会话隔离，始终无头运行（服务器上没有可见窗口），工作区删除与进程退出时自动关闭；默认只允许本机 host，`chrome://` / `devtools://` / `javascript:` 一律拒绝。
+非法枚举或 `max_sessions` 越界返回 400。浏览器按工作区 + 会话隔离，始终无头运行（服务器上没有可见窗口），工作区删除与进程退出时自动关闭；空闲回收、LRU 淘汰或服务重启后非 `start` 动作按需重新启动浏览器；默认只允许本机 host，`chrome://` / `devtools://` / `javascript:` 一律拒绝。
 
 ## 工作区与会话
 
@@ -69,7 +69,7 @@
 
 SSE 响应头含 `Content-Type: text/event-stream`、`Cache-Control: no-cache`、`X-Accel-Buffering: no`；每 20 秒 `:
 
-` 心跳。事件信封 `{type, payload, workspace_id}`。
+` 心跳。事件信封 `{type, payload, workspace_id}`。服务端固定 YOLO 下正常不会产生 `permission_request` 事件（仅兼容旧服务端）；连接旧服务端时前端应按事件自带的 workspace_id 自动授权。
 
 ## Agent
 
@@ -80,7 +80,12 @@ SSE 响应头含 `Content-Type: text/event-stream`、`Cache-Control: no-cache`�
 | POST | `/v1/workspaces/{id}/agent/cancel` | cookie + CSRF | 取消当前回合 |
 | POST | `/v1/workspaces/{id}/agent/compact` | cookie + CSRF | 压缩上下文 |
 | POST | `/v1/workspaces/{id}/agent/decision` | cookie + CSRF | 回答决策 |
-| POST | `/v1/workspaces/{id}/agent/permission` | cookie + CSRF | 回答权限请求 |
+| POST | `/v1/workspaces/{id}/permissions/grant` | cookie + CSRF | 授权权限请求（服务端固定 YOLO，仅兼容旧客户端） |
+
+- 服务端固定 YOLO：`permissions.Request` 直接放行，不再有跳过权限开关；`/permissions/skip` 端点与 `yolo` 字段已删除（旧客户端调用 404 / 字段被忽略），`/permissions/grant` 仅用于兼容旧客户端未完成的权限请求。
+- 回合正常结束时 `run_complete.incomplete_todos` 上报剩余未完成待办数量；模型正文停止即终稿，不再因未完成待办自动续跑。
+- 会话级复读 / 空转闸门跨轮与压缩持久：暂停时返回 `repetition_guard` / `no_progress_guard` / `job_wait_guard` 等错误码（可发送「继续」）；无写时间预算只统计空闲（扣除工具执行与模型生成），`options.no_write_time_budget_ms` 为负值可禁用墙钟限制（步数上限仍生效）。
+- 后台任务按工作区归属隔离：工作区关闭与会话删除只清理本工作区 / 本会话的 `bash` 后台任务，任务启动、查询、终止均按当前工作区归属；全局并发配额只计运行中任务。
 
 ## 文件、Git、Skills、MCP、模型
 
@@ -112,4 +117,5 @@ SSE 响应头含 `Content-Type: text/event-stream`、`Cache-Control: no-cache`�
 
 - `/v1/*` 不再接受 `Authorization: Bearer`；旧桌面客户端已停止发布。
 - `unix://` / `npipe://` 已删除，只接受 TCP：`host:port` 或 `tcp://host:port`。
+- `yolo` 字段与 `/permissions/skip` 已删除；传入 `yolo` 被忽略，旧客户端调用该端点返回 404。
 - 无 `/v1/tls/info`、`/v1/docs/`、`/admin/*`。

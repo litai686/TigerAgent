@@ -629,6 +629,77 @@ func TestStream_AdaptiveThinkingFallsBackAndCachesThinkingObject(t *testing.T) {
 	}
 }
 
+// Adaptive-only thinking models (MiniMax M3.1) reject thinking.disabled and
+// reasoning_effort=none but accept a reduced effort. The client must downgrade
+// to reasoning_effort=low and remember that decision instead of failing the
+// call (tool-result compression used to lose its summary to this rejection).
+func TestStream_AdaptiveThinkingFallsBackToLowEffort(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := json.Marshal(body)
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		reject := func() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid params, model \"adaptive-low-only\" requires adaptive thinking; thinking.type=\"disabled\" (including reasoning.effort=none) is not allowed (2013)","type":"bad_request_error"}}`))
+		}
+		if _, ok := body["thinking"]; ok {
+			reject()
+			return
+		}
+		if effort, _ := body["reasoning_effort"].(string); strings.EqualFold(effort, "none") {
+			reject()
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: " + textChunk("ok", "", "stop") + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "test-key", WithMaxRetries(0))
+	req := &Request{Model: "adaptive-low-only", Messages: []Message{{Role: RoleUser, RawText: "hi"}}, ReasoningEffort: "none"}
+	for i := 0; i < 2; i++ {
+		if err := c.Stream(context.Background(), req, Handlers{}); err != nil {
+			t.Fatalf("stream %d: %v", i, err)
+		}
+	}
+	mu.Lock()
+	captured := append([]string(nil), bodies...)
+	mu.Unlock()
+	// First call probes none → thinking.disabled → low; the second reuses the
+	// cached low style without paying the two rejected probes again.
+	if len(captured) != 4 {
+		t.Fatalf("requests = %d, want 4", len(captured))
+	}
+	for _, i := range []int{2, 3} {
+		if !strings.Contains(captured[i], `"reasoning_effort":"low"`) || strings.Contains(captured[i], `"thinking"`) {
+			t.Fatalf("request %d = %s, want reasoning_effort=low", i, captured[i])
+		}
+	}
+
+	// The tool-result compressor asks with thinking.disabled (no effort field);
+	// it must reach the same low-effort downgrade.
+	thinkingReq := &Request{
+		Model:    "adaptive-low-only-thinking-object",
+		Messages: []Message{{Role: RoleUser, RawText: "hi"}},
+		Thinking: &Thinking{Type: "disabled"},
+	}
+	if err := c.Stream(context.Background(), thinkingReq, Handlers{}); err != nil {
+		t.Fatalf("thinking.disabled request: %v", err)
+	}
+	mu.Lock()
+	last := bodies[len(bodies)-1]
+	mu.Unlock()
+	if !strings.Contains(last, `"reasoning_effort":"low"`) || strings.Contains(last, `"thinking"`) {
+		t.Fatalf("last request = %s, want reasoning_effort=low", last)
+	}
+}
+
 func TestStream_AdaptiveThinkingFallsBackOnGenericInvalidRequest(t *testing.T) {
 	var requests int
 	var mu sync.Mutex
@@ -718,15 +789,17 @@ func TestStream_AdaptiveThinkingReportsBothUnsupported(t *testing.T) {
 		!strings.Contains(message, "adaptive-both-unsupported") ||
 		!strings.Contains(message, "neither reasoning_effort=none nor thinking.disabled") ||
 		!strings.Contains(message, "first error") ||
-		!strings.Contains(message, "fallback error") {
+		!strings.Contains(message, "fallback error") ||
+		!strings.Contains(message, "low error") {
 		t.Fatalf("unexpected compatibility error: %s", message)
 	}
 	// 前端按这个 token 分类并提示"本模型不支持关闭思考"，改文案必须保留它
 	if !strings.Contains(message, "thinking_mode_unsupported") {
 		t.Fatalf("compatibility error lost its classification token: %s", message)
 	}
-	if requests != 2 {
-		t.Fatalf("requests = %d, want 2", requests)
+	// Two disable spellings plus the low-effort downgrade.
+	if requests != 3 {
+		t.Fatalf("requests = %d, want 3", requests)
 	}
 }
 

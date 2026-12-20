@@ -16,7 +16,6 @@ type Workspace struct {
 	// stream detaches, and clients use this flag to hide it instead of
 	// surfacing a project that can no longer be opened.
 	Exists   bool           `json:"exists"`
-	YOLO     bool           `json:"yolo,omitempty"`
 	Debug    bool           `json:"debug,omitempty"`
 	DataDir  string         `json:"data_dir,omitempty"`
 	Version  string         `json:"version,omitempty"`
@@ -231,11 +230,6 @@ type PermissionGrant struct {
 // false value is not an error.
 type PermissionGrantResponse struct {
 	Resolved bool `json:"resolved"`
-}
-
-// PermissionSkipRequest represents a request to skip permission prompts.
-type PermissionSkipRequest struct {
-	Skip bool `json:"skip"`
 }
 
 // ProjectAnchor is one cross-session project-memory entry: a durable

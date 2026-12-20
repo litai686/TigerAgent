@@ -75,7 +75,15 @@ func TestToolResultErrorKind(t *testing.T) {
 		{"instant error is validation", fantasy.NewTextErrorResponse("invalid parameters: context"), 0, "validation"},
 		{"stale read rejection", fantasy.NewTextErrorResponse("stale_read: file changed on disk"), 3, "stale_read"},
 		{"must read rejection", fantasy.NewTextErrorResponse("must_read: file not read this session"), 3, "must_read"},
-		{"plain execution error is unclassified", fantasy.NewTextErrorResponse("tool execution error: boom"), 7, ""},
+		{"plain execution error falls back to execution", fantasy.NewTextErrorResponse("tool execution error: boom"), 7, "execution"},
+		{"deadline exceeded is timeout", fantasy.NewTextErrorResponse("tool execution error: context deadline exceeded"), 7, "timeout"},
+		{"client timeout wording", fantasy.NewTextErrorResponse(`Failed to fetch URL: Get "https://example.com": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`), 285, "timeout"},
+		{"proxy failure", fantasy.NewTextErrorResponse(`Failed to fetch URL: Get "https://example.com": proxyconnect tcp: dial tcp 127.0.0.1:1088: connectex: No connection could be made because the target machine actively refused it.`), 285, "proxy"},
+		{"http status code", fantasy.NewTextErrorResponse("Request failed with status code: 403"), 12, "http_403"},
+		{"dns failure", fantasy.NewTextErrorResponse(`failed to fetch URL: dial tcp: lookup example.invalid: no such host`), 12, "dns"},
+		{"connection failure", fantasy.NewTextErrorResponse("tool execution error: read tcp 1.2.3.4:443: connection reset by peer"), 12, "connection"},
+		{"tls failure", fantasy.NewTextErrorResponse("failed to fetch URL: x509: certificate signed by unknown authority"), 12, "tls"},
+		{"canceled error", fantasy.NewTextErrorResponse("tool execution error: context canceled"), 12, "canceled"},
 	}
 
 	for _, tc := range cases {

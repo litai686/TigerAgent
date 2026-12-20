@@ -18,8 +18,8 @@ Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、�
 
 ## 核心能力
 
-- **自主回合循环**：观察 → 规划 → 执行 → 校验；输出退化 / 流中断自动重试（逐字 2048B 与归一化 80 字符两道复读门，判定写 `llm.output.degraded`），未完成 todo 自动推进（连续无进展即停），假完成会被检测并纠偏。
-- **内置工具集**：`bash`、`view` / `edit` / `multiedit` / `write`、`grep` / `glob` / `ls`、`todos`、`job_output` / `job_kill`、`fetch` / `web_fetch` / `web_search` / `agentic_fetch` / `download`、`sourcegraph`、`agent`（子代理）、`recall`、MCP 资源工具、`tigerAgent_info` / `tigerAgent_logs`；可选 `browser`（`browser.enabled=true` 开启，固定无头运行，需本机 Chrome/Chromium/Edge）；MCP 工具按配置动态追加。
+- **自主回合循环**：观察 → 规划 → 执行 → 校验；输出退化 / 流中断自动重试（逐字 2048B 与归一化 80 字符两道复读门，判定写 `llm.output.degraded`）；会话级复读 / 空转闸门跨轮持久，暂停提示改用别的做法继续；正文停止即终稿，未完成 todo 不再自动续跑（`run_complete.incomplete_todos` 仍上报，用户可发送「继续」）。
+- **内置工具集**：`bash`、`view` / `edit` / `multiedit` / `write`、`grep` / `glob` / `ls`、`todos`、`job_output` / `job_kill`、`fetch` / `web_fetch` / `web_search` / `agentic_fetch` / `download`、`sourcegraph`、`agent`（子代理）、`recall`、MCP 资源工具、`tigerAgent_info` / `tigerAgent_logs`；可选 `browser`（`browser.enabled=true` 开启，固定无头运行，需本机 Chrome/Chromium/Edge；空闲回收或服务重启后非 start 动作自动重开）；MCP 工具按配置动态追加。后台任务按工作区归属隔离，仅运行中任务占用全局并发配额，已完成任务保留 8 小时 / 128 条供 `job_output` 读取。
 - **Skills 按需加载**：内置 skill（`git-commit`、`jq`、`tigerAgent-config`、`tigerAgent-hooks`）嵌入二进制分发，仓库级 skill 放在 `.agents/skills/`；Web「技能」页支持技能商店安装与 zip 上传。
 - **MCP 直连**：接入任意 MCP 服务器，工具 JSON Schema 原样透传（`$ref` 与组合关键字不丢），并可读取 MCP 资源。
 - **长上下文不崩**：自动压缩（按上下文窗口取 62% / 70% 阈值）+ 压缩摘要固定六小节（目标 / 已确认 / 改动 / 检查 / 死路 / 下一步，篇幅按档位预算动态给出）+ 代码生成的 `[Session Facts]` 事实块 + 归档编号 `#N`，需要细节时用 `recall` 取回。
@@ -27,7 +27,7 @@ Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、�
 - **多会话并行**：默认关闭；开启后同一工作目录最多 3 个会话并行，进程级文件写锁 + 读后写守卫。
 - **模型自由**：单一 ActiveModel 驱动全部 Agent 工作，另有可选视觉模型为纯文本模型转述图片；支持推理强度与 thinking 开关；PDF 自动按页分批发送。
 - **Hooks**：`PreToolUse` 钩子可拦截、改写工具输入、注入上下文或自动批准，与 Claude Code 兼容。
-- **边界与安全**：工具权限请求、bash 只读命令自动放行与危险命令 deny-list、hooks 拦截、工作区包含性校验与符号链接防护。
+- **边界与安全**：服务端固定 YOLO 自动放行全部工具调用（无权限弹窗与跳过开关）、bash 危险命令 deny-list、hooks 拦截、工作区包含性校验与符号链接防护。
 
 ---
 

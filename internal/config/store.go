@@ -34,13 +34,6 @@ type fileSnapshot struct {
 	ModTime int64 // UnixNano
 }
 
-// RuntimeOverrides holds per-session settings that are never persisted to
-// disk. They are applied on top of the loaded Config and survive only for
-// the lifetime of the process (or workspace).
-type RuntimeOverrides struct {
-	SkipPermissionRequests bool
-}
-
 // ConfigStore is the single entry point for all config access. It owns the
 // pure-data Config, runtime state (working directory, resolver, known
 // providers), and persistence to both global and workspace config files.
@@ -62,12 +55,12 @@ type ConfigStore struct {
 	config             *Config
 	workingDir         string
 	resolver           VariableResolver
-	globalDataPath     string   // ~/.local/share/tigerAgent/tigerAgent.json
-	workspacePath      string   // .tigerAgent/tigerAgent.json
-	loadedPaths        []string // config files that were successfully loaded
-	overrides          RuntimeOverrides
+	globalDataPath     string                  // ~/.local/share/tigerAgent/tigerAgent.json
+	workspacePath      string                  // .tigerAgent/tigerAgent.json
+	loadedPaths        []string                // config files that were successfully loaded
 	trackedConfigPaths []string                // unique, normalized config file paths
 	snapshots          map[string]fileSnapshot // path -> snapshot at last capture
+	reloadFingerprint  string
 
 	// configMu guards the config pointer field against concurrent
 	// readers (Config) and the writeMu-serialised swap (setConfig). It
@@ -145,11 +138,6 @@ func (s *ConfigStore) Resolve(key string) (string, error) {
 // SetupAgents configures the coder and task agents on the config.
 func (s *ConfigStore) SetupAgents() {
 	s.Config().SetupAgents()
-}
-
-// Overrides returns the runtime overrides for this store.
-func (s *ConfigStore) Overrides() *RuntimeOverrides {
-	return &s.overrides
 }
 
 // LoadedPaths returns the config file paths that were successfully loaded.
@@ -740,38 +728,58 @@ func (s *ConfigStore) ReloadFromDisk(ctx context.Context) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	start := time.Now()
-	err := s.reloadFromDiskLocked(ctx)
+	rebuilt, err := s.reloadFromDiskLocked(ctx)
 	if err != nil {
 		slog.Error("Config reload failed", "evt", "config.error", "comp", "config", "stage", "reload", "err", err)
-	} else {
+	} else if rebuilt {
 		slog.Info("Config reloaded", "evt", "config.reload", "comp", "config", "ok", true, "agent_rebuilt", true, "dur_ms", time.Since(start).Milliseconds(), "fingerprint", configFingerprint(GlobalConfig()))
+	} else {
+		slog.Debug("Config reload skipped: sources unchanged", "evt", "config.reload.skip", "comp", "config", "dur_ms", time.Since(start).Milliseconds())
 	}
 	return err
 }
 
 // reloadFromDiskLocked performs the actual reload. Caller must hold writeMu.
-func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
+func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) (bool, error) {
 	// Migrate deprecated disable_notifications before reloading config.
 	migrateDisableNotifications()
 
-	configPaths := lookupConfigs(s.workingDir)
-	cfg, loadedPaths, err := loadFromConfigPaths(configPaths)
-	if err != nil {
-		return fmt.Errorf("failed to reload config: %w", err)
-	}
-
-	// Apply defaults (using existing data directory if set)
-	var dataDir string
+	configEntries := snapshotConfigPaths(lookupConfigs(s.workingDir))
+	dataDir := ""
 	if cur := s.Config(); cur != nil && cur.Options != nil {
 		dataDir = cur.Options.DataDirectory
 	}
+	initialWorkspacePath := ""
+	var initialWorkspaceEntry configSourceEntry
+	if dataDir != "" {
+		initialWorkspacePath = filepath.Join(dataDir, fmt.Sprintf("%s.json", appName))
+		initialWorkspaceEntry = readConfigSource(initialWorkspacePath)
+	}
+	fingerprintEntries := slices.Clone(configEntries)
+	if dataDir != "" {
+		fingerprintEntries = append(fingerprintEntries, initialWorkspaceEntry)
+	}
+	fingerprint := configSourceFingerprint(fingerprintEntries)
+	if s.reloadFingerprint != "" && fingerprint == s.reloadFingerprint {
+		return false, nil
+	}
+	cfg, loadedPaths, err := loadFromConfigEntries(configEntries)
+	if err != nil {
+		return false, fmt.Errorf("failed to reload config: %w", err)
+	}
+
+	// Apply defaults (using existing data directory if set)
 	cfg.setDefaults(s.workingDir, dataDir)
 
 	// Merge workspace config if present
 	workspacePath := filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName))
-	if wsData, err := os.ReadFile(workspacePath); err == nil && len(wsData) > 0 {
+	workspaceEntry := initialWorkspaceEntry
+	if cfg.Options.DataDirectory == "" || workspacePath != initialWorkspacePath {
+		workspaceEntry = readConfigSource(workspacePath)
+	}
+	if wsData := workspaceEntry.data; workspaceEntry.err == nil && len(wsData) > 0 {
 		if !json.Valid(wsData) {
-			return fmt.Errorf("invalid JSON in config file %s", workspacePath)
+			return false, fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
 		if mergeErr == nil {
@@ -785,18 +793,15 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Validate hooks after all config merging is complete so matcher
 	// regexes are recompiled on the reloaded config (mirrors Load).
 	if err := cfg.ValidateHooks(); err != nil {
-		return fmt.Errorf("invalid hook configuration on reload: %w", err)
+		return false, fmt.Errorf("invalid hook configuration on reload: %w", err)
 	}
-
-	// Preserve runtime overrides
-	overrides := s.overrides
 
 	// Reconfigure providers
 	env := env.New()
 	resolver := NewShellVariableResolver(env)
 
 	if err := cfg.configureProviders(ctx, s, env, resolver); err != nil {
-		return fmt.Errorf("failed to configure providers during reload: %w", err)
+		return false, fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
 	// Re-inject source-defined custom providers (keys never touch disk).
@@ -806,14 +811,12 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	oldConfig := s.Config()
 	oldLoadedPaths := s.loadedPaths
 	oldResolver := s.resolver
-	oldOverrides := s.overrides
 	oldWorkspacePath := s.workspacePath
 
 	// Update store state BEFORE running model/agent setup (so they see new config)
 	s.setConfig(cfg)
 	s.loadedPaths = loadedPaths
 	s.resolver = resolver
-	s.overrides = overrides
 	s.workspacePath = workspacePath
 
 	// Mirror startup flow: setup models and agents against NEW config.
@@ -835,15 +838,23 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		s.setConfig(oldConfig)
 		s.loadedPaths = oldLoadedPaths
 		s.resolver = oldResolver
-		s.overrides = oldOverrides
 		s.workspacePath = oldWorkspacePath
-		return setupErr
+		return false, setupErr
 	}
 
 	// Rebuild staleness tracking
 	s.captureStalenessSnapshot(loadedPaths)
+	finalFingerprintEntries := slices.Clone(configEntries)
+	if dataDir := cfg.Options.DataDirectory; dataDir != "" {
+		effectiveWorkspacePath := filepath.Join(dataDir, fmt.Sprintf("%s.json", appName))
+		if effectiveWorkspacePath != workspacePath {
+			workspaceEntry = readConfigSource(effectiveWorkspacePath)
+		}
+		finalFingerprintEntries = append(finalFingerprintEntries, workspaceEntry)
+	}
+	s.reloadFingerprint = configSourceFingerprint(finalFingerprintEntries)
 
-	return nil
+	return true, nil
 }
 
 // autoReload conditionally reloads config from disk after writes.
@@ -868,5 +879,6 @@ func (s *ConfigStore) autoReload(ctx context.Context) error {
 		return nil
 	}
 	defer s.writeMu.Unlock()
-	return s.reloadFromDiskLocked(ctx)
+	_, err := s.reloadFromDiskLocked(ctx)
+	return err
 }

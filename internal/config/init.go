@@ -43,6 +43,49 @@ func configFingerprint(path string) string {
 	return fmt.Sprintf("%x", sum[:8])
 }
 
+// configSourceEntry is a config file sampled from disk once. Loading and
+// fingerprinting share the same sampled bytes: re-reading at the end of a
+// reload would record a concurrent external write that was never loaded as the
+// new baseline, making every later reload skip it.
+type configSourceEntry struct {
+	path string
+	data []byte
+	err  error
+}
+
+func readConfigSource(path string) configSourceEntry {
+	data, err := os.ReadFile(path)
+	return configSourceEntry{path: path, data: data, err: err}
+}
+
+func snapshotConfigPaths(paths []string) []configSourceEntry {
+	entries := make([]configSourceEntry, 0, len(paths))
+	for _, path := range paths {
+		entries = append(entries, readConfigSource(path))
+	}
+	return entries
+}
+
+func configSourceFingerprint(entries []configSourceEntry) string {
+	h := sha256.New()
+	for _, entry := range entries {
+		fmt.Fprintf(h, "%s\x00", entry.path)
+		if entry.err != nil {
+			if os.IsNotExist(entry.err) {
+				h.Write([]byte("missing\x00"))
+			} else {
+				fmt.Fprintf(h, "err:%v\x00", entry.err)
+			}
+			continue
+		}
+		fmt.Fprintf(h, "%d\x00", len(entry.data))
+		h.Write(entry.data)
+		h.Write([]byte{0})
+	}
+	sum := h.Sum(nil)
+	return fmt.Sprintf("%x", sum[:8])
+}
+
 func ProjectNeedsInitialization(store *ConfigStore) (bool, error) {
 	if store == nil {
 		return false, fmt.Errorf("config not loaded")

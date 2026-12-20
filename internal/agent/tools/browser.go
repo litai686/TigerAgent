@@ -36,8 +36,27 @@ type BrowserParams struct {
 	RequestID  string `json:"request_id,omitempty" description:"Network request ID to read the response body"`
 }
 
-// NewBrowserTool builds the browser tool.
+// NewBrowserTool builds the browser tool with the process-wide manager.
 func NewBrowserTool(
+	cfg *config.ConfigStore,
+	permissions permission.Service,
+	workingDir string,
+	supportsImages bool,
+	describeImage ImageDescriber,
+) fantasy.AgentTool {
+	return newBrowserTool(browserpkg.Default(), cfg, permissions, workingDir, supportsImages, describeImage)
+}
+
+// browserManager is the subset of browser.Manager the tool depends on. Tests
+// replace it to exercise lifecycle decisions without spawning a real browser.
+type browserManager interface {
+	Get(ctx context.Context, store *config.ConfigStore, sessionID string) (*browserpkg.Browser, error)
+	Existing(store *config.ConfigStore, sessionID string) (*browserpkg.Browser, bool)
+	CloseSession(sessionID string)
+}
+
+func newBrowserTool(
+	manager browserManager,
 	cfg *config.ConfigStore,
 	permissions permission.Service,
 	workingDir string,
@@ -75,7 +94,6 @@ func NewBrowserTool(
 				return browserErrorResponse(browserpkg.ValidateURL(cfg.Config().Browser, "")), nil
 			}
 			actionCtx := browserpkg.WithActionTimeout(ctx, durationMS(params.TimeoutMS))
-			manager := browserpkg.Default()
 
 			switch action {
 			case "start":
@@ -107,17 +125,31 @@ func NewBrowserTool(
 				return fantasy.NewTextResponse("browser closed"), nil
 			}
 
-			b, ok := manager.Existing(cfg, sessionID)
-			if !ok {
-				return browserErrorResponse(browserpkg.NewNotStarted()), nil
-			}
-			page := b.Page()
-
+			// Validate before lazily starting a browser: a rejected action or URL
+			// must not spawn a process (or evict another session's browser via
+			// the LRU cap) just to fail afterwards.
 			switch action {
 			case "navigate":
 				if err := browserpkg.ValidateURL(cfg.Config().Browser, params.URL); err != nil {
 					return browserErrorResponse(err), nil
 				}
+			case "snapshot", "click", "type", "press", "scroll", "wait", "evaluate", "console", "network", "screenshot":
+			default:
+				return browserErrorResponse(browserpkg.NewInvalidAction(action)), nil
+			}
+
+			// Lazy start: browser state is process-local, so it may be gone after
+			// an idle reap, an LRU eviction or a server restart. Conversation
+			// history still shows the browser running, so relaunch instead of
+			// returning not_started and costing the model a recovery round trip.
+			b, err := manager.Get(ctx, cfg, sessionID)
+			if err != nil {
+				return browserErrorResponse(err), nil
+			}
+			page := b.Page()
+
+			switch action {
+			case "navigate":
 				if err := page.Navigate(actionCtx, params.URL, params.WaitUntil, durationMS(params.TimeoutMS)); err != nil {
 					return browserErrorResponse(err), nil
 				}

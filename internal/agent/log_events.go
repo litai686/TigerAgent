@@ -6,10 +6,70 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	admlog "github.com/tigerAgent/tigerAgent/internal/log"
 )
+
+// turnLoopStats holds the step loop's cumulative counters for the terminal
+// agent.turn.end event. The trace travels by value — the loop only derives
+// per-step copies via Trace.With("step", ...) — so the loop cannot write
+// back into call.Trace, and agent.turn.end reported steps=0/text_bytes=0/
+// tool_calls=0 even for turns that ran dozens of steps.
+type turnLoopStats struct {
+	steps     atomic.Int64
+	textBytes atomic.Int64
+	toolCalls atomic.Int64
+}
+
+var turnLoopStatsStore sync.Map // key: turnStatsKey(tr)
+
+func turnStatsKey(tr admlog.Trace) string {
+	if tr.Turn != "" {
+		return tr.Turn
+	}
+	return tr.Session + "|" + tr.Run
+}
+
+// addTurnLoopStats accumulates one loop segment's counters onto the turn.
+// Called from the loop's defer so error and cancel exits still report what
+// ran; a compaction resume runs another segment under the same turn id and
+// adds to it.
+func addTurnLoopStats(tr admlog.Trace, steps, textBytes, toolCalls int) {
+	v, _ := turnLoopStatsStore.LoadOrStore(turnStatsKey(tr), &turnLoopStats{})
+	s := v.(*turnLoopStats)
+	s.steps.Add(int64(steps))
+	s.textBytes.Add(int64(textBytes))
+	s.toolCalls.Add(int64(toolCalls))
+}
+
+// takeTurnLoopStats returns and clears the accumulated counters for tr so the
+// map cannot grow across a long-lived server.
+func takeTurnLoopStats(tr admlog.Trace) (steps, textBytes, toolCalls int, ok bool) {
+	v, loaded := turnLoopStatsStore.LoadAndDelete(turnStatsKey(tr))
+	if !loaded {
+		return 0, 0, 0, false
+	}
+	s := v.(*turnLoopStats)
+	return int(s.steps.Load()), int(s.textBytes.Load()), int(s.toolCalls.Load()), true
+}
+
+// turnEndAttrs builds the counter attributes shared by every agent.turn.end
+// emission path.
+func turnEndAttrs(tr admlog.Trace) map[string]any {
+	steps, textBytes, toolCalls, ok := takeTurnLoopStats(tr)
+	if !ok {
+		steps = tr.Step
+	}
+	return map[string]any{
+		"steps":      steps,
+		"queue_ms":   0,
+		"text_bytes": textBytes,
+		"tool_calls": toolCalls,
+	}
+}
 
 func turnTrace(ctx context.Context, call SessionAgentCall) admlog.Trace {
 	tr := admlog.TraceFromContext(ctx)
@@ -42,7 +102,7 @@ func finishTurn(finalizer *admlog.Finalizer, call SessionAgentCall, tr admlog.Tr
 	} else if empty {
 		outcome, reason = "incomplete", "empty_output"
 	}
-	attrs := map[string]any{"steps": tr.Step, "queue_ms": 0, "text_bytes": 0, "tool_calls": 0}
+	attrs := turnEndAttrs(tr)
 	for k, v := range errAttrs {
 		attrs[k] = v
 	}
@@ -87,10 +147,29 @@ func classifyTurnError(err error) (string, admlog.Error) {
 		code, reason = "compaction_failed", "compaction_failed"
 	case strings.Contains(text, "tool loop"):
 		code, reason = "tool_loop", "tool_loop"
+	case strings.Contains(text, "no_progress_guard") || strings.Contains(text, "no-progress guard"):
+		// The no-write gate is a local loop guard, not a provider outage.
+		// Classifying it as provider_unavailable made the desktop show
+		// "server error" for a deliberate, resumable stop.
+		code, reason = "loop_guard", "no_progress"
+	case strings.Contains(text, "repetition_guard"):
+		// Identical tool inputs for consecutive steps: a deliberate,
+		// resumable stop, not a provider outage.
+		code, reason = "loop_guard", "repetition"
+	case strings.Contains(text, "job_wait_guard"):
+		// A background job polled for too long: also a deliberate stop.
+		code, reason = "loop_guard", "job_wait"
 	default:
 		code, reason = "provider_unavailable", "provider_error"
 	}
 	return reason, admlog.E(code, err.Error())
+}
+
+// ClassifyTurnError exposes the turn error classification so packages outside
+// agent (backend's publishRunFailure) tag fallback logs and turn.end events
+// with the same code/reason as the agent loop instead of hardcoding "unknown".
+func ClassifyTurnError(err error) (string, admlog.Error) {
+	return classifyTurnError(err)
 }
 
 func toolTrace(ctx context.Context, call SessionAgentCall, step int, id, name string) admlog.Trace {

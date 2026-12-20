@@ -81,7 +81,7 @@ func NewJobOutputTool() fantasy.AgentTool {
 			}
 
 			bgManager := shell.GetBackgroundShellManager()
-			bgShell, ok := bgManager.Get(params.ShellID)
+			bgShell, ok := bgManager.GetOwned(params.ShellID, shell.OwnerFromContext(ctx))
 			if !ok {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("background shell not found: %s", params.ShellID)), nil
 			}

@@ -816,6 +816,20 @@ type sessionAgent struct {
 	// produce (see SessionAgentOptions.MaxToolCallsPerStep). 0 = default.
 	maxToolCallsPerStep int
 
+	// No-write guard configuration (options.no_write_*). Zero values keep the
+	// defaults in loop_detection.go. workingDir + fingerprintWorkspace let the
+	// guard treat a bash/download step that changed the git workspace as
+	// progress instead of reading (see loop_progress.go).
+	workingDir           string
+	noWriteNudgeAfter    int
+	noWriteNudge2After   int
+	noWriteHardStopAfter int
+	noWriteTimeBudget    time.Duration
+	// jobWaitTimeBudget bounds how long a turn may wait on a still-running
+	// background job (options.job_wait_time_budget_ms). 0 = no wall-clock limit.
+	jobWaitTimeBudget    time.Duration
+	fingerprintWorkspace func(ctx context.Context, dir string) (string, bool)
+
 	// listReadFiles supplies the Read category of the deterministic fact block
 	// pinned onto summaries. Nil keeps that category off: reads are the
 	// lowest-signal facts, so they are opt-in (options.fact_block_read).
@@ -849,6 +863,12 @@ type sessionAgent struct {
 	// undercounted JSON tool schemas and CJK text by 18%.
 	estimateScaleMu sync.Mutex
 	estimateScale   map[string]float64
+
+	// loopGuards carries the session-level repetition / no-progress guard
+	// state (see loop_detection.go). It lives on the shared agent, keyed by
+	// session, because one agent serves every concurrent session.
+	loopGuardMu sync.Mutex
+	loopGuards  map[string]*loopGuardState
 
 	messageQueue   *csync.Map[string, []SessionAgentCall]
 	activeRequests *csync.Map[string, context.CancelFunc]
@@ -906,7 +926,24 @@ type SessionAgentOptions struct {
 	// the batch forces the work to spread across more (bounded) steps. 0 = use
 	// the default (maxToolCallsPerStepDefault).
 	MaxToolCallsPerStep int
-	ContextDataDir      string
+	// WorkingDir is the workspace root used by the no-write guard's git
+	// fingerprint (loop_progress.go). Empty disables fingerprint evidence.
+	WorkingDir string
+	// NoWriteNudgeAfter / NoWriteNudge2After / NoWriteHardStopAfter configure
+	// the no-write guard thresholds (options.no_write_*). 0 = defaults
+	// (10 / 15 / 30).
+	NoWriteNudgeAfter    int
+	NoWriteNudge2After   int
+	NoWriteHardStopAfter int
+	// NoWriteTimeBudget bounds how long a run may keep reading after its last
+	// workspace change before the final-summary request (options.
+	// no_write_time_budget_ms). 0 = default (5m).
+	NoWriteTimeBudget time.Duration
+	// JobWaitTimeBudget bounds how long a turn may wait on a still-running
+	// background job (options.job_wait_time_budget_ms). 0 = default (60m);
+	// negative = no wall-clock limit.
+	JobWaitTimeBudget time.Duration
+	ContextDataDir    string
 	// FactBlock enables the deterministic [Session Facts] block (files
 	// touched, commits, archived #N refs) on summaries. Code-extracted and
 	// bounded, so it is on by default where the option is resolved.
@@ -1062,6 +1099,13 @@ func NewSessionAgent(
 		disableNarrativeStopRetry: opts.DisableNarrativeStopRetry,
 		maxNarrativeStopRetries:   opts.MaxNarrativeStopRetries,
 		maxToolCallsPerStep:       opts.MaxToolCallsPerStep,
+		workingDir:                opts.WorkingDir,
+		noWriteNudgeAfter:         opts.NoWriteNudgeAfter,
+		noWriteNudge2After:        opts.NoWriteNudge2After,
+		noWriteHardStopAfter:      opts.NoWriteHardStopAfter,
+		noWriteTimeBudget:         opts.NoWriteTimeBudget,
+		jobWaitTimeBudget:         resolveJobWaitTimeBudget(opts.JobWaitTimeBudget),
+		fingerprintWorkspace:      workspaceFingerprint,
 		listReadFiles:             opts.ReadFiles,
 		tools:                     csync.NewSliceFrom(withRecallTool(opts.Tools, ctxMgr)),
 		isYolo:                    opts.IsYolo,
@@ -1076,6 +1120,7 @@ func NewSessionAgent(
 		lastSummarizeAt:           make(map[string]time.Time),
 		guardSignals:              make(map[string]compactionSignal),
 		estimateScale:             make(map[string]float64),
+		loopGuards:                make(map[string]*loopGuardState),
 		maxSummarizeTokens:        opts.MaxSummarizeTokens,
 	}
 }
@@ -1646,7 +1691,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	startTurnEvent(call, call.Trace, a.model.Get(), 0)
 	defer func() {
 		if rec := recover(); rec != nil {
-			turnFinalizer.EndTurn("error", "unknown", map[string]any{"err": admlog.E("panic", "agent turn panicked")})
+			panicAttrs := turnEndAttrs(call.Trace)
+			panicAttrs["err"] = admlog.E("panic", "agent turn panicked")
+			turnFinalizer.EndTurn("error", "unknown", panicAttrs)
 			panic(rec)
 		}
 		empty := retErr == nil && currentAssistant == nil
@@ -1783,11 +1830,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// silent failure. Flag it so clients can tell the user instead of
 		// treating the run as a normal completion.
 		if complete.Error == "" && !complete.Cancelled {
-			// Leftover todos: the model answered as if finished while its
-			// task list still had open items (field run 2026-10-28: 10
-			// nudges ignored, turn ended at "0/4" after claiming completion).
-			// Report the count so clients warn instead of trusting the
-			// closing prose.
+			// Leftover todos: the model gave a final answer while its task list
+			// still had open items. The stop is terminal (the main loop no longer
+			// nudges prose stops based on todos); report the count so clients can
+			// warn instead of trusting the closing prose.
 			complete.IncompleteTodos = session.CountIncompleteTodos(currentSession.Todos)
 			if currentAssistant == nil {
 				complete.EmptyOutput = true
@@ -1821,6 +1867,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	a.takeGuardSignal(call.SessionID)
 
 	var shouldSummarize bool
+	var summaryResumeQueued bool
 	// max_output_tokens is INTERNAL only: it feeds the step log (and any
 	// future budget math) but is never sent to the provider — the API decides
 	// how much to generate. Sending it exposed a derived cap (up to 30% of a
@@ -2029,6 +2076,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				}
 				existing = append(existing, call)
 				a.messageQueue.Set(call.SessionID, existing)
+				summaryResumeQueued = true
 			}
 		}
 	}
@@ -2051,7 +2099,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 
 	// Send notification that agent has finished its turn (skip for
 	// nested/non-interactive sessions).
-	if !call.NonInteractive && a.notify != nil {
+	if !call.NonInteractive && a.notify != nil && !summaryResumeQueued {
 		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
 			SessionID:    call.SessionID,
 			SessionTitle: currentSession.Title,
@@ -2149,7 +2197,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	firstQueuedMessage.Accepted = a.BeginAccepted(call.SessionID)
 	mu.Unlock()
 	if outerOwesRunComplete {
-		turnFinalizer.EndTurn("completed", "normal", map[string]any{"steps": call.Trace.Step})
+		turnFinalizer.EndTurn("completed", "normal", turnEndAttrs(call.Trace))
 		complete := notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID}
 		if currentAssistant != nil {
 			complete.MessageID = currentAssistant.ID
@@ -2393,14 +2441,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 
 	// Split the compressible history into a light (recent-old) tier and a heavy
 	// (ancient) tier. With a single small history we take one light pass.
-	midCount := len(compressibles) / 2
-	var ancientMsgs, midMsgs []message.Message
-	if midCount > 0 {
-		ancientMsgs = compressibles[:len(compressibles)-midCount]
-		midMsgs = compressibles[len(compressibles)-midCount:]
-	} else {
-		midMsgs = compressibles
-	}
+	ancientMsgs, midMsgs := splitCompressibleTiers(compressibles)
 
 	tierRecentRatio := tierRatioRecent
 	tierOldRatio := tierRatioOld
@@ -2449,8 +2490,10 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 			return sErr
 		}
 		// Visual separator between tiers in the stored summary text.
-		summaryMessage.AppendContent("\n\n---\n\n")
-		_ = a.messages.Update(genCtx, summaryMessage)
+		if len(midMsgs) > 0 {
+			summaryMessage.AppendContent("\n\n---\n\n")
+			_ = a.messages.Update(genCtx, summaryMessage)
+		}
 	}
 	if len(midMsgs) > 0 {
 		midInstruction := basePrompt + "\n\nThis is the MORE RECENT history, just before the current turn. Compress lightly: preserve specifics the agent needs to continue — exact file paths, commands, error text, identifiers, pending steps, and the last action it was performing."
@@ -2847,7 +2890,7 @@ func (a *sessionAgent) summarizeInto(
 	}
 	systemPromptPrefix := a.systemPromptPrefix.Get()
 
-	aiMsgs, _ := a.preparePrompt(ctx, subset)
+	aiMsgs, _ := a.preparePromptForSummary(ctx, subset)
 	// Tool-result images are skipped when summarizing: the summary only needs
 	// the textual record, and hoisting base64 images would burn the budget.
 	llmMsgs := fantasyMessagesToLLM(aiMsgs, false)
@@ -3221,7 +3264,30 @@ func truncateToTokensKeepTail(s string, maxTokens int64) string {
 	return tokencount.TruncateKeepTail(s, maxTokens)
 }
 
+func splitCompressibleTiers(compressibles []message.Message) (ancientMsgs, midMsgs []message.Message) {
+	if len(compressibles) == 0 {
+		return nil, nil
+	}
+	midCount := len(compressibles) / 2
+	if midCount == 0 {
+		return nil, compressibles
+	}
+	split := len(compressibles) - midCount
+	for split < len(compressibles) && compressibles[split].Role == message.Tool {
+		split++
+	}
+	return compressibles[:split], compressibles[split:]
+}
+
 func (a *sessionAgent) preparePrompt(ctx context.Context, msgs []message.Message) ([]fantasy.Message, []fantasy.FilePart) {
+	return a.buildPrompt(ctx, msgs, true)
+}
+
+func (a *sessionAgent) preparePromptForSummary(ctx context.Context, msgs []message.Message) ([]fantasy.Message, []fantasy.FilePart) {
+	return a.buildPrompt(ctx, msgs, false)
+}
+
+func (a *sessionAgent) buildPrompt(ctx context.Context, msgs []message.Message, pruneOrphans bool) ([]fantasy.Message, []fantasy.FilePart) {
 	var history []fantasy.Message
 	if !a.isSubAgent {
 		// Keep this text BYTE-STABLE across turns: it is the first message of
@@ -3246,15 +3312,17 @@ If not, please feel free to ignore this message.`,
 	// without a result).
 	knownToolCallIDs := make(map[string]struct{})
 	knownToolResultIDs := make(map[string]struct{})
-	for _, m := range msgs {
-		switch m.Role {
-		case message.Assistant:
-			for _, tc := range m.ToolCalls() {
-				knownToolCallIDs[tc.ID] = struct{}{}
-			}
-		case message.Tool:
-			for _, tr := range m.ToolResults() {
-				knownToolResultIDs[tr.ToolCallID] = struct{}{}
+	if pruneOrphans {
+		for _, m := range msgs {
+			switch m.Role {
+			case message.Assistant:
+				for _, tc := range m.ToolCalls() {
+					knownToolCallIDs[tc.ID] = struct{}{}
+				}
+			case message.Tool:
+				for _, tr := range m.ToolResults() {
+					knownToolResultIDs[tr.ToolCallID] = struct{}{}
+				}
 			}
 		}
 	}
@@ -3275,14 +3343,16 @@ If not, please feel free to ignore this message.`,
 		// turn, inflates recent_tokens, and keeps the summarize-resume loop
 		// alive. Failed-but-executed calls (real error result present) are
 		// preserved.
-		switch m.Role {
-		case message.Tool:
-			if filterOrphanedToolResults(ctx, a.messages, &m, knownToolCallIDs) {
-				continue
-			}
-		case message.Assistant:
-			if dropOrphanedToolCalls(ctx, a.messages, &m, knownToolResultIDs) {
-				continue
+		if pruneOrphans {
+			switch m.Role {
+			case message.Tool:
+				if filterOrphanedToolResults(ctx, a.messages, &m, knownToolCallIDs) {
+					continue
+				}
+			case message.Assistant:
+				if dropOrphanedToolCalls(ctx, a.messages, &m, knownToolResultIDs) {
+					continue
+				}
 			}
 		}
 		aiMsgs := m.ToAIMessage()

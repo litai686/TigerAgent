@@ -393,6 +393,29 @@ type Options struct {
 	// Each checkpoint is one full-working-tree commit, so a larger window grows
 	// .git faster. 0 uses the built-in default (10); values above 100 clamp.
 	UndoCheckpoints int `json:"undo_checkpoints,omitempty" jsonschema:"description=Number of per-turn undo snapshots kept per session (file-level undo reach). 0 uses the default of 10; values above 100 are clamped. Each snapshot is a full working-tree git commit, so larger values grow .git faster.,default=10"`
+	// NoWriteNudgeAfter / NoWriteNudge2After / NoWriteHardStopAfter bound a run
+	// that already changed the workspace and then keeps reading/verifying
+	// without changing anything else. The first sends a soft reminder, the
+	// second a last-call reminder, and the hard stop asks for one final summary
+	// before ending the turn. A pure read-only task never trips them. 0 keeps
+	// the defaults (10 / 15 / 30 steps).
+	NoWriteNudgeAfter    int `json:"no_write_nudge_after,omitempty" jsonschema:"description=Steps without a workspace change after which the agent is reminded to act or summarize. 0 keeps the default of 10.,default=10"`
+	NoWriteNudge2After   int `json:"no_write_nudge2_after,omitempty" jsonschema:"description=Steps without a workspace change after which the agent gets a last-call reminder before the hard stop. 0 keeps the default of 15.,default=15"`
+	NoWriteHardStopAfter int `json:"no_write_hard_stop_after,omitempty" jsonschema:"description=Steps without a workspace change after which the agent is asked for a final summary and the turn ends. 0 keeps the default of 30.,default=30"`
+	// NoWriteTimeBudgetMS is the wall-clock counterpart: a run that has not
+	// changed the workspace for this long is treated like the step limit. Only
+	// idle time counts: tool execution and model generation are excluded, so a
+	// slow reasoning model is not penalised for thinking and long builds/tests
+	// do not consume the budget. This keeps a slow model from being stopped
+	// after a handful of very slow steps, while a fast one that spins through
+	// many cheap steps is still bounded by the step limits above. A negative
+	// value disables the wall-clock limit (the step cap still applies).
+	NoWriteTimeBudgetMS int64 `json:"no_write_time_budget_ms,omitempty" jsonschema:"description=Milliseconds of idle time without a workspace change after which the no-write guard asks for a final summary and ends the turn. Idle excludes tool execution and model generation. 0 keeps the default of 300000 (5 minutes); a negative value disables the wall-clock limit (the step cap still applies).,default=300000"`
+	// JobWaitTimeBudgetMS bounds how long one turn may wait on a still-running
+	// background job before job_wait_guard pauses it. 0 keeps the default of
+	// 3600000 (60 minutes); a negative value disables the wall-clock limit
+	// (the quick-poll cap and the global step cap still apply).
+	JobWaitTimeBudgetMS int64 `json:"job_wait_time_budget_ms,omitempty" jsonschema:"description=Milliseconds a turn may wait on a still-running background job before pausing. 0 keeps the default of 3600000 (60 minutes); a negative value disables the wall-clock limit (quick-poll and step caps still apply).,default=3600000"`
 }
 
 type MCPs map[string]MCPConfig

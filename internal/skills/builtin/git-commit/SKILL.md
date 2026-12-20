@@ -125,7 +125,7 @@ git show --stat --oneline HEAD && git status --short
 ### 2. 必要时建分支并提交
 
 需要新分支就建；工作区有本次改动就按上面的提交流程先提交；需要 `-u` 跟踪远端时再用
-`git push -u`（**只有用户明确要求 PR 时才允许 push**）。
+`git push -u`。
 
 ### 3. 分析改动
 
@@ -155,6 +155,6 @@ EOF
 
 ## 注意事项
 
-- 用户明确要求 commit / PR 时才动手；未明确要求绝不提交、绝不推送
-- 暂存只加本任务相关文件；push、`git config`、`-i` 模式、空提交、rebase 一律 `-m` 等限制见
+- 用户明确要求 commit / PR 时才动手；未明确要求绝不提交
+- 暂存只加本任务相关文件；`git config`、`-i` 模式、空提交、rebase 一律 `-m` 等限制见
   bash 工具描述的 `<git>` 段，本 skill 不重复列出

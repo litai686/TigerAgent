@@ -318,6 +318,9 @@ func (s *permissionService) SkipRequests() bool {
 	return s.skip.Load()
 }
 
+// NewPermissionService builds the permission service. Production call sites
+// must pass skip=true (YOLO is fixed server-side); the skip=false path is
+// retained only so unit tests can exercise the interactive prompt flow.
 func NewPermissionService(workingDir string, skip bool, allowedTools []string) Service {
 	svc := &permissionService{
 		Broker:              pubsub.NewBroker[PermissionRequest](),

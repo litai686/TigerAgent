@@ -24,7 +24,9 @@ func TestTigerAgentInfo_MinimalConfig(t *testing.T) {
 	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.NotContains(t, output, "[providers]")
 	require.NotContains(t, output, "[mcp]")
-	require.NotContains(t, output, "[permissions]")
+	// YOLO is fixed, so the permissions section is always present.
+	require.Contains(t, output, "[permissions]")
+	require.Contains(t, output, "mode = yolo")
 	require.NotContains(t, output, "[tools]")
 }
 
@@ -126,7 +128,6 @@ func TestTigerAgentInfo_YoloMode(t *testing.T) {
 		Providers:   csync.NewMap[string, config.ProviderConfig](),
 		Permissions: &config.Permissions{},
 	})
-	cfg.Overrides().SkipPermissionRequests = true
 
 	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.Contains(t, output, "[permissions]")
@@ -224,7 +225,6 @@ func TestTigerAgentInfo_DeterministicOrdering(t *testing.T) {
 			AllowedTools: []string{"z-perm", "a-perm"},
 		},
 	})
-	cfg.Overrides().SkipPermissionRequests = true
 
 	// Test MCP ordering via writeMCP directly.
 	var mcpBuf strings.Builder
@@ -257,7 +257,9 @@ func TestTigerAgentInfo_EmptySectionsOmitted(t *testing.T) {
 
 	output := buildTigerAgentInfo(cfg, nil, nil, nil)
 	require.NotContains(t, output, "[tools]")
-	require.NotContains(t, output, "[permissions]")
+	// YOLO is fixed, so the permissions section is always present.
+	require.Contains(t, output, "[permissions]")
+	require.Contains(t, output, "mode = yolo")
 	require.NotContains(t, output, "[mcp]")
 	require.NotContains(t, output, "[skills]")
 }

@@ -40,9 +40,10 @@ func newError(kind, message, next string) *Error {
 	return &Error{Kind: kind, Message: message, Next: next}
 }
 
-// NewNotStarted reports that the session has no browser yet.
+// NewNotStarted reports that the session has no browser right now. The state is
+// process-local, so this also happens after an idle reap or a server restart.
 func NewNotStarted() *Error {
-	return newError(ErrNotStarted, "no browser is running for this session", "call action=start first")
+	return newError(ErrNotStarted, "no browser is running for this session (it was closed, idle-reaped, or the server restarted)", "call action=start first")
 }
 
 // NewElementNotFound reports a selector that matched nothing after the

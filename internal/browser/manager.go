@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/tigerAgent/tigerAgent/internal/config"
+	admlog "github.com/tigerAgent/tigerAgent/internal/log"
 )
 
 // Manager owns browser sessions for the whole process. Sessions are keyed by
@@ -75,6 +78,7 @@ func (m *Manager) Get(ctx context.Context, store *config.ConfigStore, sessionID 
 	if existing, ok := m.sessions[key]; ok {
 		m.lastUsed[key] = now
 		m.mu.Unlock()
+		emitBrowserEvent(slog.LevelDebug, "browser.session.reuse", "Browser session reused", sessionID, map[string]any{"headless": true})
 		return existing, nil
 	}
 	m.mu.Unlock()
@@ -94,15 +98,20 @@ func (m *Manager) Get(ctx context.Context, store *config.ConfigStore, sessionID 
 		m.lastUsed[key] = now
 		m.mu.Unlock()
 		_ = created.Close()
+		emitBrowserEvent(slog.LevelDebug, "browser.session.discard", "Browser session discarded after a concurrent start", sessionID, nil)
 		return existing, nil
 	}
 	victims := m.evictLRULocked(cfg.MaxSessions)
 	m.sessions[key] = created
 	m.lastUsed[key] = now
 	m.mu.Unlock()
-	for _, victim := range victims {
-		_ = victim.Close()
-	}
+
+	emitBrowserEvent(slog.LevelInfo, "browser.session.start", "Browser session started", sessionID, map[string]any{
+		"headless":   true,
+		"executable": filepath.Base(created.executable),
+		"ephemeral":  created.ephemeral,
+	})
+	closeSessions(victims, "lru")
 	return created, nil
 }
 
@@ -125,73 +134,68 @@ func (m *Manager) Existing(store *config.ConfigStore, sessionID string) (*Browse
 func (m *Manager) CloseSession(sessionID string) {
 	suffix := "\x00" + sessionID
 	m.mu.Lock()
-	var victims []*Browser
+	var entries []sessionEntry
 	for key, b := range m.sessions {
 		if len(key) >= len(suffix) && key[len(key)-len(suffix):] == suffix {
-			victims = append(victims, b)
+			entries = append(entries, sessionEntry{key: key, browser: b})
 			delete(m.sessions, key)
 			delete(m.lastUsed, key)
 		}
 	}
 	m.mu.Unlock()
-	for _, b := range victims {
-		_ = b.Close()
-	}
+	closeSessions(entries, "action")
 }
 
 // CloseWorkspace closes every browser belonging to one workspace.
 func (m *Manager) CloseWorkspace(workspace string) {
 	prefix := workspace + "\x00"
 	m.mu.Lock()
-	var victims []*Browser
+	var entries []sessionEntry
 	for key, b := range m.sessions {
 		if len(key) >= len(prefix) && key[:len(prefix)] == prefix {
-			victims = append(victims, b)
+			entries = append(entries, sessionEntry{key: key, browser: b})
 			delete(m.sessions, key)
 			delete(m.lastUsed, key)
 		}
 	}
 	m.mu.Unlock()
-	for _, b := range victims {
-		_ = b.Close()
-	}
+	closeSessions(entries, "workspace")
 }
 
 // CloseAll closes every browser. It is called from app shutdown.
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
-	sessions := m.sessions
+	entries := make([]sessionEntry, 0, len(m.sessions))
+	for key, b := range m.sessions {
+		entries = append(entries, sessionEntry{key: key, browser: b})
+	}
 	m.sessions = make(map[string]*Browser)
 	m.lastUsed = make(map[string]time.Time)
 	m.mu.Unlock()
-	for _, b := range sessions {
-		_ = b.Close()
-	}
+	closeSessions(entries, "shutdown")
 }
 
 // Reap closes sessions idle longer than their configured timeout. Exposed for
 // tests; the production reaper calls it on a ticker.
 func (m *Manager) Reap(now time.Time) {
 	m.mu.Lock()
-	var victims []*Browser
+	var entries []sessionEntry
 	for key, b := range m.sessions {
 		if b.idleTimeout > 0 && now.Sub(m.lastUsed[key]) >= b.idleTimeout {
-			victims = append(victims, b)
+			entries = append(entries, sessionEntry{key: key, browser: b})
 			delete(m.sessions, key)
 			delete(m.lastUsed, key)
 		}
 	}
 	m.mu.Unlock()
-	for _, b := range victims {
-		_ = b.Close()
-	}
+	closeSessions(entries, "idle")
 }
 
-func (m *Manager) evictLRULocked(maxSessions int) []*Browser {
+func (m *Manager) evictLRULocked(maxSessions int) []sessionEntry {
 	if maxSessions <= 0 {
 		maxSessions = 3
 	}
-	var victims []*Browser
+	var victims []sessionEntry
 	for len(m.sessions) >= maxSessions {
 		oldestKey := ""
 		var oldest time.Time
@@ -205,10 +209,9 @@ func (m *Manager) evictLRULocked(maxSessions int) []*Browser {
 		if oldestKey == "" {
 			return victims
 		}
-		victim := m.sessions[oldestKey]
+		victims = append(victims, sessionEntry{key: oldestKey, browser: m.sessions[oldestKey]})
 		delete(m.sessions, oldestKey)
 		delete(m.lastUsed, oldestKey)
-		victims = append(victims, victim)
 	}
 	return victims
 }
@@ -259,6 +262,37 @@ func (m *Manager) cleanupStaleProfiles(dataDir string) {
 
 func sessionKey(workspace, sessionID string) string {
 	return workspace + "\x00" + sessionID
+}
+
+// sessionEntry is a browser removed from the registry that still needs to be
+// closed (and the close logged).
+type sessionEntry struct {
+	key     string
+	browser *Browser
+}
+
+func closeSessions(entries []sessionEntry, reason string) {
+	for _, entry := range entries {
+		_ = entry.browser.Close()
+		emitBrowserEvent(slog.LevelInfo, "browser.session.close", "Browser session closed", sessionFromKey(entry.key), map[string]any{"reason": reason})
+	}
+}
+
+// emitBrowserEvent records browser lifecycle changes so a stale session in the
+// model's history can be traced to an idle reap, LRU eviction or shutdown.
+func emitBrowserEvent(level slog.Level, evt, msg, sessionID string, attrs map[string]any) {
+	if attrs == nil {
+		attrs = map[string]any{}
+	}
+	attrs["session"] = sessionID
+	admlog.Emit(level, "browser", evt, msg, attrs, admlog.Trace{})
+}
+
+func sessionFromKey(key string) string {
+	if i := strings.LastIndexByte(key, 0); i >= 0 {
+		return key[i+1:]
+	}
+	return key
 }
 
 func sessionHash(workspace, sessionID string) string {

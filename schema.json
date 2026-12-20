@@ -575,6 +575,31 @@
           "type": "integer",
           "description": "Number of per-turn undo snapshots kept per session (file-level undo reach). 0 uses the default of 10; values above 100 are clamped. Each snapshot is a full working-tree git commit",
           "default": 10
+        },
+        "no_write_nudge_after": {
+          "type": "integer",
+          "description": "Steps without a workspace change after which the agent is reminded to act or summarize. 0 keeps the default of 10.",
+          "default": 10
+        },
+        "no_write_nudge2_after": {
+          "type": "integer",
+          "description": "Steps without a workspace change after which the agent gets a last-call reminder before the hard stop. 0 keeps the default of 15.",
+          "default": 15
+        },
+        "no_write_hard_stop_after": {
+          "type": "integer",
+          "description": "Steps without a workspace change after which the agent is asked for a final summary and the turn ends. 0 keeps the default of 30.",
+          "default": 30
+        },
+        "no_write_time_budget_ms": {
+          "type": "integer",
+          "description": "Milliseconds of idle time without a workspace change after which the no-write guard asks for a final summary and ends the turn. Idle excludes tool execution and model generation. 0 keeps the default of 300000 (5 minutes); a negative value disables the wall-clock limit (the step cap still applies).",
+          "default": 300000
+        },
+        "job_wait_time_budget_ms": {
+          "type": "integer",
+          "description": "Milliseconds a turn may wait on a still-running background job before pausing. 0 keeps the default of 3600000 (60 minutes); a negative value disables the wall-clock limit (quick-poll and step caps still apply).",
+          "default": 3600000
         }
       },
       "additionalProperties": false,

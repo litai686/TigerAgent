@@ -152,8 +152,9 @@ func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.
 // not already publish one.
 func (b *Backend) publishRunFailure(ctx context.Context, ws *Workspace, msg proto.AgentMessage, err error) {
 	tr := admlog.TraceFromContext(ctx)
-	admlog.Emit(slog.LevelError, "agent.run", "agent.run.publish_failure", "Agent run failure published", map[string]any{"err": admlog.E("unknown", err.Error())}, tr)
-	admlog.NewTurnFinalizer(tr).EndTurn("error", "provider_error", map[string]any{"err": admlog.E("unknown", err.Error())})
+	reason, errEntry := agent.ClassifyTurnError(err)
+	admlog.Emit(slog.LevelError, "agent.run", "agent.run.publish_failure", "Agent run failure published", map[string]any{"err": errEntry}, tr)
+	admlog.NewTurnFinalizer(tr).EndTurn("error", reason, map[string]any{"err": errEntry})
 	ws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{
 		SessionID: msg.SessionID,
 		RunID:     msg.RunID,

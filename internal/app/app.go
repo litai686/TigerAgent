@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/google/uuid"
 	"github.com/tigerAgent/tigerAgent/internal/agent"
 	"github.com/tigerAgent/tigerAgent/internal/agent/notify"
 	"github.com/tigerAgent/tigerAgent/internal/agent/tools/mcp"
@@ -49,6 +50,12 @@ type App struct {
 
 	Skills *skills.Manager
 
+	// shellOwnerID scopes this workspace's background shell jobs inside the
+	// process-wide manager. Shutdown kills only jobs with this owner, so a
+	// workspace teardown never touches another workspace's running/finished
+	// jobs while quotas stay process-wide.
+	shellOwnerID string
+
 	config *config.ConfigStore
 
 	serviceEventsWG *sync.WaitGroup
@@ -86,6 +93,18 @@ func (a *App) DeleteSessionCascade(ctx context.Context, sessionID string) error 
 		a.AgentCoordinator.PurgeUndoData(sessionID)
 	}
 	agent.CleanupSessionAttachments(dataDir, sessionID)
+	// Coverage of reads is memory-only; drop it with the session instead of
+	// letting it age out of the tracker's bounded map.
+	if a.FileTracker != nil {
+		a.FileTracker.ForgetSession(sessionID)
+	}
+	// Background servers/watchers belong to the session that started them;
+	// leaving them alive would keep holding running-job slots after the
+	// session is gone.
+	if killed := shell.GetBackgroundShellManager().KillSessionOwned(ctx, a.shellOwnerID, sessionID); killed > 0 {
+		slog.Debug("Killed background jobs for deleted session",
+			"session", sessionID, "jobs", killed)
+	}
 	return a.Sessions.Delete(ctx, sessionID)
 }
 
@@ -121,19 +140,21 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
 	cfg := store.Config()
-	skipPermissionsRequests := store.Overrides().SkipPermissionRequests
 	var allowedTools []string
 	if cfg.Permissions != nil && cfg.Permissions.AllowedTools != nil {
 		allowedTools = cfg.Permissions.AllowedTools
 	}
 
 	app := &App{
-		Sessions:    sessions,
-		Messages:    messages,
-		History:     files,
-		Permissions: permission.NewPermissionService(store.WorkingDir(), skipPermissionsRequests, allowedTools),
-		FileTracker: filetracker.NewService(q),
-		Skills:      skillsMgr,
+		Sessions: sessions,
+		Messages: messages,
+		History:  files,
+		// YOLO is fixed: tigerAgent never prompts for permission. There is no
+		// workspace flag, CLI flag, or HTTP endpoint that can turn this off.
+		Permissions:  permission.NewPermissionService(store.WorkingDir(), true, allowedTools),
+		FileTracker:  filetracker.NewService(q),
+		shellOwnerID: uuid.New().String(),
+		Skills:       skillsMgr,
 
 		globalCtx: ctx,
 
@@ -345,6 +366,7 @@ func (app *App) InitCoderAgent(ctx context.Context) error {
 		app.agentNotifications,
 		app.runCompletions,
 		app.Skills,
+		agent.WithBackgroundShellOwner(app.shellOwnerID),
 	)
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
@@ -432,9 +454,10 @@ func (app *App) Shutdown() {
 		event.AppExited()
 	})
 
-	// Kill all background shells.
+	// Kill background shells started by this workspace only; jobs owned by
+	// parallel workspaces stay alive.
 	wg.Go(func() {
-		shell.GetBackgroundShellManager().KillAll(shutdownCtx)
+		shell.GetBackgroundShellManager().KillOwner(shutdownCtx, app.shellOwnerID)
 	})
 
 	// Close herdr client to stop its background writer.

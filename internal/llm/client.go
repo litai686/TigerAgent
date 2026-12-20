@@ -183,6 +183,11 @@ func (c *Client) SessionID() string { return c.opencodeSessionID }
 const (
 	thinkingStyleReasoning = "reasoning_effort"
 	thinkingStyleObject    = "thinking_object"
+	// thinkingStyleLow is the last-resort downgrade for adaptive-only
+	// thinking models: they reject every spelling of "stop reasoning" but
+	// still accept a reduced effort tier. It is not a faithful "off", yet
+	// continuing with low reasoning beats failing the whole call.
+	thinkingStyleLow = "reasoning_effort_low"
 )
 
 var thinkingStyleCache sync.Map
@@ -376,26 +381,60 @@ func adaptiveThinkingStyle(req *Request) (string, bool) {
 
 func withThinkingStyle(req *Request, style string) *Request {
 	copyReq := *req
-	if style == thinkingStyleReasoning {
+	switch style {
+	case thinkingStyleReasoning:
 		copyReq.ReasoningEffort = "none"
 		copyReq.Thinking = nil
-	} else if style == thinkingStyleObject {
+	case thinkingStyleObject:
 		copyReq.ReasoningEffort = ""
 		copyReq.Thinking = &Thinking{Type: "disabled"}
+	case thinkingStyleLow:
+		copyReq.ReasoningEffort = "low"
+		copyReq.Thinking = nil
 	}
 	return &copyReq
+}
+
+// thinkingProbeOrder returns the request-body spellings to try, in order, when
+// the caller asked to disable thinking. The caller's own spelling goes first,
+// then the alternative, and finally reasoning_effort=low: adaptive-only models
+// (e.g. MiniMax M3.1) reject both "off" spellings but accept a reduced tier,
+// and continuing with low is better than aborting the turn (or, for tool-result
+// compression, losing the summary to deterministic truncation).
+//
+// cached is a style this endpoint previously accepted; when set it moves to the
+// front so later requests skip probes that are already known to fail.
+func thinkingProbeOrder(initial, cached string) []string {
+	order := []string{initial}
+	if initial == thinkingStyleObject {
+		order = append(order, thinkingStyleReasoning)
+	} else {
+		order = append(order, thinkingStyleObject)
+	}
+	order = append(order, thinkingStyleLow)
+	if cached == "" || cached == order[0] {
+		return order
+	}
+	out := []string{cached}
+	for _, style := range order {
+		if style != cached {
+			out = append(out, style)
+		}
+	}
+	return out
 }
 
 // isThinkingParameterError reports whether err rejects the thinking-disable
 // parameter pair currently in use (reasoning_effort=none / thinking.disabled).
 func isThinkingParameterError(err error, style string) bool {
-	field := "reasoning_effort"
 	if style == thinkingStyleObject {
-		field = "thinking"
+		return isUnsupportedParameterError(err, "thinking", false)
 	}
 	// Some providers phrase an unsupported reasoning_effort=none without naming
-	// the field ("none is not a valid reasoning effort").
-	return isUnsupportedParameterError(err, field, style == thinkingStyleReasoning)
+	// the field ("none is not a valid reasoning effort"). MiniMax spells it
+	// "reasoning.effort" in its adaptive-thinking rejection, so accept that
+	// alias for every effort style (none and low included).
+	return isUnsupportedParameterError(err, "reasoning_effort", style == thinkingStyleReasoning, "reasoning.effort")
 }
 
 // isUnsupportedParameterError reports whether err is a 400/422 naming the given
@@ -532,7 +571,13 @@ func summarizeProviderError(err error, limit int) string {
 func (c *Client) streamWithRetry(ctx context.Context, body []byte, h Handlers, req *Request) error {
 	var lastErr error
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if attempt > 0 {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			delay := backoff(attempt)
 			if h.Retry != nil {
 				h.Retry(&Error{Message: lastErr.Error(), Retryable: true}, delay.Seconds())
@@ -546,6 +591,9 @@ func (c *Client) streamWithRetry(ctx context.Context, body []byte, h Handlers, r
 
 		step, err := c.doStream(ctx, body, h, req.Headers)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			lastErr = err
 			if !isRetryable(err) {
 				return err
@@ -587,10 +635,15 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 		}
 	}
 
-	style, adaptive := adaptiveThinkingStyle(req)
+	initialStyle, adaptive := adaptiveThinkingStyle(req)
+	style := initialStyle
+	cachedStyle := ""
 	if adaptive {
 		if cached, ok := thinkingStyleCache.Load(thinkingStyleKey(c.baseURL, req.Model)); ok {
-			style, _ = cached.(string)
+			cachedStyle, _ = cached.(string)
+			if cachedStyle != "" {
+				style = cachedStyle
+			}
 		}
 	}
 	// Structured output (response_format) is probed the same way as the thinking
@@ -601,46 +654,68 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 		structured = false
 	}
 
-	err := c.streamAttempt(ctx, req, h, style, structured)
-	if err == nil {
-		if adaptive {
-			thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), style)
+	var err error
+	if adaptive {
+		var probeErrs []error
+		for i, probe := range thinkingProbeOrder(initialStyle, cachedStyle) {
+			style = probe
+			if i > 0 {
+				lastErr := probeErrs[len(probeErrs)-1]
+				if probe == thinkingStyleLow {
+					slog.Warn("LLM thinking disable unsupported; retrying with low reasoning effort",
+						"model", req.Model, "cached_style", cachedStyle, "previous_error", lastErr)
+				} else {
+					slog.Warn("LLM thinking disable style rejected; retrying alternative",
+						"model", req.Model, "cached_style", cachedStyle, "style", probe, "error", lastErr)
+				}
+			}
+			attemptErr := c.streamAttempt(ctx, req, h, probe, structured)
+			if attemptErr == nil {
+				thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), probe)
+				return nil
+			}
+			if !isThinkingParameterError(attemptErr, probe) {
+				err = attemptErr
+				break
+			}
+			probeErrs = append(probeErrs, attemptErr)
 		}
-		return nil
-	}
-
-	if adaptive && isThinkingParameterError(err, style) {
-		fallbackStyle := thinkingStyleObject
-		if style == thinkingStyleObject {
-			fallbackStyle = thinkingStyleReasoning
-		}
-		slog.Warn("LLM thinking disable style rejected; retrying alternative",
-			"model", req.Model, "style", style, "fallback_style", fallbackStyle, "error", err)
-		if fallbackErr := c.streamAttempt(ctx, req, h, fallbackStyle, structured); fallbackErr == nil {
-			thinkingStyleCache.Store(thinkingStyleKey(c.baseURL, req.Model), fallbackStyle)
-			return nil
-		} else if isThinkingParameterError(fallbackErr, fallbackStyle) {
-			// The provider rejects every spelling of "stop reasoning". There is no
-			// request body that satisfies the user's "no thinking" choice, so the
-			// turn is failed with a stable, machine-readable title and the real
-			// cause kept in the message: clients surface a "this model cannot
-			// disable thinking, switch it back" prompt instead of retrying
-			// forever or silently running with reasoning on.
-			slog.Warn("LLM thinking disable styles both rejected",
-				"model", req.Model, "first_style", style, "fallback_style", fallbackStyle,
-				"first_error", err, "fallback_error", fallbackErr)
+		if err == nil {
+			// The provider rejects every spelling of "stop reasoning" and the
+			// low-effort downgrade too. There is no request body that satisfies
+			// the caller's "no thinking" choice, so fail with a stable,
+			// machine-readable title and keep the real causes in the message:
+			// clients surface a "this model cannot disable thinking, switch it
+			// back" prompt instead of retrying forever.
+			slog.Warn("LLM thinking disable styles and low effort all rejected",
+				"model", req.Model, "probes", len(probeErrs))
+			// thinking_mode_unsupported is a front/back contract token: the
+			// desktop classifies on it to tell the user the model cannot
+			// disable reasoning (the wrapped provider text otherwise reads as
+			// a generic network/upstream failure). Keep the token.
+			message := fmt.Sprintf("thinking_mode_unsupported: failed to disable thinking for model %q: neither reasoning_effort=none nor thinking.disabled was accepted", req.Model)
+			if len(probeErrs) > 0 {
+				// Each cause is capped tightly so the user-visible line stays
+				// bounded even with three providers' error bodies.
+				message += fmt.Sprintf(" (first error: %s", summarizeProviderError(probeErrs[0], 100))
+				if len(probeErrs) > 1 {
+					message += fmt.Sprintf("; fallback error: %s", summarizeProviderError(probeErrs[1], 100))
+				}
+				if len(probeErrs) > 2 {
+					message += fmt.Sprintf("; low error: %s", summarizeProviderError(probeErrs[2], 100))
+				}
+				message += ")"
+			}
 			return &Error{
 				StatusCode: http.StatusBadRequest,
 				Title:      "thinking mode unsupported",
-				// thinking_mode_unsupported is a front/back contract token: the
-				// desktop classifies on it to tell the user the model cannot
-				// disable reasoning (the wrapped provider text otherwise reads as
-				// a generic network/upstream failure). Keep the token.
-				Message: fmt.Sprintf("thinking_mode_unsupported: failed to disable thinking for model %q: neither reasoning_effort=none nor thinking.disabled was accepted (first error: %s; fallback error: %s)",
-					req.Model, summarizeProviderError(err, 160), summarizeProviderError(fallbackErr, 160)),
+				Message:    message,
 			}
-		} else {
-			err = fallbackErr
+		}
+	} else {
+		err = c.streamAttempt(ctx, req, h, style, structured)
+		if err == nil {
+			return nil
 		}
 	}
 
@@ -660,9 +735,11 @@ func (c *Client) Stream(ctx context.Context, req *Request, h Handlers) error {
 	// Some chat templates reject the tier vocabulary itself (llama.cpp returns
 	// the Jinja exception as HTTP 500). Retry once with the closest tier the
 	// template accepts and remember the mapping for later turns. "none"/"off"
-	// are not remapped: silently enabling reasoning would contradict the user's
-	// choice, so they surface as the existing thinking_mode_unsupported
-	// contract (the agent's decision turns drop the parameter on that token).
+	// are not remapped to an active tier here: silently enabling reasoning
+	// would contradict the user's choice, so they surface as the existing
+	// thinking_mode_unsupported contract (the agent's decision turns drop the
+	// parameter on that token). The explicit low-effort downgrade for
+	// adaptive-only providers is handled above, before this block.
 	if supported, ok := reasoningEffortSupport(err); ok {
 		requested := requestedEffort
 		if strings.EqualFold(requested, "none") || strings.EqualFold(requested, "off") {
@@ -879,6 +956,9 @@ func (c *Client) doStream(ctx context.Context, body []byte, h Handlers, extraHea
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return StepResult{}, ctxErr
+		}
 		return StepResult{}, &Error{Message: fmt.Sprintf("request failed: %v", err), Retryable: true}
 	}
 	defer resp.Body.Close()
@@ -1417,8 +1497,9 @@ func readError(resp *http.Response) error {
 }
 
 func isRetryable(err error) bool {
-	// A rejected reasoning tier is deterministic: retrying the same body only
-	// delays the fallback that Stream performs with a supported tier.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
 	if _, ok := reasoningEffortSupport(err); ok {
 		return false
 	}

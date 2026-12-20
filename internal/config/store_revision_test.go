@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,8 +33,8 @@ func TestSetCompactMode_SkipsNoOpWrite(t *testing.T) {
 }
 
 // TestRevisionBumpsOnReload makes sure the change detector used by cached
-// derived work (tool catalogue / task sub-agent) also notices out-of-band
-// config reloads, not just typed mutators.
+// derived work (tool catalogue / task sub-agent) notices out-of-band config
+// changes, while an unchanged reload no longer publishes a new snapshot.
 func TestRevisionBumpsOnReload(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TIGERAGENT_GLOBAL_CONFIG", dir)
@@ -43,5 +45,9 @@ func TestRevisionBumpsOnReload(t *testing.T) {
 	before := store.Revision()
 
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
-	require.Greater(t, store.Revision(), before)
+	require.Equal(t, before, store.Revision(), "unchanged sources must skip the rebuild")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, appName+".json"), []byte(`{"options":{"debug":true}}`), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Greater(t, store.Revision(), before, "a changed config file must publish a new snapshot")
 }

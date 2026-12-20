@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tigerAgent/tigerAgent/internal/decision"
 	"github.com/tigerAgent/tigerAgent/internal/llm"
+	admlog "github.com/tigerAgent/tigerAgent/internal/log"
 	"github.com/tigerAgent/tigerAgent/internal/message"
 )
 
@@ -442,4 +443,32 @@ func TestDecisionTurn_DegradesWhenThinkingUnsupported(t *testing.T) {
 	part, ok := msgs[0].DecisionContent()
 	require.True(t, ok)
 	require.Equal(t, decision.KindBool, part.Kind)
+}
+
+// turn.end stats for a decision turn must count the raw streamed answer: the
+// decision payload is stripped from the persisted assistant text, so measuring
+// Content().Text reported text_bytes=0 on every successful decision turn.
+func TestDecisionTurn_ReportsRawTextBytesInTurnStats(t *testing.T) {
+	t.Parallel()
+
+	sa, env, _, sid := newDecisionTestAgent(t, boolResult(true))
+	currentSession, err := env.sessions.Get(t.Context(), sid)
+	require.NoError(t, err)
+	call := SessionAgentCall{
+		SessionID: sid,
+		Prompt:    "是机器人吗",
+		Decision:  &decision.Spec{Mode: decision.ModeBool},
+		Trace:     admlog.Trace{Turn: admlog.NewTurn()},
+	}
+	var currentAssistant *message.Message
+	res, shouldSummarize, err := sa.runDecisionTurn(t.Context(), call, sa.model.Get(), "base system prompt", "", nil, nil, &currentAssistant, &currentSession)
+	require.NoError(t, err)
+	require.False(t, shouldSummarize)
+	require.NotNil(t, res)
+
+	steps, textBytes, toolCalls, ok := takeTurnLoopStats(call.Trace)
+	require.True(t, ok, "decision turn must record loop stats")
+	require.Equal(t, len(res.Steps), steps)
+	require.Equal(t, len(boolResult(true)), textBytes, "text_bytes must count the raw model output")
+	require.Equal(t, 0, toolCalls)
 }

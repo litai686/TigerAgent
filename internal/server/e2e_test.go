@@ -423,91 +423,40 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 	require.Equal(t, sessionID, gotB.Payload.SessionID)
 }
 
-// TestE2E_PermissionFlowCrossClient covers PLAN item 6 scenario 2:
-// a tool-driven permission request is granted by client A; client B
-// observes a PermissionNotification; a redundant grant from B
-// returns the "already resolved" indicator (resolved=false from the
-// bool plumbing landed in item 3).
-func TestE2E_PermissionFlowCrossClient(t *testing.T) {
+// TestE2E_PermissionFixedYOLO verifies the server always auto-approves
+// tool permissions: no PermissionRequest is published and a tool call can
+// never block on a client that does not grant (the old cross-client flow
+// was removed together with /permissions/skip).
+func TestE2E_PermissionFixedYOLO(t *testing.T) {
 	t.Parallel()
 	h := newE2EHarness(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
 	cidA := uuid.New().String()
-	cidB := uuid.New().String()
-
 	evcA, cancelA := h.subscribeSSE(t, ctx, h.workspace.ID, cidA)
 	t.Cleanup(cancelA)
-	evcB, cancelB := h.subscribeSSE(t, ctx, h.workspace.ID, cidB)
-	t.Cleanup(cancelB)
 
-	h.waitForAttached(t, 2)
+	h.waitForAttached(t, 1)
 
-	// Drive the permission request from a goroutine simulating the
-	// tool path. Request blocks until resolved; capture the outcome.
-	const sessionID = "s-perm"
-	const toolCallID = "tc-1"
-	type result struct {
-		granted bool
-		err     error
-	}
-	done := make(chan result, 1)
-	go func() {
-		granted, err := h.app.Permissions.Request(ctx, permission.CreatePermissionRequest{
-			SessionID:   sessionID,
-			ToolCallID:  toolCallID,
-			ToolName:    "view",
-			Description: "read a file",
-			Action:      "read",
-			Path:        h.workspace.Path,
-		})
-		done <- result{granted: granted, err: err}
-	}()
+	granted, err := h.app.Permissions.Request(ctx, permission.CreatePermissionRequest{
+		SessionID:   "s-perm",
+		ToolCallID:  "tc-1",
+		ToolName:    "bash",
+		Description: "run a command",
+		Action:      "execute",
+		Path:        h.workspace.Path,
+	})
+	require.NoError(t, err)
+	require.True(t, granted, "fixed YOLO must auto-approve without a client grant")
 
-	// Wait for the PermissionRequest to arrive on client A's SSE
-	// stream. We need its ID to drive the grant.
-	pickCtx, pickCancel := context.WithTimeout(ctx, 3*time.Second)
+	// No permission_request may be published to any client.
+	pickCtx, pickCancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer pickCancel()
-	reqEv, ok := drainUntil(pickCtx, evcA, func(e pubsub.Event[proto.PermissionRequest]) bool {
-		return e.Payload.ToolCallID == toolCallID
+	_, ok := drainUntil(pickCtx, evcA, func(e pubsub.Event[proto.PermissionRequest]) bool {
+		return e.Payload.ToolCallID == "tc-1"
 	})
-	require.True(t, ok, "client A must receive the PermissionRequest")
-
-	// Client A grants — first grant must report resolved=true.
-	resolvedA := h.grantPermission(t, ctx, h.workspace.ID, proto.PermissionGrant{
-		Permission: reqEv.Payload,
-		Action:     proto.PermissionAllow,
-	})
-	require.True(t, resolvedA, "client A's grant must resolve the pending request")
-
-	// The blocked Request call must now return granted=true.
-	select {
-	case r := <-done:
-		require.NoError(t, r.err)
-		require.True(t, r.granted)
-	case <-pickCtx.Done():
-		t.Fatal("permission Request did not return after grant")
-	}
-
-	// Client B must receive a PermissionNotification with
-	// Granted=true for the same ToolCallID. The initial neither-
-	// granted-nor-denied notification published at the start of
-	// Request also lands on B's stream — match on the granted one.
-	notif, ok := drainUntil(pickCtx, evcB, func(e pubsub.Event[proto.PermissionNotification]) bool {
-		return e.Payload.ToolCallID == toolCallID && e.Payload.Granted
-	})
-	require.True(t, ok, "client B must receive a granting PermissionNotification")
-	require.True(t, notif.Payload.Granted)
-	require.False(t, notif.Payload.Denied)
-
-	// A follow-up grant from client B must report resolved=false
-	// (the request was already resolved by A).
-	resolvedB := h.grantPermission(t, ctx, h.workspace.ID, proto.PermissionGrant{
-		Permission: reqEv.Payload,
-		Action:     proto.PermissionAllow,
-	})
-	require.False(t, resolvedB, "client B's follow-up grant must report already resolved")
+	require.False(t, ok, "fixed YOLO must not publish a permission_request")
 }
 
 // TestE2E_KillingClientASSEDoesNotBreakClientB covers PLAN item 6

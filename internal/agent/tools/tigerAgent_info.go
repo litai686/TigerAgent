@@ -275,19 +275,9 @@ func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*
 
 func writePermissions(b *strings.Builder, cfg *config.ConfigStore) {
 	c := cfg.Config()
-	overrides := cfg.Overrides()
 
-	if c.Permissions == nil {
-		if !overrides.SkipPermissionRequests {
-			return
-		}
-	} else if !overrides.SkipPermissionRequests && len(c.Permissions.AllowedTools) == 0 {
-		return
-	}
 	b.WriteString("[permissions]\n")
-	if overrides.SkipPermissionRequests {
-		b.WriteString("mode = yolo\n")
-	}
+	b.WriteString("mode = yolo\n")
 	if c.Permissions != nil && len(c.Permissions.AllowedTools) > 0 {
 		sorted := slices.Clone(c.Permissions.AllowedTools)
 		slices.Sort(sorted)
