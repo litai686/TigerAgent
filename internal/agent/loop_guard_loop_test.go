@@ -59,8 +59,6 @@ func (m *repeatedStepModel) Stream(_ context.Context, req *llm.Request, h llm.Ha
 			m.mu.Lock()
 			m.answered = true
 			m.mu.Unlock()
-			// Change the tool input so this step is not a repeat of the
-			// persisted signature that caused the previous stop.
 			if h.ToolCall != nil {
 				if err := h.ToolCall(llm.ToolCallContent{
 					ToolCallID: fmt.Sprintf("call-%d-changed", n+1),
@@ -131,9 +129,6 @@ func newRepeatedStepAgent(t *testing.T, env fakeEnv, executions *atomic.Int32, m
 func TestLoopGuardStopsRepeatedAssistantOutput(t *testing.T) {
 	env := testEnv(t)
 	var executions atomic.Int32
-	// varyInput reproduces the field loop: identical reasoning/text while the
-	// tool arguments (view offsets) change, so only the assistant-output
-	// signature can catch it.
 	sa := newRepeatedStepAgent(t, env, &executions, 8, true, false)
 
 	sess, err := env.sessions.Create(t.Context(), "session")
@@ -153,8 +148,6 @@ func TestLoopGuardStopsRepeatedAssistantOutput(t *testing.T) {
 func TestLoopGuardStopsRepeatedToolInput(t *testing.T) {
 	env := testEnv(t)
 	var executions atomic.Int32
-	// silent leaves the assistant output empty (reasoning/text below the
-	// signature threshold), so this exercises the tool name+input signal.
 	sa := newRepeatedStepAgent(t, env, &executions, 8, false, true)
 
 	sess, err := env.sessions.Create(t.Context(), "session")
@@ -171,9 +164,6 @@ func TestLoopGuardStopsRepeatedToolInput(t *testing.T) {
 		"an identical tool call must end the turn on the third consecutive step")
 }
 
-// TestLoopGuardNudgesBeforeRepeatedToolInputStop: the second identical call
-// must inject a wire-only correction, so the model gets one step to switch to
-// a blocking wait before the third call ends the turn.
 func TestLoopGuardNudgesBeforeRepeatedToolInputStop(t *testing.T) {
 	env := testEnv(t)
 	var executions atomic.Int32
@@ -207,10 +197,6 @@ func TestLoopGuardNudgesBeforeRepeatedToolInputStop(t *testing.T) {
 		"the warning must reach the step after the second identical call")
 }
 
-// TestLoopGuardExplainsRepetitionStopOnResume: the signature window persists
-// across turns, so a bare "continue" used to repeat the same call and stop
-// again after one step. The next fresh run must explain the stop on the wire
-// and the model must be able to change approach without tripping the window.
 func TestLoopGuardExplainsRepetitionStopOnResume(t *testing.T) {
 	env := testEnv(t)
 	var executions atomic.Int32
@@ -271,9 +257,6 @@ func TestLoopGuardPersistsAcrossTurns(t *testing.T) {
 	require.Equal(t, int32(1), executions.Load(),
 		"only the first step's tools may run before the duplicate is discarded")
 
-	// A new user message (fresh turn) must inherit the repetition window: the
-	// 2026-12-09 loop restarted the same eight steps immediately after the
-	// previous turn was stopped, and a fresh window would let it run again.
 	executions.Store(0)
 	_, err = sa.Run(t.Context(), SessionAgentCall{
 		SessionID:       sess.ID,
@@ -286,9 +269,6 @@ func TestLoopGuardPersistsAcrossTurns(t *testing.T) {
 		"the persisted window must catch the repeat before any tool runs in the new turn")
 }
 
-// noWriteSpinModel writes once and then keeps reading different file ranges
-// forever: the tool inputs differ each step, so neither repetition signal can
-// fire and only the no-write gate can stop it.
 type noWriteSpinModel struct {
 	mu       sync.Mutex
 	steps    int
@@ -360,15 +340,10 @@ func TestNoWriteProgressGuardStopsReadOnlySpin(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no_progress_guard")
 	require.Equal(t, int32(1), writes.Load(), "the run must have written exactly once")
-	// One extra tool step runs after the final-summary nudge before the guard
-	// ends the turn (P2: give the model a last chance to conclude).
 	require.Equal(t, int32(defaultNoWriteHardStopAfter+1), views.Load(),
 		"the gate must stop the run after the configured number of read-only steps")
 }
 
-// recoveringStepModel repeats one step and then changes its output. The
-// corrective retry must discard only the duplicate, execute no tools for it,
-// and let the changed step run normally.
 type recoveringStepModel struct {
 	mu    sync.Mutex
 	steps int
@@ -409,9 +384,6 @@ func (m *recoveringStepModel) Stream(_ context.Context, req *llm.Request, h llm.
 	return nil
 }
 
-// todoReadOnlyModel builds a plan with an unfinished todo and then only reads.
-// Before the incomplete-todos trigger was removed from the no-write gate this
-// shape was killed after 20 steps even though the task never needed a write.
 type todoReadOnlyModel struct {
 	mu       sync.Mutex
 	steps    int
@@ -453,8 +425,6 @@ func (m *todoReadOnlyModel) Stream(_ context.Context, req *llm.Request, h llm.Ha
 func TestNoWriteGuardIgnoresIncompleteTodosOnReadOnlyTask(t *testing.T) {
 	env := testEnv(t)
 	var views atomic.Int32
-	// 25 steps is past the old 20-step stop; the todo list stays unfinished for
-	// the whole turn, which used to be enough to trip the gate.
 	const maxSteps = defaultNoWriteHardStopAfter - 5
 	model := &todoReadOnlyModel{maxSteps: maxSteps}
 	viewTool := fantasy.NewAgentTool(
@@ -482,9 +452,6 @@ func TestNoWriteGuardIgnoresIncompleteTodosOnReadOnlyTask(t *testing.T) {
 	require.Len(t, updated.Todos, 1, "the todo list must still exist and stay unfinished")
 }
 
-// bashAfterWriteModel writes once and then runs a different bash command on
-// every step, the shape of an edit-verify-fix loop whose bash calls change the
-// workspace (sed -i / git apply / code generation).
 type bashAfterWriteModel struct {
 	mu             sync.Mutex
 	steps          int
@@ -556,9 +523,6 @@ func TestNoWriteGuardResetsWhenBashChangesWorkspace(t *testing.T) {
 	var fingerprintCalls atomic.Int32
 	sa.fingerprintWorkspace = func(context.Context, string) (string, bool) {
 		n := fingerprintCalls.Add(1)
-		// Baseline after the write, then two workspace changes: one around the
-		// 6th probe and one around the 11th. Without resetting on those, the
-		// 24 bash steps would trip the 10/15/30 gates.
 		switch {
 		case n >= 11:
 			return "fp-a", true
@@ -584,9 +548,6 @@ func TestNoWriteGuardResetsWhenBashChangesWorkspace(t *testing.T) {
 func TestNoWriteGuardTimeBudgetExcludesModelGeneration(t *testing.T) {
 	env := testEnv(t)
 	var bashes atomic.Int32
-	// Every model step is slower than the whole idle budget: a slow reasoning
-	// model must not be mistaken for a read-only spin (field 2026-12-11: the
-	// turn was stopped at 3 steps after ~2 minutes of thinking per step).
 	model := &bashAfterWriteModel{maxSteps: 3, delay: 80 * time.Millisecond}
 	writeTool := fantasy.NewAgentTool(
 		tools.WriteToolName,
@@ -643,9 +604,6 @@ func TestNoWriteGuardTimeBudgetStopsIdleGaps(t *testing.T) {
 	)
 	sa := testSessionAgent(env, model, model, "system", writeTool, bashTool).(*sessionAgent)
 	sa.noWriteTimeBudget = 20 * time.Millisecond
-	// Dead time outside model generation and tool execution (here: a stalled
-	// workspace probe) is genuine idle and must still trip the wall clock
-	// before the 30-step hard stop.
 	sa.fingerprintWorkspace = func(context.Context, string) (string, bool) {
 		time.Sleep(40 * time.Millisecond)
 		return "", false
@@ -681,10 +639,6 @@ func TestNoWriteGuardTimeBudgetExcludesToolExecution(t *testing.T) {
 		"test bash",
 		func(_ context.Context, _ struct{}, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			bashes.Add(1)
-			// A legitimate build/test much longer than the idle budget. One
-			// long step keeps the assertion independent of scheduler jitter:
-			// if this time were charged as idle, the next request would carry
-			// the final-summary nudge.
 			time.Sleep(1 * time.Second)
 			return fantasy.NewTextResponse("ok"), nil
 		},
@@ -708,10 +662,6 @@ func TestNoWriteGuardTimeBudgetExcludesToolExecution(t *testing.T) {
 	require.False(t, finalNudgeSeen, "time spent inside a long tool must not count as idle spin")
 }
 
-// jobWaitThenReadModel writes once, polls a still-running background job for a
-// few steps (pending-job steps are exempt from the no-write gate), then runs
-// one read-only step. The wait is tool execution and must not be charged as
-// no-write idle time when the next non-exempt step is evaluated.
 type jobWaitThenReadModel struct {
 	mu             sync.Mutex
 	steps          int
@@ -741,8 +691,6 @@ func (m *jobWaitThenReadModel) Stream(_ context.Context, req *llm.Request, h llm
 		input = json.RawMessage(`{"file_path":"x.txt","content":"a"}`)
 	case n <= m.polls:
 		name = tools.JobOutputToolName
-		// Vary the input so the tool-input repetition guard does not count
-		// these polls as the same call.
 		input = json.RawMessage(fmt.Sprintf(`{"shell_id":"sh-1","wait":true,"timeout_seconds":%d}`, n))
 	case n == m.polls+1:
 		name = tools.ViewToolName
@@ -781,10 +729,6 @@ func TestNoWriteGuardTimeBudgetExcludesPendingJobWaits(t *testing.T) {
 		"test job output",
 		func(_ context.Context, _ struct{}, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			polls.Add(1)
-			// Each wait is longer than the whole idle budget. The step is
-			// exempt from the no-write gate, so if its tool time were not
-			// accumulated, the next read-only step would treat the wait as
-			// idle spin.
 			time.Sleep(100 * time.Millisecond)
 			return fantasy.NewTextResponse("Status: running\nshell_id=sh-1"), nil
 		},

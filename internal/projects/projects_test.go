@@ -53,7 +53,6 @@ func TestRegisterAndList(t *testing.T) {
 		t.Fatalf("Expected 2 projects, got %d", len(projects))
 	}
 
-	// Most recent should be first
 	if projects[0].Path != "/home/user/project2" {
 		t.Errorf("Expected most recent project first, got %s", projects[0].Path)
 	}

@@ -19,10 +19,8 @@ func TestSplitGlobPrefix(t *testing.T) {
 		{"internal/agent/*.go", "internal/agent", "*.go"},
 		{"internal/**/*.go", "internal", "**/*.go"},
 		{"a/b/c/*.txt", "a/b/c", "*.txt"},
-		// A fully literal path walks its parent and matches the basename.
 		{"internal/agent/glob.go", "internal/agent", "glob.go"},
 		{"glob.go", "", "glob.go"},
-		// A brace or bracket in the first segment means no literal prefix.
 		{"{a,b}/x.go", "", "{a,b}/x.go"},
 	}
 

@@ -38,23 +38,9 @@ type e2eHarness struct {
 	app         *app.App
 	shutdownHit atomic.Bool
 
-	// sseWG tracks every SSE reader goroutine spawned by
-	// [e2eHarness.subscribeSSE]. The harness's cleanup hook waits on
-	// it after the httptest server has been closed so that the test
-	// cannot leave behind background readers (and therefore unclosed
-	// response bodies) after returning.
 	sseWG sync.WaitGroup
 }
 
-// installServer attaches a fresh Server (with a custom shutdown
-// callback that flips [e2eHarness.shutdownHit]) wrapped in an
-// [httptest.Server] onto h. It registers the cleanup hooks for the
-// httptest server and the SSE reader WaitGroup in the order required
-// by the LIFO contract documented on [newE2EHarness].
-//
-// Callers that want a fully synthetic workspace use [newE2EHarness];
-// callers that want to drive the real CreateWorkspace HTTP path use
-// [newRealCreateHarness] and then [e2eHarness.postWorkspace].
 func (h *e2eHarness) installServer(t *testing.T) {
 	t.Helper()
 	srv := &Server{}
@@ -64,14 +50,6 @@ func (h *e2eHarness) installServer(t *testing.T) {
 	srv.installHandler()
 
 	hs := httptest.NewServer(srv.Handler())
-	// Order matters: t.Cleanup is LIFO and the test's own per-
-	// stream cancels (cancelA/cancelB) run first. After those, we
-	// want hs.Close to fire first (so any handler still parked in
-	// its `select` returns), THEN sseWG.Wait so every reader
-	// goroutine exits and closes its response body. Any caller-
-	// owned cleanups registered *before* installServer (e.g. App
-	// teardown for the synthetic harness) therefore run LAST,
-	// after the readers have drained.
 	t.Cleanup(h.sseWG.Wait)
 	t.Cleanup(hs.Close)
 
@@ -80,22 +58,11 @@ func (h *e2eHarness) installServer(t *testing.T) {
 	h.backend = srv.backend
 }
 
-// newE2EHarness builds an in-process server + a synthetic Workspace
-// whose embedded App is a real [app.App] constructed via
-// [app.NewForTest], so its event broker delivers everything the SSE
-// pipeline expects. Used by the scenarios that do not need to
-// exercise the path-dedupe behavior of [backend.CreateWorkspace].
-//
-// Cleanup tears down the App's broker only after sseWG.Wait and
-// hs.Close have run, so SSE readers cannot observe a dead broker.
 func newE2EHarness(t *testing.T) *e2eHarness {
 	t.Helper()
 
 	h := &e2eHarness{}
 
-	// Register the App teardown FIRST so LIFO order puts it AFTER
-	// the cleanups that installServer registers below (hs.Close +
-	// sseWG.Wait).
 	appCtx, cancel := context.WithCancel(context.Background())
 	a := app.NewForTest(appCtx)
 	t.Cleanup(func() {
@@ -110,15 +77,9 @@ func newE2EHarness(t *testing.T) *e2eHarness {
 		Path: t.TempDir(),
 		App:  a,
 	}
-	// Synthetic workspaces have an incomplete App; bypass the
-	// default teardown so the "last workspace removed" path can run
-	// without panicking inside [app.App.Shutdown].
 	backend.SetWorkspaceShutdownFnForTest(ws, func() {})
 	backend.InsertWorkspaceForTest(h.backend, ws)
 
-	// Detach grace holds the workspace alive briefly after an SSE stream
-	// drops, giving a reconnecting client time to re-attach. Tests expect
-	// immediate teardown on disconnect, so disable it.
 	h.backend.SetDetachGrace(0)
 
 	h.workspace = ws
@@ -148,11 +109,6 @@ func newRealCreateHarness(t *testing.T) *e2eHarness {
 	return h
 }
 
-// postWorkspace drives the real POST /v1/workspaces handler and
-// returns the resolved workspace proto. This is how scenario 1
-// exercises the path-dedupe behavior from PLAN item 1: two calls
-// with the same Path and distinct ClientIDs must return the same
-// workspace ID.
 func (h *e2eHarness) postWorkspace(t *testing.T, args proto.Workspace) proto.Workspace {
 	t.Helper()
 	body, err := json.Marshal(args)
@@ -171,10 +127,6 @@ func (h *e2eHarness) postWorkspace(t *testing.T, args proto.Workspace) proto.Wor
 	return out
 }
 
-// subscribeSSE opens an SSE stream against the test server for the
-// given workspace and client ID. It returns a channel of decoded
-// envelopes plus a cancel function that closes the stream. The
-// returned channel is closed when the stream ends.
 func (h *e2eHarness) subscribeSSE(t *testing.T, ctx context.Context, workspaceID, clientID string) (<-chan any, context.CancelFunc) {
 	t.Helper()
 	streamCtx, cancel := context.WithCancel(ctx)
@@ -226,10 +178,6 @@ func (h *e2eHarness) subscribeSSE(t *testing.T, ctx context.Context, workspaceID
 	return out, cancel
 }
 
-// decodeSSEEnvelope decodes the discriminated SSE envelope into the
-// concrete pubsub.Event[proto.X] payload the e2e tests care about.
-// Unknown payload types are skipped so tests can match on type
-// assertions without worrying about envelope noise.
 func decodeSSEEnvelope(p pubsub.Payload) (any, bool) {
 	switch p.Type {
 	case pubsub.PayloadTypePermissionRequest:
@@ -266,10 +214,6 @@ func decodeSSEEnvelope(p pubsub.Payload) (any, bool) {
 	return nil, false
 }
 
-// grantPermission posts a permission grant via the HTTP surface and
-// returns the server's "resolved" verdict. Mirrors the client-side
-// GrantPermission flow without importing internal/client (which
-// would create an import cycle from this in-package test).
 func (h *e2eHarness) grantPermission(t *testing.T, ctx context.Context, workspaceID string, req proto.PermissionGrant) bool {
 	t.Helper()
 	body, err := json.Marshal(req)
@@ -288,17 +232,11 @@ func (h *e2eHarness) grantPermission(t *testing.T, ctx context.Context, workspac
 	return out.Resolved
 }
 
-// waitForAttached spins until the workspace's clients map reports at
-// least n entries with streams > 0. Catches the race where a test
-// publishes events before the server-side AttachClient has completed.
 func (h *e2eHarness) waitForAttached(t *testing.T, n int) {
 	t.Helper()
 	h.waitForAttachedOn(t, h.workspace, n)
 }
 
-// waitForAttachedOn is the workspace-explicit form of waitForAttached.
-// Tests that drive a workspace whose pointer is not stored on the
-// harness (e.g. the real CreateWorkspace path) pass the workspace in.
 func (h *e2eHarness) waitForAttachedOn(t *testing.T, ws *backend.Workspace, n int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -312,9 +250,6 @@ func (h *e2eHarness) waitForAttachedOn(t *testing.T, ws *backend.Workspace, n in
 		backend.WorkspaceLiveStreamCountForTest(ws))
 }
 
-// drainUntil reads from evc until it sees an event of type T that
-// satisfies match, or ctx expires. Returns the matching event and
-// ok=true, or the zero value and ok=false on timeout.
 func drainUntil[T any](ctx context.Context, evc <-chan any, match func(T) bool) (T, bool) {
 	var zero T
 	for {
@@ -336,19 +271,8 @@ func drainUntil[T any](ctx context.Context, evc <-chan any, match func(T) bool) 
 	}
 }
 
-// TestE2E_TwoClientsReceiveSameMessage covers PLAN item 6 scenario 1:
-// two clients POST /v1/workspaces with the same Path and observe
-// that the server returns a single workspace (path-dedupe from PLAN
-// item 1) and that an event published on that workspace fans out to
-// both SSE streams.
-//
-// Cannot run in parallel: it isolates HOME/XDG_* via t.Setenv so
-// config.Init does not read the host machine's real config.
 func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 	h := newRealCreateHarness(t)
-	// Shorten the create-grace window so the workspace's pending
-	// creation holds release quickly during test cleanup once both
-	// SSE streams have been detached.
 	h.backend.SetCreateGrace(200 * time.Millisecond)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -357,9 +281,6 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 	cidA := uuid.New().String()
 	cidB := uuid.New().String()
 
-	// Shared workspace path. Two POSTs with this path must
-	// deduplicate at the backend's pathIndex and return the same
-	// workspace id.
 	wsPath := t.TempDir()
 	dataDir := t.TempDir()
 	args := proto.Workspace{Path: wsPath, DataDir: dataDir}
@@ -375,15 +296,8 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 	require.Equal(t, wsRespA.ID, wsRespB.ID,
 		"POST /v1/workspaces with the same Path must return the same workspace id")
 
-	// Look up the resulting workspace on the backend so the test
-	// can publish events through its real [app.App] event broker.
 	ws, err := h.backend.GetWorkspace(wsRespA.ID)
 	require.NoError(t, err)
-	// Override the shutdown callback so test cleanup doesn't run
-	// the full app.Shutdown path (which would tear down LSP/MCP
-	// resources the test doesn't need to exercise), but still
-	// release the pooled DB connection so Windows can clean up
-	// the temp data directory.
 	wsDataDir := ws.Cfg.Config().Options.DataDirectory
 	backend.SetWorkspaceShutdownFnForTest(ws, func() {
 		_ = db.Release(wsDataDir)
@@ -423,10 +337,6 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 	require.Equal(t, sessionID, gotB.Payload.SessionID)
 }
 
-// TestE2E_PermissionFixedYOLO verifies the server always auto-approves
-// tool permissions: no PermissionRequest is published and a tool call can
-// never block on a client that does not grant (the old cross-client flow
-// was removed together with /permissions/skip).
 func TestE2E_PermissionFixedYOLO(t *testing.T) {
 	t.Parallel()
 	h := newE2EHarness(t)
@@ -450,7 +360,6 @@ func TestE2E_PermissionFixedYOLO(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, granted, "fixed YOLO must auto-approve without a client grant")
 
-	// No permission_request may be published to any client.
 	pickCtx, pickCancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer pickCancel()
 	_, ok := drainUntil(pickCtx, evcA, func(e pubsub.Event[proto.PermissionRequest]) bool {
@@ -459,9 +368,6 @@ func TestE2E_PermissionFixedYOLO(t *testing.T) {
 	require.False(t, ok, "fixed YOLO must not publish a permission_request")
 }
 
-// TestE2E_KillingClientASSEDoesNotBreakClientB covers PLAN item 6
-// scenario 3: terminating client A's SSE stream does not affect
-// client B's stream; client B continues to receive events.
 func TestE2E_KillingClientASSEDoesNotBreakClientB(t *testing.T) {
 	t.Parallel()
 	h := newE2EHarness(t)
@@ -479,8 +385,6 @@ func TestE2E_KillingClientASSEDoesNotBreakClientB(t *testing.T) {
 
 	h.waitForAttached(t, 2)
 
-	// Kill A's stream. The server's deferred DetachClient should
-	// drop A's claim, leaving B as the sole attached client.
 	cancelA()
 	killA()
 
@@ -489,14 +393,11 @@ func TestE2E_KillingClientASSEDoesNotBreakClientB(t *testing.T) {
 	}, 3*time.Second, 10*time.Millisecond,
 		"expected client A's stream to drop the attached count to 1")
 
-	// Workspace must still exist (B is holding it open) and
-	// shutdown callback must not have fired yet.
 	_, err := h.backend.GetWorkspace(h.workspace.ID)
 	require.NoError(t, err, "workspace must still exist while B is attached")
 	require.False(t, h.shutdownHit.Load(),
 		"shutdown callback must not fire while B is still attached")
 
-	// Publish a fresh event; B must still receive it.
 	const sessionID = "s-after-a-died"
 	msg := message.Message{
 		ID:        "m-after",
@@ -518,9 +419,6 @@ func TestE2E_KillingClientASSEDoesNotBreakClientB(t *testing.T) {
 	require.Equal(t, sessionID, got.Payload.SessionID)
 }
 
-// TestE2E_ShutdownCallbackFiresWhenLastClientLeaves covers PLAN
-// item 6 scenario 4: once both clients disconnect, the backend
-// runs its "last workspace removed -> server shutdown" path.
 func TestE2E_ShutdownCallbackFiresWhenLastClientLeaves(t *testing.T) {
 	t.Parallel()
 	h := newE2EHarness(t)
@@ -557,12 +455,9 @@ func TestE2E_ShutdownCallbackFiresWhenLastClientLeaves(t *testing.T) {
 		3*time.Second, 10*time.Millisecond,
 		"shutdown callback must fire once the last client disconnects")
 
-	// Workspace must be gone from the index.
 	_, err := h.backend.GetWorkspace(h.workspace.ID)
 	require.ErrorIs(t, err, backend.ErrWorkspaceNotFound)
 
-	// Subsequent GETs against the now-defunct workspace return
-	// 404, confirming the http surface still reflects the teardown.
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
 		h.httpSrv.URL+"/v1/workspaces/"+h.workspace.ID, nil)
 	require.NoError(t, err)

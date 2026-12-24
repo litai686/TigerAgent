@@ -61,6 +61,11 @@ func (s *Server) webSessionFor(r *http.Request) (webSession, bool) {
 	return sess, true
 }
 
+func (s *Server) hasWebSession(r *http.Request) bool {
+	_, ok := s.webSessionFor(r)
+	return ok
+}
+
 func (s *Server) setWebCookie(w http.ResponseWriter, sid string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     webCookieName,

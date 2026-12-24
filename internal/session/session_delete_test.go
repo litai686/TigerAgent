@@ -25,7 +25,6 @@ func TestDeleteCascadesReadFiles(t *testing.T) {
 	created, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
-	// Record a file read for this session directly via the DB layer.
 	q := db.New(conn)
 	require.NoError(t, q.RecordFileRead(t.Context(), db.RecordFileReadParams{
 		SessionID: created.ID,
@@ -43,10 +42,6 @@ func TestDeleteCascadesReadFiles(t *testing.T) {
 	require.Empty(t, rows, "read_files must be purged when the session is deleted")
 }
 
-// TestDeleteReadFilesFromKeepsOlderReads covers the rollback path: only the
-// reads written by the undone turn are dropped. Wiping every row made edits
-// fail with "you must read the file before editing it" for files whose view was
-// still part of the messages that survive the rollback.
 func TestDeleteReadFilesFromKeepsOlderReads(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Cleanup(func() {
@@ -61,8 +56,6 @@ func TestDeleteReadFilesFromKeepsOlderReads(t *testing.T) {
 	created, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
-	// Insert rows with explicit timestamps: the read_at column only has second
-	// resolution, so letting the clock decide would not separate the two rows.
 	insertRead := func(path string, readAt int64) {
 		t.Helper()
 		_, execErr := conn.ExecContext(t.Context(),

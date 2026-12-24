@@ -33,7 +33,6 @@ func TestFoldPathQueuedInlineFilesReachWireMessage(t *testing.T) {
 	sess, err := sa.sessions.Create(t.Context(), "fold")
 	require.NoError(t, err)
 
-	// 模拟 busy 会话下入队的无 RunID prompt（桌面端折叠插入）。
 	sa.enqueueCall(SessionAgentCall{
 		SessionID:       sess.ID,
 		Prompt:          "看这张图",

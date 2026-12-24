@@ -22,14 +22,9 @@ const (
 	defaultActionTimeout = 30 * time.Second
 	defaultNavTimeout    = 30 * time.Second
 	maxSnapshotItems     = 200
-	// elementLookupTimeout bounds ref/selector resolution. rod retries
-	// Element until the page deadline, so without a bound a stale ref or a
-	// typo'd selector burns the whole action timeout and then reports a
-	// misleading "browser action timed out".
 	elementLookupTimeout = 3 * time.Second
 )
 
-// ConsoleEntry is one captured console message or uncaught exception.
 type ConsoleEntry struct {
 	Level string    `json:"level"`
 	Text  string    `json:"text"`
@@ -38,7 +33,6 @@ type ConsoleEntry struct {
 	Time  time.Time `json:"time"`
 }
 
-// NetworkEntry is one captured request/response pair.
 type NetworkEntry struct {
 	ID         string `json:"id"`
 	Method     string `json:"method,omitempty"`
@@ -51,7 +45,6 @@ type NetworkEntry struct {
 	started    time.Time
 }
 
-// SnapshotEntry is one interactive element returned by action=snapshot.
 type SnapshotEntry struct {
 	Ref   int    `json:"ref"`
 	Role  string `json:"role"`
@@ -60,7 +53,6 @@ type SnapshotEntry struct {
 	Href  string `json:"href,omitempty"`
 }
 
-// Page wraps the single rod page and owns the bounded event buffers.
 type Page struct {
 	rod        *rod.Page
 	shotsDir   string
@@ -90,7 +82,6 @@ func newPage(page *rod.Page, shotsDir string, maxConsole, maxNetwork int) *Page 
 	return p
 }
 
-// Close stops the page and its event listener.
 func (p *Page) Close() error {
 	if p.rod == nil {
 		return nil
@@ -98,7 +89,6 @@ func (p *Page) Close() error {
 	return p.rod.Close()
 }
 
-// TargetID identifies the page in the browser.
 func (p *Page) TargetID() string {
 	if p.rod == nil {
 		return ""
@@ -106,7 +96,6 @@ func (p *Page) TargetID() string {
 	return string(p.rod.TargetID)
 }
 
-// Info returns the current URL and title.
 func (p *Page) Info(ctx context.Context) (string, string) {
 	info, err := p.target(ctx, 0).Info()
 	if err != nil {
@@ -117,8 +106,6 @@ func (p *Page) Info(ctx context.Context) (string, string) {
 
 type actionTimeoutKey struct{}
 
-// WithActionTimeout sets a per-action override for page operations.
-// The browser tool uses it to make timeout_ms effective for every action.
 func WithActionTimeout(ctx context.Context, timeout time.Duration) context.Context {
 	if timeout <= 0 {
 		return ctx
@@ -140,7 +127,6 @@ func (p *Page) target(ctx context.Context, timeout time.Duration) *rod.Page {
 	return p.rod.Context(ctx).Timeout(actionTimeout(ctx, timeout))
 }
 
-// Navigate navigates the page and waits for the requested lifecycle state.
 func (p *Page) Navigate(ctx context.Context, url, waitUntil string, timeout time.Duration) error {
 	if timeout <= 0 {
 		timeout = defaultNavTimeout
@@ -169,7 +155,6 @@ func (p *Page) Navigate(ctx context.Context, url, waitUntil string, timeout time
 	return nil
 }
 
-// Snapshot returns visible interactive elements with stable refs.
 func (p *Page) Snapshot(ctx context.Context, selector string, limit int) ([]SnapshotEntry, error) {
 	if limit <= 0 || limit > maxSnapshotItems {
 		limit = maxSnapshotItems
@@ -194,10 +179,6 @@ func (p *Page) Snapshot(ctx context.Context, selector string, limit int) ([]Snap
 	return entries, nil
 }
 
-// Click clicks the element identified by ref or selector. It uses a direct
-// mouse click at the element's center instead of rod's Element.Click: the
-// latter waits for actionability and can block until the action deadline on
-// pages with overlays or transient layout changes.
 func (p *Page) Click(ctx context.Context, ref int, selector string) error {
 	el, err := p.element(ctx, ref, selector)
 	if err != nil {
@@ -222,7 +203,6 @@ func (p *Page) Click(ctx context.Context, ref int, selector string) error {
 	return normalizeError(target.Mouse.Click(proto.InputMouseButtonLeft, 1))
 }
 
-// Type focuses an element, selects existing text, and inputs text.
 func (p *Page) Type(ctx context.Context, ref int, selector, text string) error {
 	el, err := p.element(ctx, ref, selector)
 	if err != nil {
@@ -237,7 +217,6 @@ func (p *Page) Type(ctx context.Context, ref int, selector, text string) error {
 	return normalizeError(el.Input(text))
 }
 
-// Press sends a key or key combination, optionally focusing an element first.
 func (p *Page) Press(ctx context.Context, ref int, selector, key string) error {
 	target := p.target(ctx, 0)
 	if ref > 0 || selector != "" {
@@ -261,7 +240,6 @@ func (p *Page) Press(ctx context.Context, ref int, selector, key string) error {
 	return normalizeError(actions.Do())
 }
 
-// Scroll scrolls an element into view or moves the page.
 func (p *Page) Scroll(ctx context.Context, ref int, selector, direction string) error {
 	if ref > 0 || selector != "" {
 		el, err := p.element(ctx, ref, selector)
@@ -284,7 +262,6 @@ func (p *Page) Scroll(ctx context.Context, ref int, selector, direction string) 
 	return normalizeError(p.target(ctx, 0).Mouse.Scroll(0, delta, 10))
 }
 
-// Wait waits for a selector or a text fragment.
 func (p *Page) Wait(ctx context.Context, selector, text string, timeout time.Duration) error {
 	if timeout <= 0 {
 		timeout = defaultActionTimeout
@@ -317,7 +294,6 @@ func (p *Page) Wait(ctx context.Context, selector, text string, timeout time.Dur
 	}
 }
 
-// Evaluate runs a JavaScript expression in the page.
 func (p *Page) Evaluate(ctx context.Context, expression string) (string, error) {
 	if strings.TrimSpace(expression) == "" {
 		return "", newError(ErrInvalidAction, "expression is required", "pass an expression")
@@ -337,7 +313,6 @@ func (p *Page) Evaluate(ctx context.Context, expression string) (string, error) 
 	return string(raw), nil
 }
 
-// Screenshot captures a PNG and writes it under the session shots directory.
 func (p *Page) Screenshot(ctx context.Context, fullPage bool, ref int, selector string) (string, int64, error) {
 	if err := os.MkdirAll(p.shotsDir, 0o700); err != nil {
 		return "", 0, err
@@ -369,7 +344,6 @@ func (p *Page) Screenshot(ctx context.Context, fullPage bool, ref int, selector 
 	return path, int64(len(data)), nil
 }
 
-// Console returns the most recent console entries.
 func (p *Page) Console(limit int) []ConsoleEntry {
 	if limit <= 0 || limit > p.maxConsole {
 		limit = p.maxConsole
@@ -385,8 +359,6 @@ func (p *Page) Console(limit int) []ConsoleEntry {
 	return out
 }
 
-// Network returns recent network entries. requestID selects one entry and
-// returns its response body separately.
 func (p *Page) Network(ctx context.Context, limit int, requestID string) ([]NetworkEntry, string, error) {
 	p.mu.Lock()
 	entries := make([]NetworkEntry, len(p.network))
@@ -438,8 +410,6 @@ func (p *Page) element(ctx context.Context, ref int, selector string) (*rod.Elem
 	var el *rod.Element
 	var err error
 	if ref > 0 {
-		// Refs are snapshot-scoped, so a single query is enough: waiting
-		// would only delay the stale_ref answer the model needs.
 		var ok bool
 		ok, el, err = lookup.Has(sel)
 		if err == nil && !ok {
@@ -454,8 +424,6 @@ func (p *Page) element(ctx context.Context, ref int, selector string) (*rod.Elem
 	if err != nil {
 		return nil, normalizeError(err)
 	}
-	// Rebind the element to a fresh action context: the lookup deadline is
-	// smaller than the action budget and must not cap the follow-up steps.
 	return el.Context(p.target(ctx, 0).GetContext()), nil
 }
 
@@ -658,9 +626,6 @@ func normalizeError(err error) error {
 	return err
 }
 
-// navError keeps navigation timeouts distinct: they usually mean the page
-// never finished "load" (heavy SPA or long-polling), not that the action was
-// slow, and the fix is a different wait_until rather than a bigger timeout.
 func navError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return newError(ErrTimeout, "navigation did not finish loading in time", "retry with wait_until=domcontentloaded, or raise timeout_ms")
@@ -669,8 +634,6 @@ func navError(err error) error {
 }
 
 func redactURL(raw string) string {
-	// Keep URLs useful for debugging while dropping credentials embedded in
-	// them. Query strings can carry tokens, so they are omitted from summaries.
 	if parsed, err := url.Parse(raw); err == nil {
 		parsed.User = nil
 		parsed.RawQuery = ""

@@ -23,11 +23,8 @@ var dockerMCPAvailabilityCache struct {
 	known     bool
 }
 
-// DockerMCPName is the name of the Docker MCP configuration.
 const DockerMCPName = "docker"
 
-// IsDockerMCPAvailable checks if Docker MCP is available by running
-// 'docker mcp version'.
 func IsDockerMCPAvailable() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -36,8 +33,6 @@ func IsDockerMCPAvailable() bool {
 	return err == nil
 }
 
-// DockerMCPAvailabilityCached returns the cached Docker MCP availability and
-// whether the cached value is still fresh.
 func DockerMCPAvailabilityCached() (available bool, known bool) {
 	dockerMCPAvailabilityCache.mu.Lock()
 	defer dockerMCPAvailabilityCache.mu.Unlock()
@@ -51,7 +46,6 @@ func DockerMCPAvailabilityCached() (available bool, known bool) {
 	return dockerMCPAvailabilityCache.available, true
 }
 
-// RefreshDockerMCPAvailability refreshes and caches Docker MCP availability.
 func RefreshDockerMCPAvailability() bool {
 	available := IsDockerMCPAvailable()
 	dockerMCPAvailabilityCache.mu.Lock()
@@ -62,7 +56,6 @@ func RefreshDockerMCPAvailability() bool {
 	return available
 }
 
-// IsDockerMCPEnabled checks if Docker MCP is already configured.
 func (c *Config) IsDockerMCPEnabled() bool {
 	if c.MCP == nil {
 		return false
@@ -71,7 +64,6 @@ func (c *Config) IsDockerMCPEnabled() bool {
 	return exists
 }
 
-// DockerMCPConfig returns the default Docker MCP stdio configuration.
 func DockerMCPConfig() MCPConfig {
 	return MCPConfig{
 		Type:     MCPStdio,
@@ -81,15 +73,12 @@ func DockerMCPConfig() MCPConfig {
 	}
 }
 
-// PrepareDockerMCPConfig validates Docker MCP availability and stages the
-// Docker MCP configuration in memory.
 func (s *ConfigStore) PrepareDockerMCPConfig() (MCPConfig, error) {
 	if !IsDockerMCPAvailable() {
 		return MCPConfig{}, fmt.Errorf("docker mcp is not available, please ensure docker is installed and 'docker mcp version' succeeds")
 	}
 
 	mcpConfig := DockerMCPConfig()
-	// In-memory only; persistence happens in PersistDockerMCPConfig.
 	s.mutateInMemory(func(c *Config) {
 		if c.MCP == nil {
 			c.MCP = make(map[string]MCPConfig)
@@ -99,8 +88,6 @@ func (s *ConfigStore) PrepareDockerMCPConfig() (MCPConfig, error) {
 	return mcpConfig, nil
 }
 
-// PersistDockerMCPConfig persists a previously prepared Docker MCP
-// configuration to the global config file.
 func (s *ConfigStore) PersistDockerMCPConfig(mcpConfig MCPConfig) error {
 	if err := s.SetConfigField(ScopeGlobal, "mcp."+DockerMCPName, mcpConfig); err != nil {
 		return fmt.Errorf("failed to persist docker mcp configuration: %w", err)
@@ -108,7 +95,6 @@ func (s *ConfigStore) PersistDockerMCPConfig(mcpConfig MCPConfig) error {
 	return nil
 }
 
-// EnableDockerMCP adds Docker MCP configuration and persists it.
 func (s *ConfigStore) EnableDockerMCP() error {
 	mcpConfig, err := s.PrepareDockerMCPConfig()
 	if err != nil {
@@ -120,7 +106,6 @@ func (s *ConfigStore) EnableDockerMCP() error {
 	return nil
 }
 
-// DisableDockerMCP removes Docker MCP configuration and persists the change.
 func (s *ConfigStore) DisableDockerMCP() error {
 	return s.update(ScopeGlobal, func(c *Config) map[string]any {
 		if c.MCP == nil {
@@ -131,10 +116,6 @@ func (s *ConfigStore) DisableDockerMCP() error {
 	})
 }
 
-// RemoveDockerMCPInMemory removes the Docker MCP entry from the in-memory
-// config via copy-on-write, without persisting to disk. It rolls back a
-// staged PrepareDockerMCPConfig when starting or persisting the server
-// fails, so callers must not mutate Config().MCP directly.
 func (s *ConfigStore) RemoveDockerMCPInMemory() {
 	s.mutateInMemory(func(c *Config) {
 		delete(c.MCP, DockerMCPName)

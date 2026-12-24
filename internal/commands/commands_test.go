@@ -19,7 +19,6 @@ func TestLoadFromSource_NonExistentDir(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, cmds)
 
-	// directory must NOT have been created
 	_, statErr := os.Stat(dir)
 	require.True(t, os.IsNotExist(statErr))
 }

@@ -30,8 +30,6 @@ func installSyntheticWorkspace(t *testing.T, c *controllerV1) *backend.Workspace
 	return ws
 }
 
-// newTestController builds a controllerV1 around a backend without a
-// real config store, suitable for handler-level 400 tests.
 func newTestController() *controllerV1 {
 	s := &Server{}
 	s.backend = backend.New(context.Background(), nil, nil)
@@ -123,9 +121,6 @@ func TestSubscribeEvents_RejectsMalformedClientID(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
-// postCurrentSession is a small helper that POSTs the JSON body to
-// /v1/workspaces/{id}/current-session?client_id=cid and returns the
-// recorder. It does not require a real listener.
 func postCurrentSession(t *testing.T, c *controllerV1, wsID, clientID, sessionID string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(proto.CurrentSession{SessionID: sessionID})
@@ -224,7 +219,6 @@ func TestPostCurrentSession_AttachedClientSucceeds(t *testing.T) {
 	rec := postCurrentSession(t, c, ws.ID, cid, "S1")
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	// Clearing also returns 200.
 	rec = postCurrentSession(t, c, ws.ID, cid, "")
 	require.Equal(t, http.StatusOK, rec.Code)
 }

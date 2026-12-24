@@ -14,10 +14,6 @@ import (
 	"time"
 )
 
-// TestProcessIsolation_SignalDoesNotReachParent verifies that a child
-// sending SIGINT to its own process group does not deliver the signal to
-// the parent (test) process. Without Setsid isolation, the child shares
-// the parent's process group and the signal would kill the test.
 func TestProcessIsolation_SignalDoesNotReachParent(t *testing.T) {
 	t.Parallel()
 
@@ -44,10 +40,6 @@ func TestProcessIsolation_SignalDoesNotReachParent(t *testing.T) {
 	}
 }
 
-// TestProcessIsolation_TTYAccessDoesNotBlock verifies that a child trying
-// to read from /dev/tty does not block or suspend the parent. With Setsid,
-// the child has no controlling terminal, so /dev/tty access fails immediately
-// with ENXIO.
 func TestProcessIsolation_TTYAccessDoesNotBlock(t *testing.T) {
 	t.Parallel()
 
@@ -75,11 +67,6 @@ func TestProcessIsolation_TTYAccessDoesNotBlock(t *testing.T) {
 	}
 }
 
-// TestProcessIsolation_ZshJobControlDoesNotSuspend simulates the exact
-// scenario that caused the original bug: running zsh with job control
-// enabled. Without session isolation, zsh tries to become the foreground
-// process group leader on the controlling terminal, gets SIGTTIN, and
-// suspends. Skips if zsh is not installed.
 func TestProcessIsolation_ZshJobControlDoesNotSuspend(t *testing.T) {
 	t.Parallel()
 
@@ -116,9 +103,6 @@ func TestProcessIsolation_ZshJobControlDoesNotSuspend(t *testing.T) {
 	}
 }
 
-// TestProcessIsolation_ChildProcessGroupKill verifies that when context
-// is cancelled, the signal reaches the entire child process group (not
-// just the direct child).
 func TestProcessIsolation_ChildProcessGroupKill(t *testing.T) {
 	t.Parallel()
 
@@ -136,7 +120,6 @@ func TestProcessIsolation_ChildProcessGroupKill(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from cancelled context")
 	}
-	// Allow up to 4s: 500ms context timeout + 2s kill timeout + margin.
 	if elapsed > 4*time.Second {
 		t.Fatalf("cancellation took %v; expected prompt process group kill", elapsed)
 	}

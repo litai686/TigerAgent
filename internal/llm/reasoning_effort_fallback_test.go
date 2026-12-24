@@ -11,9 +11,6 @@ import (
 	"testing"
 )
 
-// A llama.cpp chat template can reject the tier vocabulary itself and return
-// the Jinja exception as HTTP 500. The client must retry once with the closest
-// accepted tier and remember the mapping for later turns.
 func TestStream_ReasoningEffortUnsupportedRemapsAndCaches(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []string
@@ -43,8 +40,6 @@ func TestStream_ReasoningEffortUnsupportedRemapsAndCaches(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// maxRetries > 0: a template rejection must not be retried with the same
-	// body (the fallback happens once, immediately).
 	c := New(srv.URL, "test-key", WithMaxRetries(3))
 	req := &Request{
 		Model:           "qwen-xhigh-only",
@@ -75,9 +70,6 @@ func TestStream_ReasoningEffortUnsupportedRemapsAndCaches(t *testing.T) {
 	}
 }
 
-// "Disable thinking" must not be silently turned into an active tier: it maps
-// onto the existing thinking_mode_unsupported contract so decision turns can
-// drop the parameter and the UI can tell the user to re-enable thinking.
 func TestStream_ReasoningEffortNoneUnsupportedReportsThinkingMode(t *testing.T) {
 	var requests int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,9 +157,6 @@ func TestMapReasoningEffort(t *testing.T) {
 	}
 }
 
-// The cached tier must not leak across a model switch on the same endpoint:
-// when the new template rejects it but accepts the user-selected tier again,
-// the client retries with the original value and drops the stale mapping.
 func TestStream_ReasoningEffortStaleCacheSelfHeals(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []string

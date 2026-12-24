@@ -69,8 +69,6 @@ func TestBackend_WorkspaceSkillsIsolation(t *testing.T) {
 	require.NotNil(t, wsB.Skills, "workspace B must have its own skills.Manager")
 	require.NotSame(t, wsA.Skills, wsB.Skills, "managers must be distinct instances per workspace")
 
-	// Initial snapshots see each workspace's own filesystem skill, and
-	// neither sees the other's.
 	statesA := wsA.Skills.States()
 	statesB := wsB.Skills.States()
 	require.True(t, containsSkillName(statesA, "wsa-only-skill"),
@@ -82,7 +80,6 @@ func TestBackend_WorkspaceSkillsIsolation(t *testing.T) {
 	require.False(t, containsSkillName(statesB, "wsa-only-skill"),
 		"workspace B snapshot leaked workspace A's skill")
 
-	// Subscribe to each workspace's SSE event stream.
 	ctxA, cancelA := context.WithCancel(t.Context())
 	t.Cleanup(cancelA)
 	chA, err := b.SubscribeEvents(ctxA, wsA.ID)
@@ -93,39 +90,27 @@ func TestBackend_WorkspaceSkillsIsolation(t *testing.T) {
 	chB, err := b.SubscribeEvents(ctxB, wsB.ID)
 	require.NoError(t, err)
 
-	// Trigger a republish on workspace A only. The marker name lets us
-	// distinguish this event from any incidental backend activity.
 	const marker = "wsa-republish-marker"
 	wsA.Skills.PublishStates([]*skills.SkillState{
 		{Name: marker, State: skills.StateNormal},
 	})
 
-	// Workspace A must receive its own event.
 	require.True(t,
 		waitForSkillsEvent(t, chA, marker, 2*time.Second),
 		"workspace A never received its own skills event")
 
-	// Workspace B must NOT receive workspace A's event.
 	require.False(t,
 		waitForSkillsEvent(t, chB, marker, 250*time.Millisecond),
 		"workspace B leaked workspace A's skills event")
 
-	// And A's published states are now visible on its manager's
-	// snapshot (verifies PublishStates updates the cache, not just the
-	// broker).
 	updatedA := wsA.Skills.States()
 	require.True(t, containsSkillName(updatedA, marker),
 		"PublishStates must update Manager.States()")
 
-	// B's manager snapshot is untouched.
 	require.False(t, containsSkillName(wsB.Skills.States(), marker),
 		"workspace B's Manager.States() leaked workspace A's republish")
 }
 
-// TestBackend_ReloadSkills verifies that ReloadSkills re-discovers
-// skills installed out-of-band (e.g. by the desktop skill manager)
-// after workspace creation, so the stale creation-time snapshot is
-// replaced.
 func TestBackend_ReloadSkills(t *testing.T) {
 	hostHome := t.TempDir()
 	t.Setenv("HOME", hostHome)
@@ -150,13 +135,11 @@ func TestBackend_ReloadSkills(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = b.DeleteWorkspace(ws.ID, cid) })
 
-	// The creation-time snapshot contains only the original skill.
 	initial, err := b.ListSkills(ws.ID)
 	require.NoError(t, err)
 	require.True(t, containsSkillInfo(initial, "existing-skill"))
 	require.False(t, containsSkillInfo(initial, "fresh-skill"))
 
-	// Simulate an out-of-band install after the workspace exists.
 	writeSkill(t, wd, "fresh-skill", "Installed after workspace creation.")
 
 	require.NoError(t, b.ReloadSkills(ws.ID))
@@ -167,8 +150,6 @@ func TestBackend_ReloadSkills(t *testing.T) {
 		"ReloadSkills must pick up skills installed after workspace creation")
 	require.True(t, containsSkillInfo(refreshed, "existing-skill"))
 
-	// Removal is reflected too: the snapshot must no longer contain a
-	// skill deleted from disk.
 	require.NoError(t, os.RemoveAll(filepath.Join(wd, ".agents", "skills", "existing-skill")))
 	require.NoError(t, b.ReloadSkills(ws.ID))
 	refreshed, err = b.ListSkills(ws.ID)
@@ -204,11 +185,6 @@ func containsSkillName(states []*skills.SkillState, name string) bool {
 	return false
 }
 
-// waitForSkillsEvent drains the given event channel until either a
-// pubsub.Event[skills.Event] containing a state named marker arrives or
-// the timeout elapses. Non-skills events on the channel are silently
-// skipped — the backend fans in many event types and we only care
-// about skills here.
 func waitForSkillsEvent(t *testing.T, ch <-chan pubsub.Event[tea.Msg], marker string, timeout time.Duration) bool {
 	t.Helper()
 	deadline := time.After(timeout)

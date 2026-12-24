@@ -137,7 +137,6 @@ func TestParseRejectsMalformed(t *testing.T) {
 func TestParseBareJSONWithoutTag(t *testing.T) {
 	t.Parallel()
 
-	// Providers enforcing response_format return the bare object.
 	res, err := Parse(`{"type":"bool","value":true,"reason":"bare"}`)
 	require.NoError(t, err)
 	require.Equal(t, KindBool, res.Kind)
@@ -148,7 +147,6 @@ func TestParseBareJSONWithoutTag(t *testing.T) {
 	require.Equal(t, KindScore, res.Kind)
 	require.Equal(t, 7.0, res.Score)
 
-	// Prose that merely contains a brace is still rejected.
 	_, err = Parse("答案是 {不确定} 的")
 	require.Error(t, err)
 }

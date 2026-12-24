@@ -62,8 +62,6 @@ func TestFile_BlocksThenSucceeds(t *testing.T) {
 	release, err := TryFile(path)
 	require.NoError(t, err)
 
-	// Release the lock after a short delay so the blocking acquirer
-	// can complete within the test timeout.
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		release()
@@ -120,8 +118,6 @@ func TestFile_RespectsContextCancellation(t *testing.T) {
 	}
 }
 
-// TestFile_ConcurrentAcquirers verifies that multiple blocking acquirers
-// queue up correctly: each gets the lock in turn, exactly one at a time.
 func TestFile_ConcurrentAcquirers(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "test.lock")

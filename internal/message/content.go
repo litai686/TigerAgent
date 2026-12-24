@@ -25,8 +25,6 @@ const (
 	Tool      MessageRole = "tool"
 )
 
-// mediaLoadFailedPlaceholder is the text substituted for image data that
-// cannot be decoded during session replay.
 const mediaLoadFailedPlaceholder = "[Image data could not be loaded]"
 
 type FinishReason string
@@ -38,7 +36,6 @@ const (
 	FinishReasonCanceled  FinishReason = "canceled"
 	FinishReasonError     FinishReason = "error"
 
-	// Should never happen
 	FinishReasonUnknown FinishReason = "unknown"
 )
 
@@ -49,8 +46,8 @@ type ContentPart interface {
 type ReasoningContent struct {
 	Thinking         string                      `json:"thinking"`
 	Signature        string                      `json:"signature"`
-	ThoughtSignature string                      `json:"thought_signature"` // Used for google
-	ToolID           string                      `json:"tool_id"`           // Used for openrouter google models
+	ThoughtSignature string                      `json:"thought_signature"`
+	ToolID           string                      `json:"tool_id"`
 	ResponsesData    *ResponsesReasoningMetadata `json:"responses_data"`
 	StartedAt        int64                       `json:"started_at,omitempty"`
 	FinishedAt       int64                       `json:"finished_at,omitempty"`
@@ -141,8 +138,6 @@ type Finish struct {
 
 func (Finish) isPart() {}
 
-// ShellCommand stores a bang-mode shell command and its output as a
-// distinct content part so it can be reconstructed on session restore.
 type ShellCommand struct {
 	Command  string `json:"command"`
 	Output   string `json:"output"`
@@ -151,33 +146,24 @@ type ShellCommand struct {
 
 func (ShellCommand) isPart() {}
 
-// DecisionCandidate is one candidate of a choice-style decision result.
 type DecisionCandidate struct {
 	Value     string `json:"value,omitempty"`
 	Label     string `json:"label,omitempty"`
 	Rationale string `json:"rationale,omitempty"`
 }
 
-// DecisionContent carries one validated structured decision result
-// (choice / bool / score) produced by the server-side decision mode
-// (internal/agent/decision_turn.go). Keeping it as a dedicated part — instead
-// of leaving the raw JSON in the assistant text — keeps the conversation
-// readable for every client: the TUI ignores unknown parts, and the desktop
-// renders a card instead of the JSON blob.
 type DecisionContent struct {
-	Kind       string              `json:"kind"`             // choice | bool | score
-	Mode       string              `json:"mode,omitempty"`   // requested mode: auto | choice | bool | score
-	Reason     string              `json:"reason,omitempty"` // model's justification
+	Kind       string              `json:"kind"`
+	Mode       string              `json:"mode,omitempty"`
+	Reason     string              `json:"reason,omitempty"`
 	Selected   string              `json:"selected,omitempty"`
 	Candidates []DecisionCandidate `json:"candidates,omitempty"`
-	Value      *bool               `json:"value,omitempty"` // bool kind (pointer so false is emitted)
+	Value      *bool               `json:"value,omitempty"`
 	Score      *float64            `json:"score,omitempty"`
 	Min        *float64            `json:"min,omitempty"`
 	Max        *float64            `json:"max,omitempty"`
 	Level      string              `json:"level,omitempty"`
-	// Raw keeps the model's original JSON body for diagnostics and for clients
-	// that need to render something they do not understand yet.
-	Raw string `json:"raw,omitempty"`
+	Raw        string              `json:"raw,omitempty"`
 }
 
 func (dc DecisionContent) String() string {
@@ -186,18 +172,12 @@ func (dc DecisionContent) String() string {
 
 func (DecisionContent) isPart() {}
 
-// decisionReasonLimit caps the justification carried into context so a long
-// conversation cannot accumulate unbounded replay text.
 const decisionReasonLimit = 200
 
-// formatDecisionNumber renders a score bound the way a person would write it:
-// no trailing ".0", no scientific notation. strconv (not "%.4g" + trimming)
-// because trimming trailing zeros turned 10 into "1" and 0 into an empty string.
 func formatDecisionNumber(v float64) string {
 	return strconv.FormatFloat(v, 'g', -1, 64)
 }
 
-// truncateDecisionNote clips s to limit runes, marking the cut with an ellipsis.
 func truncateDecisionNote(s string, limit int) string {
 	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 	r := []rune(s)
@@ -207,10 +187,6 @@ func truncateDecisionNote(s string, limit int) string {
 	return strings.TrimSpace(string(r[:limit])) + "…"
 }
 
-// decisionOutcome describes, in one plain clause, what the decision actually
-// was. It is deliberately prose: models mimic the shape of what they read in
-// their own history, so any schema-like or JSON-like form here leaks back into
-// later normal-mode answers.
 func (dc DecisionContent) decisionOutcome() string {
 	switch dc.Kind {
 	case "choice":
@@ -261,25 +237,10 @@ func (dc DecisionContent) decisionOutcome() string {
 	}
 }
 
-// quoteDecisionNote wraps a value in quotes, dropping any quote characters the
-// model may have put there so the clause stays readable.
 func quoteDecisionNote(s string) string {
 	return `"` + strings.NewReplacer(`"`, "", "\n", " ", "\r", " ").Replace(s) + `"`
 }
 
-// ContextText renders the decision as a plain-language note for the model's own
-// history (the wire conversation), so a follow-up question can reference the
-// previous decision. Clients keep rendering the card from the structured
-// fields instead.
-//
-// The shape matters more than the wording. This string is the ONLY part of a
-// decision message the model can read, so it cannot be dropped — but every
-// earlier version (bare "[decision result (kind)] {json}", then a sentence
-// disclaiming that the JSON is "not an output format") still got copied
-// verbatim into later normal-mode answers, which surfaced as raw JSON behind a
-// decision label in the chat. Models imitate what they read, so the note now
-// reads as an English footnote in prose: no tag, no marker, no JSON, and no
-// word that names an output format.
 func (dc DecisionContent) ContextText() string {
 	outcome := dc.decisionOutcome()
 	note := "Note on my earlier reply: " + outcome + "."
@@ -290,7 +251,6 @@ func (dc DecisionContent) ContextText() string {
 	return note
 }
 
-// DecisionContent returns the message's decision result, if any.
 func (m *Message) DecisionContent() (DecisionContent, bool) {
 	for _, part := range m.Parts {
 		if c, ok := part.(DecisionContent); ok {
@@ -300,24 +260,18 @@ func (m *Message) DecisionContent() (DecisionContent, bool) {
 	return DecisionContent{}, false
 }
 
-// HasDecisionResult reports whether the message carries a structured decision
-// result.
 func (m *Message) HasDecisionResult() bool {
 	_, ok := m.DecisionContent()
 	return ok
 }
 
-// SetDecisionResult rewrites the message so the structured result travels as a
-// dedicated decision part while the assistant text keeps only what the model
-// wrote outside the result block. It is idempotent: an existing decision part
-// is replaced, and a second call with an empty remainder drops the text part.
 func (m *Message) SetDecisionResult(dc DecisionContent, remainder string) {
 	parts := make([]ContentPart, 0, len(m.Parts)+2)
 	textWritten := false
 	finishIdx := -1
 	for _, p := range m.Parts {
 		if _, ok := p.(DecisionContent); ok {
-			continue // replaced below
+			continue
 		}
 		if _, ok := p.(TextContent); ok {
 			if remainder != "" && !textWritten {
@@ -327,13 +281,11 @@ func (m *Message) SetDecisionResult(dc DecisionContent, remainder string) {
 			continue
 		}
 		if _, ok := p.(Finish); ok {
-			// The finish marker stays last: the decision part is inserted before it.
 			finishIdx = len(parts)
 		}
 		parts = append(parts, p)
 	}
 	if remainder != "" && !textWritten {
-		// No text part existed (the model answered straight with the JSON).
 		parts = append([]ContentPart{TextContent{Text: remainder}}, parts...)
 		if finishIdx >= 0 {
 			finishIdx++
@@ -347,7 +299,6 @@ func (m *Message) SetDecisionResult(dc DecisionContent, remainder string) {
 	m.Parts = parts
 }
 
-// HasShellCommand reports whether the message contains any ShellCommand parts.
 func (m *Message) HasShellCommand() bool {
 	for _, part := range m.Parts {
 		if _, ok := part.(ShellCommand); ok {
@@ -357,7 +308,6 @@ func (m *Message) HasShellCommand() bool {
 	return false
 }
 
-// ShellCommands returns all ShellCommand parts from the message.
 func (m *Message) ShellCommands() []ShellCommand {
 	var cmds []ShellCommand
 	for _, part := range m.Parts {
@@ -486,9 +436,6 @@ func (m *Message) AppendContent(delta string) {
 	}
 }
 
-// PrependContent inserts delta at the front of the message's text content,
-// creating a TextContent part if none exists. Used to inject a protected
-// anchor block ahead of a compressed summary so it always leads the context.
 func (m *Message) PrependContent(delta string) {
 	for i, part := range m.Parts {
 		if c, ok := part.(TextContent); ok {
@@ -641,7 +588,6 @@ func (m *Message) AddToolCall(tc ToolCall) {
 }
 
 func (m *Message) SetToolCalls(tc []ToolCall) {
-	// remove any existing tool call part it could have multiple
 	parts := make([]ContentPart, 0)
 	for _, part := range m.Parts {
 		if _, ok := part.(ToolCall); ok {
@@ -665,8 +611,6 @@ func (m *Message) SetToolResults(tr []ToolResult) {
 	}
 }
 
-// Clone returns a deep copy of the message with an independent Parts slice.
-// This prevents race conditions when the message is modified concurrently.
 func (m *Message) Clone() Message {
 	clone := *m
 	clone.Parts = make([]ContentPart, len(m.Parts))
@@ -675,7 +619,6 @@ func (m *Message) Clone() Message {
 }
 
 func (m *Message) AddFinish(reason FinishReason, message, details string) {
-	// remove any existing finish part
 	for i, part := range m.Parts {
 		if _, ok := part.(Finish); ok {
 			m.Parts = slices.Delete(m.Parts, i, i+1)
@@ -735,10 +678,6 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			})
 		}
 		text = PromptWithTextAttachments(text, textAttachments)
-		// 历史图片缓存占位提示：base64 不逐轮重放（避免上下文膨胀），图片
-		// Data 落库恒为空、路径随消息持久化；模型需要再次引用该图片时只能
-		// 由用户重新发送（vision 子命令已删除），此处仅保留轻量占位避免
-		// 纯图片消息重放成空 content（部分 LLM API 拒绝）。
 		for _, content := range m.BinaryContent() {
 			if IsTextMime(content.MIMEType) || len(content.Data) > 0 || content.Path == "" {
 				continue
@@ -757,7 +696,6 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 				text = hint
 			}
 		}
-		// Include bang-mode shell commands as context for the agent.
 		for _, sc := range m.ShellCommands() {
 			shellText := fmt.Sprintf("$ %s\n%s\n(exit code %d)", sc.Command, ansi.Strip(sc.Output), sc.ExitCode)
 			if text != "" {
@@ -796,10 +734,6 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 		if text != "" {
 			parts = append(parts, fantasy.TextPart{Text: text})
 		}
-		// A structured decision result travels as its own part (clients render a
-		// card), but the model must still be able to see its previous decisions
-		// when the user follows up. Feed a compact text form back into context —
-		// before P2 that JSON lived in the assistant text and was replayed.
 		if dc, ok := m.DecisionContent(); ok {
 			if replay := dc.ContextText(); replay != "" {
 				parts = append(parts, fantasy.TextPart{Text: replay})
@@ -807,10 +741,6 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 		}
 		reasoning := m.ReasoningContent()
 		if reasoning.Thinking != "" {
-			// OpenAI-only transport: reasoning is preserved as plain text. The
-			// previous provider-specific metadata (anthropic signature, OpenAI
-			// responses data, Google thought signature) is not consumable by
-			// the chat/completions protocol and is dropped here.
 			parts = append(parts, fantasy.ReasoningPart{Text: reasoning.Thinking})
 		}
 		for _, call := range m.ToolCalls() {

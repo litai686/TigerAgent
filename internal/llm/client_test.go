@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-// sseServer returns an httptest server that replays the given SSE chunks and
-// then [DONE].
 func sseServer(t *testing.T, chunks ...string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -113,8 +111,6 @@ func TestStream_TextAndReasoning(t *testing.T) {
 	}
 }
 
-// collectSplit runs a stream against srv and returns the accumulated text
-// and reasoning, failing the test on any stream error.
 func collectSplit(t *testing.T, srv *httptest.Server) (string, string) {
 	t.Helper()
 	c := New(srv.URL, "test-key")
@@ -130,8 +126,6 @@ func collectSplit(t *testing.T, srv *httptest.Server) (string, string) {
 	return text.String(), reasoning.String()
 }
 
-// A whole <think> block arriving in a single content delta is split into
-// reasoning + text, with the tags and post-tag padding dropped.
 func TestStream_ThinkTagSingleChunk(t *testing.T) {
 	srv := sseServer(t,
 		textChunk("<think>plan the fix</think>\n\nHello world", "", ""),
@@ -147,8 +141,6 @@ func TestStream_ThinkTagSingleChunk(t *testing.T) {
 	}
 }
 
-// Opening and closing tags split across chunk boundaries must still be
-// recognized; held-back partial-tag bytes must not leak or get lost.
 func TestStream_ThinkTagSplitAcrossChunks(t *testing.T) {
 	srv := sseServer(t,
 		textChunk("<th", "", ""),
@@ -168,9 +160,6 @@ func TestStream_ThinkTagSplitAcrossChunks(t *testing.T) {
 	}
 }
 
-// A <think> block whose closing tag never arrives ends the stream inside the
-// block: everything (including a held-back partial closing tag) must be
-// flushed to the reasoning channel, losing no bytes.
 func TestStream_ThinkTagUnclosedAtEOF(t *testing.T) {
 	srv := sseServer(t,
 		textChunk("<think>half a thought</thi", "", ""),
@@ -186,8 +175,6 @@ func TestStream_ThinkTagUnclosedAtEOF(t *testing.T) {
 	}
 }
 
-// A partial opening tag that never completes ("<thi" then divergence) is
-// ordinary text and must be flushed as such.
 func TestStream_ThinkTagFalseOpenPrefix(t *testing.T) {
 	srv := sseServer(t,
 		textChunk("<thi", "", ""),
@@ -204,8 +191,6 @@ func TestStream_ThinkTagFalseOpenPrefix(t *testing.T) {
 	}
 }
 
-// A literal <think> that is not at the start of the step's content is normal
-// text and must pass through untouched.
 func TestStream_ThinkTagMidTextNotSplit(t *testing.T) {
 	srv := sseServer(t,
 		textChunk("The tag ", "", ""),
@@ -223,8 +208,6 @@ func TestStream_ThinkTagMidTextNotSplit(t *testing.T) {
 	}
 }
 
-// Once reasoning_content has been seen, tag parsing is disabled: a literal
-// <think> at the start of content stays in the text channel.
 func TestStream_ThinkTagDisabledByReasoningContent(t *testing.T) {
 	srv := sseServer(t,
 		textChunk("", "real reasoning", ""),
@@ -242,7 +225,6 @@ func TestStream_ThinkTagDisabledByReasoningContent(t *testing.T) {
 }
 
 func TestStream_ToolCall(t *testing.T) {
-	// Arguments arrive in two pieces to exercise incremental accumulation.
 	srv := sseServer(t,
 		toolChunk(`{"path"`, ""),
 		toolChunk(`:"/etc/hosts"}`, "tool_calls"),
@@ -304,9 +286,6 @@ func TestStream_ServerError(t *testing.T) {
 	}
 }
 
-// A stream cut mid-chunk (connection closed without [DONE] while a JSON chunk
-// is still in flight) must surface as ErrStreamInterrupted, not as a bogus
-// "failed to parse chunk" error, so the caller can diagnose and retry safely.
 func TestStream_TruncatedChunk(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -332,9 +311,6 @@ func TestStream_TruncatedChunk(t *testing.T) {
 	}
 }
 
-// A stream that stalls (no data for the idle timeout) must be aborted and
-// reported as ErrStreamInterrupted so callers can distinguish a dead
-// connection from a provider error.
 func TestStream_IdleTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -343,7 +319,6 @@ func TestStream_IdleTimeout(t *testing.T) {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		// Stall: never send [DONE] and never close until the client hangs up.
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
@@ -363,15 +338,10 @@ func TestStream_IdleTimeout(t *testing.T) {
 	}
 }
 
-// A stream that stalls mid-chunk (partial line delivered, then silence) must
-// surface the real cause (idle timeout) rather than a bare truncation, since
-// this is exactly the failure seen in production: a connection cut while a
-// chunk is still in flight after a long silent stall.
 func TestStream_IdleTimeoutMidChunk(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		// Partial chunk with NO trailing newline, then stall forever.
 		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"content":"He`))
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
@@ -395,17 +365,10 @@ func TestStream_IdleTimeoutMidChunk(t *testing.T) {
 	}
 }
 
-// A stream that closes cleanly (EOF) after delivering content chunks but
-// without ever sending [DONE] or a finish_reason chunk is indistinguishable
-// from a proxy/firewall/NAT idle timeout: the connection was cut mid-generation.
-// consumeSSE must surface ErrStreamInterrupted (not a silent FinishReasonStop)
-// so the agent loop can discard the dangling assistant message and re-queue.
 func TestStream_BareEOFWithoutDoneOrFinish(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		// Deliver real content deltas with NO finish_reason, then close.
-		// No [DONE] sentinel is written.
 		_, _ = w.Write([]byte("data: " + textChunk("Hello ", "", "") + "\n\n"))
 		_, _ = w.Write([]byte("data: " + textChunk("world", "", "") + "\n\n"))
 		if f, ok := w.(http.Flusher); ok {
@@ -427,23 +390,15 @@ func TestStream_BareEOFWithoutDoneOrFinish(t *testing.T) {
 	if !errors.Is(err, ErrStreamInterrupted) {
 		t.Errorf("expected ErrStreamInterrupted, got %v", err)
 	}
-	// Deltas delivered before the cut still reached the handler; the error
-	// signals the step is incomplete so the caller can recover safely.
 	if got := text.String(); got != "Hello world" {
 		t.Errorf("text = %q, want %q (deltas before the cut must still arrive)", got, "Hello world")
 	}
 }
 
-// A cut right after the model started emitting a tool call (arguments still
-// streaming, no finish_reason, no [DONE]) must surface as ErrStreamInterrupted
-// too: the agent loop only re-queues steps matching that sentinel, so an
-// unwrapped error here would end the turn instead of retrying it.
 func TestStream_BareEOFWithIncompleteToolCall(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		// Tool call started (id, name and partial arguments) but the stream
-		// is cut before any finish_reason chunk; [DONE] is never sent.
 		_, _ = w.Write([]byte("data: " + toolChunk(`{"path"`, "") + "\n\n"))
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
@@ -472,6 +427,51 @@ func TestStream_BareEOFWithIncompleteToolCall(t *testing.T) {
 	}
 }
 
+func TestStream_MidStreamUpstreamInterruptedIsStreamInterrupted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: " + textChunk("partial ", "", "") + "\n\n"))
+		_, _ = w.Write([]byte(`data: {"error":{"message":"Streaming response failed: [upstream_interrupted] upstream stream interrupted before completion","type":"upstream_interrupted"}}` + "\n\n"))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "test-key")
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+	err := c.Stream(context.Background(), req, Handlers{})
+	if err == nil {
+		t.Fatal("expected ErrStreamInterrupted for mid-stream upstream interruption")
+	}
+	if !errors.Is(err, ErrStreamInterrupted) {
+		t.Errorf("expected ErrStreamInterrupted, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "upstream stream interrupted") {
+		t.Errorf("expected upstream interruption detail in message, got %v", err)
+	}
+}
+
+func TestStream_MidStreamNonInterruptErrorStaysProviderError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`data: {"error":{"message":"insufficient quota","type":"insufficient_quota"}}` + "\n\n"))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "test-key")
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleUser, RawText: "hi"}}}
+	err := c.Stream(context.Background(), req, Handlers{})
+	if err == nil {
+		t.Fatal("expected provider error")
+	}
+	if errors.Is(err, ErrStreamInterrupted) {
+		t.Errorf("non-interrupt error must not become ErrStreamInterrupted: %v", err)
+	}
+	if _, ok := err.(*Error); !ok {
+		t.Errorf("expected *Error, got %T: %v", err, err)
+	}
+}
+
 func TestToWire_MessageShapes(t *testing.T) {
 	c := New("http://x", "")
 	req := &Request{
@@ -496,7 +496,6 @@ func TestToWire_MessageShapes(t *testing.T) {
 	if w.Messages[0].Content != "sys" {
 		t.Errorf("system content not string: %#v", w.Messages[0].Content)
 	}
-	// Image message must be an array with an image_url part.
 	arr, ok := w.Messages[2].Content.([]wireContentPart)
 	if !ok || arr[1].ImageURL == nil || arr[1].ImageURL.URL != "https://x/i.png" {
 		t.Errorf("user image content wrong: %#v", w.Messages[2].Content)
@@ -629,10 +628,6 @@ func TestStream_AdaptiveThinkingFallsBackAndCachesThinkingObject(t *testing.T) {
 	}
 }
 
-// Adaptive-only thinking models (MiniMax M3.1) reject thinking.disabled and
-// reasoning_effort=none but accept a reduced effort. The client must downgrade
-// to reasoning_effort=low and remember that decision instead of failing the
-// call (tool-result compression used to lose its summary to this rejection).
 func TestStream_AdaptiveThinkingFallsBackToLowEffort(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []string
@@ -671,8 +666,6 @@ func TestStream_AdaptiveThinkingFallsBackToLowEffort(t *testing.T) {
 	mu.Lock()
 	captured := append([]string(nil), bodies...)
 	mu.Unlock()
-	// First call probes none → thinking.disabled → low; the second reuses the
-	// cached low style without paying the two rejected probes again.
 	if len(captured) != 4 {
 		t.Fatalf("requests = %d, want 4", len(captured))
 	}
@@ -682,8 +675,6 @@ func TestStream_AdaptiveThinkingFallsBackToLowEffort(t *testing.T) {
 		}
 	}
 
-	// The tool-result compressor asks with thinking.disabled (no effort field);
-	// it must reach the same low-effort downgrade.
 	thinkingReq := &Request{
 		Model:    "adaptive-low-only-thinking-object",
 		Messages: []Message{{Role: RoleUser, RawText: "hi"}},
@@ -793,11 +784,9 @@ func TestStream_AdaptiveThinkingReportsBothUnsupported(t *testing.T) {
 		!strings.Contains(message, "low error") {
 		t.Fatalf("unexpected compatibility error: %s", message)
 	}
-	// 前端按这个 token 分类并提示"本模型不支持关闭思考"，改文案必须保留它
 	if !strings.Contains(message, "thinking_mode_unsupported") {
 		t.Fatalf("compatibility error lost its classification token: %s", message)
 	}
-	// Two disable spellings plus the low-effort downgrade.
 	if requests != 3 {
 		t.Fatalf("requests = %d, want 3", requests)
 	}
@@ -822,9 +811,6 @@ func TestStream_AdaptiveThinkingDoesNotRetryUnrelatedBadRequest(t *testing.T) {
 	}
 }
 
-// A 400 that mentions credentials (or other non-thinking parameters) must not
-// be mistaken for a rejected thinking-disable style, otherwise the client
-// repeats a request that can never succeed.
 func TestStream_AdaptiveThinkingDoesNotRetryCredentialError(t *testing.T) {
 	for _, message := range []string{
 		`invalid api key`,
@@ -851,8 +837,6 @@ func TestStream_AdaptiveThinkingDoesNotRetryCredentialError(t *testing.T) {
 	}
 }
 
-// The combined compatibility error is user visible: keep it on one line and
-// bounded even when the provider returns a long error body.
 func TestStream_AdaptiveThinkingCombinedErrorStaysBounded(t *testing.T) {
 	long := strings.Repeat("invalid parameter: ", 40)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -884,9 +868,6 @@ func TestStream_AdaptiveThinkingCombinedErrorStaysBounded(t *testing.T) {
 	}
 }
 
-// headerCaptureServer is an httptest server that records the x-opencode-session
-// (and Authorization) headers from every request and replies with a minimal SSE
-// stream so the client's stream machinery completes without error.
 type headerCaptureServer struct {
 	srv      *httptest.Server
 	mu       sync.Mutex
@@ -926,11 +907,6 @@ func streamOnce(t *testing.T, c *Client) {
 	}
 }
 
-// newOpenCodeRoutedClient builds a Client whose baseURL host is "opencode.ai"
-// (so the opencode-session auto-detection triggers) but whose HTTP transport
-// routes the connection back to the local test server on 127.0.0.1. This
-// lets end-to-end tests exercise the production host-based detection logic
-// without depending on real DNS for opencode.ai.
 func newOpenCodeRoutedClient(t *testing.T, hc *headerCaptureServer, apiKey string) *Client {
 	t.Helper()
 	addr := hc.srv.Listener.Addr().(*net.TCPAddr)
@@ -973,9 +949,6 @@ func TestStream_OpenCodeSessionHeaderAuto(t *testing.T) {
 	hc := newHeaderCaptureServer(t)
 	defer hc.close()
 
-	// Host "opencode.ai" → New auto-enables x-opencode-session and
-	// generates a stable UUID per Client. Traffic is routed to the local
-	// test server via the custom transport.
 	c := newOpenCodeRoutedClient(t, hc, "test-key")
 	if name := c.SessionHeaderName(); name != "x-opencode-session" {
 		t.Fatalf("SessionHeaderName = %q, want x-opencode-session", name)
@@ -1032,7 +1005,6 @@ func TestStream_NoOpenCodeHeaderWhenEndpointUnrelated(t *testing.T) {
 	hc := newHeaderCaptureServer(t)
 	defer hc.close()
 
-	// baseURL host is 127.0.0.1 (not opencode.ai) → no auto-injection.
 	c := New(hc.srv.URL, "test-key")
 	if name := c.SessionHeaderName(); name != "" {
 		t.Errorf("SessionHeaderName = %q, want empty", name)
@@ -1081,8 +1053,6 @@ func TestStream_RequestHeadersMergedOnTopOfClientHeaders(t *testing.T) {
 	}
 }
 
-// reasoningAliasChunk is the SenseNova spelling: the chain-of-thought arrives
-// in "reasoning" instead of "reasoning_content".
 func reasoningAliasChunk(text, finish string) string {
 	v := map[string]any{
 		"choices": []map[string]any{
@@ -1093,8 +1063,6 @@ func reasoningAliasChunk(text, finish string) string {
 	return string(b)
 }
 
-// The alias field must reach the reasoning channel and stay out of the text
-// channel, across several chunks.
 func TestStream_ReasoningAlias(t *testing.T) {
 	srv := sseServer(t,
 		reasoningAliasChunk("the plan", ""),
@@ -1112,8 +1080,6 @@ func TestStream_ReasoningAlias(t *testing.T) {
 	}
 }
 
-// Seeing the alias disables <think> tag parsing exactly like reasoning_content
-// does: a literal tag stays in the text channel.
 func TestStream_ReasoningAliasDisablesThinkTags(t *testing.T) {
 	srv := sseServer(t,
 		reasoningAliasChunk("real reasoning", ""),
@@ -1130,8 +1096,6 @@ func TestStream_ReasoningAliasDisablesThinkTags(t *testing.T) {
 	}
 }
 
-// When a gateway mirrors the same text into both fields, only
-// reasoning_content is emitted, so thinking is never duplicated.
 func TestStream_ReasoningAliasPrefersReasoningContent(t *testing.T) {
 	srv := sseServer(t,
 		`{"choices":[{"delta":{"reasoning_content":"kept","reasoning":"discarded"},"finish_reason":""}]}`,
@@ -1144,8 +1108,6 @@ func TestStream_ReasoningAliasPrefersReasoningContent(t *testing.T) {
 	}
 }
 
-// A non-string "reasoning" payload is ignored rather than failing the chunk:
-// the stream must survive providers that redefine the key.
 func TestStream_ReasoningAliasNonStringIgnored(t *testing.T) {
 	srv := sseServer(t,
 		`{"choices":[{"delta":{"reasoning":{"summary":"x"}},"finish_reason":""}]}`,
@@ -1162,11 +1124,6 @@ func TestStream_ReasoningAliasNonStringIgnored(t *testing.T) {
 	}
 }
 
-// TestStream_PromptCacheAccounting locks prompt-cache reporting. Both provider
-// shapes must map onto Usage.CachedTokens, because that field is the only
-// evidence that the stable request prefix is being served from cache: without
-// it a broken prefix (cache never hits) looks exactly like a healthy one and
-// the full prompt is re-billed at the uncached input rate.
 func TestStream_PromptCacheAccounting(t *testing.T) {
 	cases := []struct {
 		name  string

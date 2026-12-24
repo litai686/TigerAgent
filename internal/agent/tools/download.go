@@ -39,10 +39,6 @@ const (
 	downloadMaxTimeout     = 600 * time.Second
 )
 
-// downloadTimeout resolves the per-call timeout budget. Unset means the
-// default 5 minutes; a supplied value is capped at 10 minutes. The budget is
-// enforced with a request context, not http.Client.Timeout, so the client can
-// not silently cut a longer requested download short.
 func downloadTimeout(seconds int) time.Duration {
 	if seconds <= 0 {
 		return downloadDefaultTimeout

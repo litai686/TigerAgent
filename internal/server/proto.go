@@ -15,6 +15,7 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/message"
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 	"github.com/tigerAgent/tigerAgent/internal/session"
+	"github.com/tigerAgent/tigerAgent/internal/stats"
 )
 
 // sseWriteTimeout bounds a single event-stream write so a peer that stopped
@@ -24,6 +25,7 @@ const sseWriteTimeout = 30 * time.Second
 type controllerV1 struct {
 	backend *backend.Backend
 	server  *Server
+	stats   *stats.Service
 }
 
 // handleGetHealth checks server health.
@@ -68,11 +70,6 @@ func (c *controllerV1) handlePostControl(w http.ResponseWriter, r *http.Request)
 
 	switch req.Command {
 	case proto.ServerControlShutdown, proto.ServerControlShutdownIfIdle:
-		// Both spellings are conditional. Only the backend can rule on
-		// idleness without racing a session that arrives between a
-		// client's own check and its request, and guarding the plain
-		// command too means clients predating the check cannot take live
-		// sessions down either.
 		if !c.backend.ShutdownIfIdle() {
 			c.handleError(w, r, backend.ErrServerNotIdle)
 			return
@@ -84,41 +81,14 @@ func (c *controllerV1) handlePostControl(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// handleGetConfig returns global server configuration.
-//
-//	@Summary		Get server config
-//	@Tags			system
-//	@Produce		json
-//	@Success		200	{object}	object
-//	@Router			/config [get]
 func (c *controllerV1) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
-	// Encode the config value, not the store: ConfigStore has only
-	// unexported fields, so encoding it yields "{}" and every client decodes
-	// that into a zero-valued Config without noticing.
 	jsonEncode(w, c.backend.Config().Config())
 }
 
-// handleGetWorkspaces lists all workspaces.
-//
-//	@Summary		List workspaces
-//	@Tags			workspaces
-//	@Produce		json
-//	@Success		200	{array}		proto.Workspace
-//	@Router			/workspaces [get]
 func (c *controllerV1) handleGetWorkspaces(w http.ResponseWriter, _ *http.Request) {
 	jsonEncode(w, c.backend.ListWorkspaces())
 }
 
-// handleGetWorkspace returns a single workspace by ID.
-//
-//	@Summary		Get workspace
-//	@Tags			workspaces
-//	@Produce		json
-//	@Param			id	path		string	true	"Workspace ID"
-//	@Success		200	{object}	proto.Workspace
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id} [get]
 func (c *controllerV1) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ws, err := c.backend.GetWorkspaceProto(id)
@@ -129,17 +99,6 @@ func (c *controllerV1) handleGetWorkspace(w http.ResponseWriter, r *http.Request
 	jsonEncode(w, ws)
 }
 
-// handlePostWorkspaces creates a new workspace.
-//
-//	@Summary		Create workspace
-//	@Tags			workspaces
-//	@Accept			json
-//	@Produce		json
-//	@Param			request	body		proto.Workspace	true	"Workspace creation params"
-//	@Success		200		{object}	proto.Workspace
-//	@Failure		400		{object}	proto.Error
-//	@Failure		500		{object}	proto.Error
-//	@Router			/workspaces [post]
 func (c *controllerV1) handlePostWorkspaces(w http.ResponseWriter, r *http.Request) {
 	var args proto.Workspace
 	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
@@ -156,8 +115,6 @@ func (c *controllerV1) handlePostWorkspaces(w http.ResponseWriter, r *http.Reque
 	jsonEncode(w, result)
 }
 
-// requireClientID reads the client_id query parameter and validates it
-// as a UUID. On failure it writes a 400 and returns false.
 func (c *controllerV1) requireClientID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	cid := r.URL.Query().Get("client_id")
 	if cid == "" {
@@ -173,21 +130,6 @@ func (c *controllerV1) requireClientID(w http.ResponseWriter, r *http.Request) (
 	return cid, true
 }
 
-// handlePostWorkspaceCurrentSession records the calling client's
-// current session selection for the workspace. An empty session_id
-// clears the entry (e.g. the client is on the landing screen).
-//
-//	@Summary		Set current session for a client
-//	@Tags			workspaces
-//	@Accept			json
-//	@Produce		json
-//	@Param			id			path	string					true	"Workspace ID"
-//	@Param			client_id	query	string					true	"Client ID (UUID)"
-//	@Param			request		body	proto.CurrentSession	true	"Current session selection"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Router			/workspaces/{id}/current-session [post]
 func (c *controllerV1) handlePostWorkspaceCurrentSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	clientID, ok := c.requireClientID(w, r)
@@ -206,29 +148,14 @@ func (c *controllerV1) handlePostWorkspaceCurrentSession(w http.ResponseWriter, 
 	}
 }
 
-// handleDeleteClient retires a client, releasing every claim it holds.
-//
-//	@Summary		Retire a client
-//	@Tags			system
-//	@Param			client_id	path	string	true	"Client ID (UUID)"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Router			/clients/{client_id} [delete]
 func (c *controllerV1) handleDeleteClient(w http.ResponseWriter, r *http.Request) {
 	if err := c.backend.RetireClient(r.PathValue("client_id")); err != nil {
 		c.handleError(w, r, err)
 		return
 	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleDeleteWorkspaces deletes a workspace.
-//
-//	@Summary		Delete workspace
-//	@Tags			workspaces
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Router			/workspaces/{id} [delete]
 func (c *controllerV1) handleDeleteWorkspaces(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	clientID, ok := c.requireClientID(w, r)
@@ -241,16 +168,6 @@ func (c *controllerV1) handleDeleteWorkspaces(w http.ResponseWriter, r *http.Req
 	}
 }
 
-// handleGetWorkspaceConfig returns workspace configuration.
-//
-//	@Summary		Get workspace config
-//	@Tags			workspaces
-//	@Produce		json
-//	@Param			id	path		string	true	"Workspace ID"
-//	@Success		200	{object}	object
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/config [get]
 func (c *controllerV1) handleGetWorkspaceConfig(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	cfg, err := c.backend.GetWorkspaceConfig(id)
@@ -261,16 +178,6 @@ func (c *controllerV1) handleGetWorkspaceConfig(w http.ResponseWriter, r *http.R
 	jsonEncode(w, cfg)
 }
 
-// handleGetWorkspaceProviders lists available providers for a workspace.
-//
-//	@Summary		Get workspace providers
-//	@Tags			workspaces
-//	@Produce		json
-//	@Param			id	path		string	true	"Workspace ID"
-//	@Success		200	{object}	object
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/providers [get]
 func (c *controllerV1) handleGetWorkspaceProviders(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	providers, err := c.backend.GetWorkspaceProviders(id)
@@ -281,16 +188,6 @@ func (c *controllerV1) handleGetWorkspaceProviders(w http.ResponseWriter, r *htt
 	jsonEncode(w, providers)
 }
 
-// handleGetWorkspaceEvents streams workspace events as Server-Sent Events.
-//
-//	@Summary		Stream workspace events (SSE)
-//	@Tags			workspaces
-//	@Produce		text/event-stream
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/events [get]
 func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
 	flusher := http.NewResponseController(w)
 	id := r.PathValue("id")
@@ -359,12 +256,6 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 				continue
 			}
 
-			// A peer that stops reading (crashed TUI, suspended laptop, full
-			// socket buffer) would otherwise block this handler forever: the
-			// write never returns, the deferred DetachClient never runs, and
-			// the workspace keeps a phantom client pinning a goroutine and a
-			// broker subscription. Bound each write and end the stream when
-			// it fails.
 			if err := flusher.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil &&
 				!errors.Is(err, http.ErrNotSupported) {
 				c.server.logError(r, "Failed to set SSE write deadline", "error", err)
@@ -524,26 +415,13 @@ func (c *controllerV1) handleGetWorkspaceSessions(w http.ResponseWriter, r *http
 	ws, _ := c.backend.GetWorkspace(id)
 	result := make([]proto.Session, len(sessions))
 	for i, s := range sessions {
-		result[i] = sessionToProto(s)
+		result[i] = proto.SessionToProto(s)
 		result[i].IsBusy = isSessionBusy(ws, s.ID)
 		result[i].AttachedClients = attachedClients(ws, s.ID)
 	}
 	jsonEncode(w, result)
 }
 
-// handlePostWorkspaceSessions creates a new session in a workspace.
-//
-//	@Summary		Create session
-//	@Tags			sessions
-//	@Accept			json
-//	@Produce		json
-//	@Param			id		path		string			true	"Workspace ID"
-//	@Param			request	body		proto.Session	true	"Session creation params (title)"
-//	@Success		200		{object}	proto.Session
-//	@Failure		400		{object}	proto.Error
-//	@Failure		404		{object}	proto.Error
-//	@Failure		500		{object}	proto.Error
-//	@Router			/workspaces/{id}/sessions [post]
 func (c *controllerV1) handlePostWorkspaceSessions(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -560,23 +438,12 @@ func (c *controllerV1) handlePostWorkspaceSessions(w http.ResponseWriter, r *htt
 		return
 	}
 	ws, _ := c.backend.GetWorkspace(id)
-	out := sessionToProto(sess)
+	out := proto.SessionToProto(sess)
 	out.IsBusy = isSessionBusy(ws, sess.ID)
 	out.AttachedClients = attachedClients(ws, sess.ID)
 	jsonEncode(w, out)
 }
 
-// handleGetWorkspaceSession returns a single session.
-//
-//	@Summary		Get session
-//	@Tags			sessions
-//	@Produce		json
-//	@Param			id	path		string	true	"Workspace ID"
-//	@Param			sid	path		string	true	"Session ID"
-//	@Success		200	{object}	proto.Session
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/sessions/{sid} [get]
 func (c *controllerV1) handleGetWorkspaceSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -586,23 +453,12 @@ func (c *controllerV1) handleGetWorkspaceSession(w http.ResponseWriter, r *http.
 		return
 	}
 	ws, _ := c.backend.GetWorkspace(id)
-	out := sessionToProto(sess)
+	out := proto.SessionToProto(sess)
 	out.IsBusy = isSessionBusy(ws, sess.ID)
 	out.AttachedClients = attachedClients(ws, sess.ID)
 	jsonEncode(w, out)
 }
 
-// handleGetWorkspaceSessionHistory returns the history for a session.
-//
-//	@Summary		Get session history
-//	@Tags			sessions
-//	@Produce		json
-//	@Param			id	path		string		true	"Workspace ID"
-//	@Param			sid	path		string		true	"Session ID"
-//	@Success		200	{array}		proto.File
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/sessions/{sid}/history [get]
 func (c *controllerV1) handleGetWorkspaceSessionHistory(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -652,9 +508,6 @@ func (c *controllerV1) handleGetWorkspaceSessionMessages(w http.ResponseWriter, 
 	jsonEncode(w, messagesToProto(messages))
 }
 
-// parsePageParams reads the limit/offset query parameters for list
-// endpoints. Invalid or missing values yield (0, 0), which callers
-// treat as "return everything".
 func parsePageParams(r *http.Request) (limit, offset int) {
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
 		limit = v
@@ -665,20 +518,6 @@ func parsePageParams(r *http.Request) (limit, offset int) {
 	return limit, offset
 }
 
-// handlePutWorkspaceSession updates a session.
-//
-//	@Summary		Update session
-//	@Tags			sessions
-//	@Accept			json
-//	@Produce		json
-//	@Param			id		path		string			true	"Workspace ID"
-//	@Param			sid		path		string			true	"Session ID"
-//	@Param			request	body		proto.Session	true	"Updated session"
-//	@Success		200		{object}	proto.Session
-//	@Failure		400		{object}	proto.Error
-//	@Failure		404		{object}	proto.Error
-//	@Failure		500		{object}	proto.Error
-//	@Router			/workspaces/{id}/sessions/{sid} [put]
 func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -693,35 +532,21 @@ func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.
 	// would let this endpoint rewrite a row its URL never mentioned.
 	body.ID = r.PathValue("sid")
 
-	saved, err := c.backend.SaveSession(r.Context(), id, sessionFromProto(body))
+	saved, err := c.backend.SaveSession(r.Context(), id, proto.SessionFromProto(body))
 	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}
 	ws, _ := c.backend.GetWorkspace(id)
-	out := sessionToProto(saved)
+	out := proto.SessionToProto(saved)
 	out.IsBusy = isSessionBusy(ws, saved.ID)
 	out.AttachedClients = attachedClients(ws, saved.ID)
 	jsonEncode(w, out)
 }
 
-// handleDeleteWorkspaceSession deletes a session.
-//
-//	@Summary		Delete session
-//	@Tags			sessions
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Param			sid	path	string	true	"Session ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/sessions/{sid} [delete]
 func (c *controllerV1) handleDeleteWorkspaceSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	// Stop any in-flight run for this session before deleting its rows.
-	// Otherwise the run would keep going and fail its final persistence
-	// writes with a foreign-key violation once the session row is gone.
-	// CancelSession is a no-op when no run is active for the session.
 	if err := c.backend.CancelSession(id, sid); err != nil {
 		c.handleError(w, r, err)
 		return
@@ -733,17 +558,6 @@ func (c *controllerV1) handleDeleteWorkspaceSession(w http.ResponseWriter, r *ht
 	w.WriteHeader(http.StatusOK)
 }
 
-// handleGetWorkspaceSessionUserMessages returns user messages for a session.
-//
-//	@Summary		Get user messages for session
-//	@Tags			sessions
-//	@Produce		json
-//	@Param			id	path		string			true	"Workspace ID"
-//	@Param			sid	path		string			true	"Session ID"
-//	@Success		200	{array}		proto.Message
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/sessions/{sid}/messages/user [get]
 func (c *controllerV1) handleGetWorkspaceSessionUserMessages(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -755,16 +569,6 @@ func (c *controllerV1) handleGetWorkspaceSessionUserMessages(w http.ResponseWrit
 	jsonEncode(w, messagesToProto(messages))
 }
 
-// handleGetWorkspaceAllUserMessages returns all user messages across sessions.
-//
-//	@Summary		Get all user messages for workspace
-//	@Tags			workspaces
-//	@Produce		json
-//	@Param			id	path		string			true	"Workspace ID"
-//	@Success		200	{array}		proto.Message
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/messages/user [get]
 func (c *controllerV1) handleGetWorkspaceAllUserMessages(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	messages, err := c.backend.ListAllUserMessages(r.Context(), id)
@@ -775,17 +579,6 @@ func (c *controllerV1) handleGetWorkspaceAllUserMessages(w http.ResponseWriter, 
 	jsonEncode(w, messagesToProto(messages))
 }
 
-// handleGetWorkspaceSessionFileTrackerFiles lists files read in a session.
-//
-//	@Summary		List tracked files for session
-//	@Tags			filetracker
-//	@Produce		json
-//	@Param			id	path		string		true	"Workspace ID"
-//	@Param			sid	path		string		true	"Session ID"
-//	@Success		200	{array}		string
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/sessions/{sid}/filetracker/files [get]
 func (c *controllerV1) handleGetWorkspaceSessionFileTrackerFiles(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -797,18 +590,6 @@ func (c *controllerV1) handleGetWorkspaceSessionFileTrackerFiles(w http.Response
 	jsonEncode(w, files)
 }
 
-// handlePostWorkspaceFileTrackerRead records a file read event.
-//
-//	@Summary		Record file read
-//	@Tags			filetracker
-//	@Accept			json
-//	@Param			id		path	string							true	"Workspace ID"
-//	@Param			request	body	proto.FileTrackerReadRequest	true	"File tracker read request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/filetracker/read [post]
 func (c *controllerV1) handlePostWorkspaceFileTrackerRead(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -826,18 +607,6 @@ func (c *controllerV1) handlePostWorkspaceFileTrackerRead(w http.ResponseWriter,
 	w.WriteHeader(http.StatusOK)
 }
 
-// handleGetWorkspaceFileTrackerLastRead returns the last read time for a file.
-//
-//	@Summary		Get last read time for file
-//	@Tags			filetracker
-//	@Produce		json
-//	@Param			id			path		string	true	"Workspace ID"
-//	@Param			session_id	query		string	false	"Session ID"
-//	@Param			path		query		string	true	"File path"
-//	@Success		200			{object}	object
-//	@Failure		404			{object}	proto.Error
-//	@Failure		500			{object}	proto.Error
-//	@Router			/workspaces/{id}/filetracker/lastread [get]
 func (c *controllerV1) handleGetWorkspaceFileTrackerLastRead(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.URL.Query().Get("session_id")
@@ -871,19 +640,6 @@ func (c *controllerV1) handleGetWorkspaceAgent(w http.ResponseWriter, r *http.Re
 	jsonEncode(w, info)
 }
 
-// handlePostWorkspaceAgent sends a message to the agent.
-//
-//	@Summary		Send message to agent
-//	@Tags			agent
-//	@Accept			json
-//	@Param			id		path	string				true	"Workspace ID"
-//	@Param			request	body	proto.AgentMessage	true	"Agent message"
-//	@Success		202
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		409	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/agent [post]
 func (c *controllerV1) handlePostWorkspaceAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -909,15 +665,6 @@ func (c *controllerV1) handlePostWorkspaceAgent(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// handlePostWorkspaceAgentInit initializes the agent for a workspace.
-//
-//	@Summary		Initialize agent
-//	@Tags			agent
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/agent/init [post]
 func (c *controllerV1) handlePostWorkspaceAgentInit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := c.backend.InitAgent(r.Context(), id); err != nil {
@@ -927,15 +674,6 @@ func (c *controllerV1) handlePostWorkspaceAgentInit(w http.ResponseWriter, r *ht
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceAgentUpdate updates the agent for a workspace.
-//
-//	@Summary		Update agent
-//	@Tags			agent
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/agent/update [post]
 func (c *controllerV1) handlePostWorkspaceAgentUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := c.backend.UpdateAgent(r.Context(), id); err != nil {
@@ -945,17 +683,6 @@ func (c *controllerV1) handlePostWorkspaceAgentUpdate(w http.ResponseWriter, r *
 	w.WriteHeader(http.StatusOK)
 }
 
-// handleGetWorkspaceAgentSession returns a specific agent session.
-//
-//	@Summary		Get agent session
-//	@Tags			agent
-//	@Produce		json
-//	@Param			id	path		string				true	"Workspace ID"
-//	@Param			sid	path		string				true	"Session ID"
-//	@Success		200	{object}	proto.AgentSession
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/agent/sessions/{sid} [get]
 func (c *controllerV1) handleGetWorkspaceAgentSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -967,16 +694,6 @@ func (c *controllerV1) handleGetWorkspaceAgentSession(w http.ResponseWriter, r *
 	jsonEncode(w, agentSession)
 }
 
-// handlePostWorkspaceAgentSessionCancel cancels a running agent session.
-//
-//	@Summary		Cancel agent session
-//	@Tags			agent
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Param			sid	path	string	true	"Session ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/agent/sessions/{sid}/cancel [post]
 func (c *controllerV1) handlePostWorkspaceAgentSessionCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -987,17 +704,6 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionCancel(w http.ResponseWrit
 	w.WriteHeader(http.StatusOK)
 }
 
-// handleGetWorkspaceAgentSessionPromptQueued returns whether a queued prompt exists.
-//
-//	@Summary		Get queued prompt status
-//	@Tags			agent
-//	@Produce		json
-//	@Param			id	path		string	true	"Workspace ID"
-//	@Param			sid	path		string	true	"Session ID"
-//	@Success		200	{object}	object
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/agent/sessions/{sid}/prompts/queued [get]
 func (c *controllerV1) handleGetWorkspaceAgentSessionPromptQueued(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -1009,16 +715,6 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionPromptQueued(w http.Respons
 	jsonEncode(w, queued)
 }
 
-// handlePostWorkspaceAgentSessionPromptClear clears the prompt queue for a session.
-//
-//	@Summary		Clear prompt queue
-//	@Tags			agent
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Param			sid	path	string	true	"Session ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/agent/sessions/{sid}/prompts/clear [post]
 func (c *controllerV1) handlePostWorkspaceAgentSessionPromptClear(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -1029,16 +725,6 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionPromptClear(w http.Respons
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceAgentSessionSummarize summarizes a session.
-//
-//	@Summary		Summarize session
-//	@Tags			agent
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Param			sid	path	string	true	"Session ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/agent/sessions/{sid}/summarize [post]
 func (c *controllerV1) handlePostWorkspaceAgentSessionSummarize(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -1049,30 +735,9 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionSummarize(w http.ResponseW
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceAgentSessionUndo rolls back an agent turn.
-//
-// The body is optional: `{"anchor": "<userMessageId>"}` rolls back that turn
-// and every turn after it, while an absent/empty anchor rolls back only the
-// most recent turn (what the TUI does).
-//
-//	@Summary		Undo previous turn
-//	@Tags			agent
-//	@Accept			json
-//	@Param			id		path	string				true	"Workspace ID"
-//	@Param			sid		path	string				true	"Session ID"
-//	@Param			request	body	proto.UndoRequest	false	"Turn anchor"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/agent/sessions/{sid}/undo [post]
 func (c *controllerV1) handlePostWorkspaceAgentSessionUndo(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	// Body is optional so a body-less client (the TUI) keeps the old
-	// single-turn behaviour. A real decode error is rejected instead of being
-	// ignored: silently falling back to the latest turn would roll back the
-	// wrong turn when a client meant to undo an earlier one.
 	var req proto.UndoRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		c.server.logError(r, "Failed to decode request", "error", err)
@@ -1086,20 +751,6 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionUndo(w http.ResponseWriter
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceAgentSessionShell runs a shell command in the workspace.
-//
-//	@Summary		Run shell command
-//	@Tags			agent
-//	@Accept			json
-//	@Produce		json
-//	@Param			id		path		string						true	"Workspace ID"
-//	@Param			sid		path		string						true	"Session ID"
-//	@Param			request	body		proto.ShellCommandRequest	true	"Shell command"
-//	@Success		200		{object}	proto.ShellCommandResponse
-//	@Failure		400		{object}	proto.Error
-//	@Failure		404		{object}	proto.Error
-//	@Failure		500		{object}	proto.Error
-//	@Router			/workspaces/{id}/agent/sessions/{sid}/shell [post]
 func (c *controllerV1) handlePostWorkspaceAgentSessionShell(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -1120,17 +771,6 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionShell(w http.ResponseWrite
 	jsonEncode(w, resp)
 }
 
-// handleGetWorkspaceAgentSessionPromptList returns the list of queued prompts.
-//
-//	@Summary		List queued prompts
-//	@Tags			agent
-//	@Produce		json
-//	@Param			id	path		string		true	"Workspace ID"
-//	@Param			sid	path		string		true	"Session ID"
-//	@Success		200	{array}		string
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/agent/sessions/{sid}/prompts/list [get]
 func (c *controllerV1) handleGetWorkspaceAgentSessionPromptList(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -1142,18 +782,6 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionPromptList(w http.ResponseW
 	jsonEncode(w, prompts)
 }
 
-// handlePostWorkspacePermissionsGrant grants a permission request.
-//
-//	@Summary		Grant permission
-//	@Tags			permissions
-//	@Accept			json
-//	@Param			id		path	string				true	"Workspace ID"
-//	@Param			request	body	proto.PermissionGrant	true	"Permission grant"
-//	@Success		200	{object}	proto.PermissionGrantResponse
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/permissions/grant [post]
 func (c *controllerV1) handlePostWorkspacePermissionsGrant(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -1172,16 +800,6 @@ func (c *controllerV1) handlePostWorkspacePermissionsGrant(w http.ResponseWriter
 	jsonEncode(w, proto.PermissionGrantResponse{Resolved: resolved})
 }
 
-// handleError maps backend errors to HTTP status codes and writes the
-// JSON error response.
-//
-// Runtime cancellation of an agent run no longer reaches here for the
-// agent-prompt path: SendMessage is fire-and-forget (the handler returns
-// 202 before the run starts) and Backend.runAgent swallows
-// context.Canceled, surfacing the FinishReasonCanceled marker to SSE
-// subscribers instead. The remaining callers pass synchronous backend
-// errors, so context.Canceled gets no special case and would fall through
-// to the default 500 like any other unexpected error.
 func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusInternalServerError
 	switch {

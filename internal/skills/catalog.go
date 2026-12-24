@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// SourceType describes where a visible skill comes from.
 type SourceType string
 
 const (
@@ -17,7 +16,6 @@ const (
 	SourceProject SourceType = "project"
 )
 
-// CatalogEntry describes an effective visible skill for frontend display.
 type CatalogEntry struct {
 	ID            string     `json:"id"`
 	Name          string     `json:"name"`
@@ -27,8 +25,6 @@ type CatalogEntry struct {
 	UserInvocable bool       `json:"user_invocable"`
 }
 
-// SkillReadResult holds metadata about a skill returned alongside its
-// content.
 type SkillReadResult struct {
 	Name        string     `json:"name"`
 	Description string     `json:"description"`
@@ -36,14 +32,8 @@ type SkillReadResult struct {
 	Builtin     bool       `json:"builtin"`
 }
 
-// ErrSkillNotFound is returned when a skill ID is not part of the
-// effective visible skill set.
 var ErrSkillNotFound = errors.New("skill not found")
 
-// Catalog builds a slice of CatalogEntry values from pre-discovered
-// skills. The skillPaths and workingDir parameters are used only for
-// labelling (system / user / project); pass nil/empty when labels are
-// not needed.
 func Catalog(active []*Skill, skillPaths []string, workingDir string) []CatalogEntry {
 	entries := make([]CatalogEntry, 0, len(active))
 	for _, skill := range active {
@@ -60,8 +50,6 @@ func Catalog(active []*Skill, skillPaths []string, workingDir string) []CatalogE
 	return entries
 }
 
-// FindEffective returns the named skill from the given active skill
-// set.
 func FindEffective(active []*Skill, skillID string) (*Skill, error) {
 	for _, skill := range active {
 		if skill.SkillFilePath == skillID {
@@ -71,8 +59,6 @@ func FindEffective(active []*Skill, skillID string) (*Skill, error) {
 	return nil, fmt.Errorf("%w: %s", ErrSkillNotFound, skillID)
 }
 
-// ReadContent reads the contents of a visible skill by ID and returns
-// the raw bytes along with metadata about the skill.
 func ReadContent(active []*Skill, skillPaths []string, workingDir string, skillID string) ([]byte, SkillReadResult, error) {
 	skill, err := FindEffective(active, skillID)
 	if err != nil {

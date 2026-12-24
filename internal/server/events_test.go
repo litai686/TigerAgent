@@ -50,9 +50,6 @@ func TestMessageToProtoToolResult(t *testing.T) {
 	require.False(t, tr.IsError)
 }
 
-// A decision result must survive messageToProto and the JSON round trip: the
-// desktop only sees the wire payload, so a dropped part makes the client
-// report "no valid decision result" even though the turn succeeded.
 func TestMessageToProtoDecision(t *testing.T) {
 	t.Parallel()
 
@@ -93,7 +90,6 @@ func TestMessageToProtoDecision(t *testing.T) {
 	require.NotNil(t, dc.Score)
 	require.Equal(t, 8.25, *dc.Score)
 
-	// Wire shape: the part must be serialisable with its type tag.
 	raw, err := json.Marshal(got)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"type":"decision"`)
@@ -104,9 +100,6 @@ func TestMessageToProtoDecision(t *testing.T) {
 	require.IsType(t, proto.DecisionContent{}, back.Parts[0])
 }
 
-// TestSkillsEventToProto_RoundTrip verifies that a pubsub.Event[skills.Event]
-// can be wrapped, marshaled, and unmarshaled back through the SSE
-// envelope without losing state values or error messages.
 func TestSkillsEventToProto_RoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -139,12 +132,6 @@ func TestSkillsEventToProto_RoundTrip(t *testing.T) {
 	require.Equal(t, "bad frontmatter", decoded.Payload.States[1].Error)
 }
 
-// TestRunCompleteToProto_RoundTrip verifies that the authoritative
-// per-run completion event survives the SSE envelope conversion with
-// all reconciliation fields intact. SessionID, MessageID, and Text
-// are what non-interactive clients rely on to
-// terminate the run loop and guarantee final text on stdout when
-// message events arrive out of order.
 func TestRunCompleteToProto_RoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -177,11 +164,6 @@ func TestRunCompleteToProto_RoundTrip(t *testing.T) {
 	require.False(t, decoded.Payload.Cancelled)
 }
 
-// TestAgentErrorToProto_PreservesRunID verifies that an async agent
-// error notification carries its originating RunID (and SessionID)
-// through the SSE envelope. Without these correlators, non-interactive clients
-// cannot tell whether an error event belongs to their own run and
-// would abort on any unrelated workspace failure.
 func TestAgentErrorToProto_PreservesRunID(t *testing.T) {
 	t.Parallel()
 
@@ -209,10 +191,6 @@ func TestAgentErrorToProto_PreservesRunID(t *testing.T) {
 	require.Equal(t, "boom", decoded.Payload.Error.Error())
 }
 
-// TestRunCompleteToProto_Error verifies that error- and cancel-shaped
-// RunComplete events round-trip cleanly so clients can distinguish
-// "agent failed" (returns non-zero from a non-interactive client) from "agent
-// cancelled by user" (clean exit).
 func TestRunCompleteToProto_Error(t *testing.T) {
 	t.Parallel()
 
@@ -235,10 +213,6 @@ func TestRunCompleteToProto_Error(t *testing.T) {
 	require.True(t, decoded.Payload.Cancelled)
 }
 
-// TestRunCompleteToProto_EmptyOutput verifies that the empty-output flag
-// set on a normally-ended but output-less run survives the SSE envelope,
-// so interactive clients can tell the user "the model produced nothing"
-// instead of treating the turn as a silent success.
 func TestRunCompleteToProto_EmptyOutput(t *testing.T) {
 	t.Parallel()
 
@@ -263,16 +237,11 @@ func TestRunCompleteToProto_EmptyOutput(t *testing.T) {
 	require.True(t, decoded.Payload.EmptyOutput,
 		"EmptyOutput must survive the SSE envelope so clients can surface it")
 
-	// Error/cancel-shaped completions must never carry the flag.
 	raw, err := json.Marshal(decoded.Payload)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"empty_output":true`)
 }
 
-// TestRunCompleteToProto_IncompleteTodos verifies that the leftover todo count
-// set when a turn ends with unfinished task-list items survives the SSE
-// envelope, so the desktop can warn instead of letting the final message
-// ("all done") contradict the todo panel (0/N).
 func TestRunCompleteToProto_IncompleteTodos(t *testing.T) {
 	t.Parallel()
 
@@ -300,9 +269,6 @@ func TestRunCompleteToProto_IncompleteTodos(t *testing.T) {
 	require.Contains(t, string(raw), `"incomplete_todos":4`)
 }
 
-// TestAgentThinkingToProto verifies that a "still thinking" notification
-// maps to the SSE agent_event with its progress hint preserved, so the
-// UI can reassure the user during long silent reasoning phases.
 func TestAgentThinkingToProto(t *testing.T) {
 	t.Parallel()
 
@@ -329,16 +295,12 @@ func TestAgentThinkingToProto(t *testing.T) {
 	require.Nil(t, decoded.Payload.Error)
 }
 
-// TestSessionFromProtoKeepsWireFields guards the PUT /sessions decode path:
-// the request body is proto.Session (snake_case json tags) while
-// session.Session has no tags at all, so a direct decode drops every
-// multi-word field and the following save writes those zeros back.
 func TestSessionFromProtoKeepsWireFields(t *testing.T) {
 	var wire proto.Session
 	raw := []byte(`{"id":"s1","prompt_tokens":11,"completion_tokens":22,"summary_message_id":"m9","cost":0.5,"todos":[{"content":"t","status":"pending","active_form":"doing t"}]}`)
 	require.NoError(t, json.Unmarshal(raw, &wire))
 
-	got := sessionFromProto(wire)
+	got := proto.SessionFromProto(wire)
 	require.Equal(t, "s1", got.ID)
 	require.EqualValues(t, 11, got.PromptTokens)
 	require.EqualValues(t, 22, got.CompletionTokens)
@@ -348,4 +310,3 @@ func TestSessionFromProtoKeepsWireFields(t *testing.T) {
 	require.Equal(t, "t", got.Todos[0].Content)
 	require.Equal(t, "pending", string(got.Todos[0].Status))
 }
-

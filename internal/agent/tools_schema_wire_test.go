@@ -9,11 +9,6 @@ import (
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
 )
 
-// TestToolSchemaWireFormat verifies that tool definitions sent to the model
-// use the standard OpenAI shape {"type":"object","properties":{...},
-// "required":[...]}. Without "required", weak local models emit empty
-// arguments, surfacing as "file_path is required" / "missing command" /
-// "prompt is required".
 func TestToolSchemaWireFormat(t *testing.T) {
 	tool := fantasy.NewAgentTool(
 		"view",
@@ -68,8 +63,6 @@ func TestToolSchemaWireFormat(t *testing.T) {
 	t.Logf("wire parameters: %s", string(tools[0].InputSchema))
 }
 
-// stubTool implements fantasy.AgentTool with a fixed ToolInfo so the wire
-// format can be exercised without a real tool implementation.
 type stubTool struct {
 	info fantasy.ToolInfo
 	opts fantasy.ProviderOptions
@@ -85,12 +78,6 @@ func (s *stubTool) ProviderOptions() fantasy.ProviderOptions { return s.opts }
 
 func (s *stubTool) SetProviderOptions(opts fantasy.ProviderOptions) { s.opts = opts }
 
-// TestToolSchemaWireKeepsProvidedSchema locks the fix for MCP tools: a tool
-// that brings its own complete schema must have that schema sent unchanged.
-// Rebuilding it from "properties" alone used to drop "$defs" (leaving every
-// "$ref" dangling, which strict upstreams reject for the whole request),
-// root-level "allOf"/"anyOf" (leaving the tool with no arguments at all) and
-// "additionalProperties".
 func TestToolSchemaWireKeepsProvidedSchema(t *testing.T) {
 	schema := map[string]any{
 		"type":                 "object",
@@ -143,8 +130,6 @@ func TestToolSchemaWireKeepsProvidedSchema(t *testing.T) {
 	}
 }
 
-// TestToolSchemaWireOmitsDefinitionsWhenUnset keeps the previous wire shape for
-// the tools that build their schema from Parameters instead of providing one.
 func TestToolSchemaWireOmitsDefinitionsWhenUnset(t *testing.T) {
 	tool := &stubTool{info: fantasy.ToolInfo{
 		Name:        "view",

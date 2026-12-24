@@ -14,12 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestStress_TenSessions drives ten concurrent "sessions" through the
-// background shell manager the way parallel agent sessions do, and checks the
-// updated quota/lifecycle behavior end to end. It is tag-gated because it
-// spawns >100 shells and is meant to be run manually:
-//
-//	go test -tags stress ./internal/shell/ -run TestStress_TenSessions -race -count=1 -v
 func TestStress_TenSessions(t *testing.T) {
 	const sessions = 10
 
@@ -31,8 +25,6 @@ func TestStress_TenSessions(t *testing.T) {
 		manager.KillAll(ctx)
 	})
 
-	// Phase 1: each session runs 10 quick jobs sequentially. That leaves 100
-	// finished jobs behind, which used to exhaust the 50-slot registry.
 	t.Run("100 finished jobs do not block new work", func(t *testing.T) {
 		errs := make(chan error, sessions*10)
 		var wg sync.WaitGroup
@@ -62,9 +54,6 @@ func TestStress_TenSessions(t *testing.T) {
 		require.LessOrEqual(t, manager.finished.Len(), MaxFinishedJobs)
 	})
 
-	// Phase 2: ten sessions run 4 long jobs each (40 running, under the cap),
-	// then we fill to exactly MaxBackgroundJobs and verify the cap still
-	// rejects the 51st job and frees a slot after kill.
 	t.Run("cap counts running jobs only", func(t *testing.T) {
 		errs := make(chan error, 64)
 		var started atomic.Int64
@@ -84,7 +73,6 @@ func TestStress_TenSessions(t *testing.T) {
 		require.Eventually(t, func() bool { return started.Load() == sessions*4 }, 10*time.Second, 10*time.Millisecond,
 			"all ten sessions must be able to start their long jobs")
 
-		// Fill to the cap while the sessions above are already running.
 		var fillers []string
 		for manager.RunningCount() < MaxBackgroundJobs {
 			bs, err := manager.Start(t.Context(), "stress-filler", workingDir, nil, "sleep 30", "")
@@ -117,8 +105,6 @@ func TestStress_TenSessions(t *testing.T) {
 		require.Equal(t, 0, manager.RunningCount())
 	})
 
-	// Phase 3: hammer Get while jobs complete; the running→finished transfer
-	// must never expose a missing job.
 	t.Run("Get never misses a completing job", func(t *testing.T) {
 		var misses atomic.Int64
 		var wg sync.WaitGroup
@@ -156,7 +142,6 @@ func TestStress_TenSessions(t *testing.T) {
 		require.Zero(t, misses.Load(), "Get observed a gap between running and finished")
 	})
 
-	// Phase 4: deleting one session kills only its jobs.
 	t.Run("KillSession is scoped", func(t *testing.T) {
 		var a, b []*BackgroundShell
 		for i := range 3 {
@@ -182,7 +167,6 @@ func TestStress_TenSessions(t *testing.T) {
 		}
 	})
 
-	// The error message must point at this session's killable IDs.
 	t.Run("limit error lists session job IDs", func(t *testing.T) {
 		var ids []string
 		for manager.RunningCount() < MaxBackgroundJobs {

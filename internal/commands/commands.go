@@ -22,7 +22,6 @@ const (
 	projectCommandPrefix = "project:"
 )
 
-// Argument represents a command argument with its metadata.
 type Argument struct {
 	ID          string
 	Title       string
@@ -30,7 +29,6 @@ type Argument struct {
 	Required    bool
 }
 
-// MCPPrompt represents a custom command loaded from an MCP server.
 type MCPPrompt struct {
 	ID          string
 	Title       string
@@ -40,14 +38,12 @@ type MCPPrompt struct {
 	Arguments   []Argument
 }
 
-// CustomCommand represents a user-defined custom command loaded from markdown files.
 type CustomCommand struct {
 	ID        string
 	Name      string
 	Content   string
 	Arguments []Argument
-	// Skill is set when this command represents a user-invocable skill
-	Skill *skills.Skill
+	Skill     *skills.Skill
 }
 
 type commandSource struct {
@@ -55,14 +51,10 @@ type commandSource struct {
 	prefix string
 }
 
-// LoadCustomCommands loads custom commands from multiple sources including
-// XDG config directory, home directory, and project directory.
 func LoadCustomCommands(cfg *config.Config) ([]CustomCommand, error) {
 	return loadAll(buildCommandSources(cfg))
 }
 
-// FromSkillCatalog converts user-invocable catalog entries into custom
-// command entries for the command palette.
 func FromSkillCatalog(entries []skills.CatalogEntry) []CustomCommand {
 	commands := make([]CustomCommand, 0, len(entries))
 	for _, entry := range entries {
@@ -86,7 +78,6 @@ func FromSkillCatalog(entries []skills.CatalogEntry) []CustomCommand {
 	return commands
 }
 
-// LoadMCPPrompts loads custom commands from available MCP servers.
 func LoadMCPPrompts() ([]MCPPrompt, error) {
 	var commands []MCPPrompt
 	for mcpName, prompts := range mcp.Prompts() {
@@ -161,7 +152,7 @@ func loadFromSource(source commandSource) ([]CustomCommand, error) {
 
 		cmd, err := loadCommand(path, source.path, source.prefix)
 		if err != nil {
-			return nil // Skip invalid files
+			return nil
 		}
 
 		commands = append(commands, cmd)
@@ -200,7 +191,6 @@ func extractArgNames(content string) []Argument {
 		arg := match[1]
 		if !seen[arg] {
 			seen[arg] = true
-			// for normal custom commands, all args are required
 			args = append(args, Argument{ID: arg, Title: arg, Required: true})
 		}
 	}
@@ -212,7 +202,6 @@ func buildCommandID(path, baseDir, prefix string) string {
 	relPath, _ := filepath.Rel(baseDir, path)
 	parts := strings.Split(relPath, string(filepath.Separator))
 
-	// Remove .md extension from last part
 	if len(parts) > 0 {
 		lastIdx := len(parts) - 1
 		parts[lastIdx] = strings.TrimSuffix(parts[lastIdx], filepath.Ext(parts[lastIdx]))
@@ -226,8 +215,6 @@ func isMarkdownFile(name string) bool {
 }
 
 func GetMCPPrompt(cfg *config.ConfigStore, clientID, promptID string, args map[string]string) (string, error) {
-	// Create a context with timeout since tea.Cmd doesn't support context passing.
-	// The MCP client has its own timeout, but this provides an additional safeguard.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

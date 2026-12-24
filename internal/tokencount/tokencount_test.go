@@ -9,7 +9,6 @@ import (
 )
 
 func TestCountMatchesPreviousEstimatorForASCII(t *testing.T) {
-	// The old estimator was (len+3)/4; ASCII text must not change behaviour.
 	require.Equal(t, int64(0), Count(""))
 	require.Equal(t, int64(1), Count("a"))
 	require.Equal(t, int64(3), Count("abcdefghij"))
@@ -18,7 +17,6 @@ func TestCountMatchesPreviousEstimatorForASCII(t *testing.T) {
 func TestCountCJKWideRuneIsOneToken(t *testing.T) {
 	require.Equal(t, int64(2), Count("压缩"))
 	require.Equal(t, int64(7), Count("压缩上下文机制"))
-	// Mixed: "ab" is one token (2 ASCII bytes), the CJK rune is one token.
 	require.Equal(t, int64(2), Count("ab中"))
 }
 
@@ -37,7 +35,7 @@ func TestTruncateNoLimit(t *testing.T) {
 
 func TestTruncateKeepTail(t *testing.T) {
 	s := "abcdefghij"
-	got := TruncateKeepTail(s, 2) // 2 tokens = 8 ASCII bytes
+	got := TruncateKeepTail(s, 2)
 	require.Equal(t, "cdefghij", got)
 
 	cjk := "早期内容后期内容"

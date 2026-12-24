@@ -12,9 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// retrySleep is the interval between non-blocking flock retries in the
-// blocking File path. Small enough that contention resolution feels
-// snappy; large enough that we don't burn a CPU spinning.
 const retrySleep = 100 * time.Millisecond
 
 func lockFile(ctx context.Context, f *os.File) (func(), error) {

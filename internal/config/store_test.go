@@ -143,7 +143,7 @@ func TestConfigStaleness_CleanImmediatelyAfterSnapshot(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	result := store.ConfigStaleness()
 	require.False(t, result.Dirty)
@@ -164,10 +164,9 @@ func TestConfigStaleness_DetectsFileContentChange(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
-	// Modify the file
-	time.Sleep(10 * time.Millisecond) // Ensure different mtime
+	time.Sleep(10 * time.Millisecond)
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"debug": true}`), 0o600))
 
 	result := store.ConfigStaleness()
@@ -189,9 +188,8 @@ func TestConfigStaleness_DetectsFileDeletion(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
-	// Delete the file
 	require.NoError(t, os.Remove(configPath))
 
 	result := store.ConfigStaleness()
@@ -211,7 +209,7 @@ func TestConfigStaleness_DetectsNewFile(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Now create the file
 	time.Sleep(10 * time.Millisecond)
@@ -231,7 +229,6 @@ func TestConfigStaleness_SortedOutput(t *testing.T) {
 	pathB := filepath.Join(dir, "b.json")
 	pathC := filepath.Join(dir, "c.json")
 
-	// Create all files
 	for _, p := range []string{pathA, pathB, pathC} {
 		require.NoError(t, os.WriteFile(p, []byte(`{}`), 0o600))
 	}
@@ -240,10 +237,8 @@ func TestConfigStaleness_SortedOutput(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: pathA,
 	}
-	// Add in reverse order to test sorting
-	store.captureStalenessSnapshot([]string{pathC, pathA, pathB})
+	store.CaptureStalenessSnapshot([]string{pathC, pathA, pathB})
 
-	// Modify all files
 	time.Sleep(10 * time.Millisecond)
 	for _, p := range []string{pathA, pathB, pathC} {
 		require.NoError(t, os.WriteFile(p, []byte(`{"changed": true}`), 0o600))
@@ -251,7 +246,6 @@ func TestConfigStaleness_SortedOutput(t *testing.T) {
 
 	result := store.ConfigStaleness()
 	require.True(t, result.Dirty)
-	// Should be sorted alphabetically
 	require.Equal(t, []string{pathA, pathB, pathC}, result.Changed)
 }
 
@@ -268,7 +262,7 @@ func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Modify the file
 	time.Sleep(10 * time.Millisecond)
@@ -314,19 +308,15 @@ func TestReloadFromDisk_UsesNewConfigValues(t *testing.T) {
 	}`
 	require.NoError(t, os.WriteFile(configPath, []byte(initialConfig), 0o600))
 
-	// Load initial config properly
 	store, err := Load(dir, dir, false)
 	require.NoError(t, err)
 
-	// Set globalDataPath for the test (Load doesn't set this directly)
 	store.globalDataPath = configPath
 	store.CaptureStalenessSnapshot([]string{configPath})
 
-	// Verify initial model
 	require.Equal(t, "openai", store.config.ActiveModel.Provider)
 	require.Equal(t, "gpt-4", store.config.ActiveModel.Model)
 
-	// Modify config on disk to change model
 	updatedConfig := `{
 		"model": {"provider": "anthropic", "model": "claude-3"},
 		"providers": {
@@ -518,7 +508,6 @@ func TestConfigStore_SetConfigFields_concurrentInProcess(t *testing.T) {
 		require.NoError(t, <-errs)
 	}
 
-	// Verify all fields are present in the config file.
 	data, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 
@@ -553,7 +542,6 @@ func TestWriteConfigFields_RejectsEmptyFile(t *testing.T) {
 	err := store.writeConfigFields(ScopeGlobal, map[string]any{"model": "x"})
 	require.Error(t, err, "空文件必须拒绝写入，否则整份配置会被只剩单个字段的残片覆盖")
 
-	// 文件必须原样保留，绝不能被写成 {"model":"x"}
 	data, readErr := os.ReadFile(path)
 	require.NoError(t, readErr)
 	require.Empty(t, string(data), "写入失败时不得改动原文件")
@@ -601,15 +589,12 @@ func TestWriteConfigFields_PreservesFieldsAndReformats(t *testing.T) {
 	require.NoError(t, err)
 	out := string(data)
 
-	// 已有字段必须全部保留（历史上正是这些被覆盖掉的）
 	require.True(t, gjson.Get(out, "agent_proxy.enabled").Bool(), "agent_proxy 必须保留")
 	require.Equal(t, "Local", gjson.Get(out, "providers.local.name").String(), "providers.local 必须保留")
 	require.Equal(t, "m", gjson.Get(out, "model.model").String(), "model 必须保留")
 
-	// 新字段必须写入
 	require.Equal(t, "p2", gjson.Get(out, "recent_models.0.provider").String())
 
-	// 输出必须是 2 空格缩进的规整格式，不能再出现 sjson 的紧凑单行
 	require.Contains(t, out, "\n  \"recent_models\": [", "新写入的字段必须缩进")
 	require.NotContains(t, out, ",\"recent_models\":", "不得出现紧凑单行插入")
 }

@@ -11,10 +11,10 @@ func TestProxyFunc_LocalTargetsBypass(t *testing.T) {
 	pf := ProxyFunc()
 
 	bypass := []string{
-		"http://127.0.0.1:8080/v1/chat/completions", // 本地 llama-server
+		"http://127.0.0.1:8080/v1/chat/completions",
 		"http://localhost:11434/v1",
 		"http://mybox.localhost:8080/v1",
-		"http://192.168.1.10:8080/v1", // 局域网 GPU 机器
+		"http://192.168.1.10:8080/v1",
 		"http://10.0.0.5:8080/v1",
 		"http://172.16.3.2:8080/v1",
 		"http://[::1]:8080/v1",

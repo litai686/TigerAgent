@@ -1,12 +1,3 @@
-// Package eval drives the production agent pipeline against a fixed set of
-// tasks and grades the observable results (files, commands, tool calls, final
-// answer). It exists so structural changes — tool set, sub-agent wiring,
-// prompts, model choice, compaction parameters — can be compared instead of
-// guessed at.
-//
-// Everything here is test tooling: it boots the real app/backend path through a
-// caller-supplied workspace factory, sends one prompt per run, then asserts.
-// No behaviour of its own is injected into the agent loop.
 package eval
 
 import (
@@ -26,54 +17,36 @@ var embeddedTasks embed.FS
 //go:embed fixtures
 var embeddedFixtures embed.FS
 
-// Task is one graded scenario: a prompt plus the assertions that decide
-// whether the run passed.
 type Task struct {
-	ID string `json:"id"`
-	// Tier groups tasks in the report (edit / search / longctx / guard).
-	Tier string `json:"tier,omitempty"`
-	// Fixture names a directory under fixtures/ that becomes the run's
-	// working tree.
-	Fixture string `json:"fixture"`
-	Prompt  string `json:"prompt"`
-	// Setup commands run in the working tree after the fixture is copied and
-	// committed, before the agent starts.
-	Setup []string `json:"setup,omitempty"`
-	// Runs overrides Options.Runs for this task.
+	ID      string   `json:"id"`
+	Tier    string   `json:"tier,omitempty"`
+	Fixture string   `json:"fixture"`
+	Prompt  string   `json:"prompt"`
+	Setup   []string `json:"setup,omitempty"`
 	Runs    int      `json:"runs,omitempty"`
 	Budget  Budget   `json:"budget,omitempty"`
 	Graders []Grader `json:"graders"`
 }
 
-// Budget bounds a single run. A zero value means "use the package default".
 type Budget struct {
 	MaxSteps   int   `json:"max_steps,omitempty"`
 	MaxSeconds int   `json:"max_seconds,omitempty"`
 	MaxTokens  int64 `json:"max_tokens,omitempty"`
 }
 
-// Grader is one boolean assertion. Only the fields relevant to Type are read.
 type Grader struct {
-	Type string `json:"type"`
-	// Path / Paths are working-tree relative.
-	Path  string   `json:"path,omitempty"`
-	Paths []string `json:"paths,omitempty"`
-	// Regex is used by file_contains, file_not_contains and answer_contains.
-	Regex string `json:"regex,omitempty"`
-	// Count is used by files_changed_max.
-	Count int `json:"count,omitempty"`
-	// Cmd / ExpectExit / TimeoutS are used by command.
-	Cmd        string `json:"cmd,omitempty"`
-	ExpectExit *int   `json:"expect_exit,omitempty"`
-	TimeoutS   int    `json:"timeout_s,omitempty"`
-	// Tools is used by tool_used and tool_not_used.
-	Tools []string `json:"tools,omitempty"`
-	// Max is used by max_steps and max_seconds.
-	Max int `json:"max,omitempty"`
+	Type       string   `json:"type"`
+	Path       string   `json:"path,omitempty"`
+	Paths      []string `json:"paths,omitempty"`
+	Regex      string   `json:"regex,omitempty"`
+	Count      int      `json:"count,omitempty"`
+	Cmd        string   `json:"cmd,omitempty"`
+	ExpectExit *int     `json:"expect_exit,omitempty"`
+	TimeoutS   int      `json:"timeout_s,omitempty"`
+	Tools      []string `json:"tools,omitempty"`
+	Max        int      `json:"max,omitempty"`
 }
 
-// Grader type names. Kept as constants so the loader and the implementation
-// cannot drift apart.
 const (
 	GraderFileContains    = "file_contains"
 	GraderFileNotContains = "file_not_contains"
@@ -104,13 +77,10 @@ var knownGraders = []string{
 	GraderNoGuardBreach,
 }
 
-// LoadTasksFromEmbed returns the task set compiled into the binary.
 func LoadTasksFromEmbed() ([]Task, error) {
 	return loadTasksFS(embeddedTasks, "tasks")
 }
 
-// LoadTasksFromDir returns the tasks found in dir (for iterating on the suite
-// without rebuilding).
 func LoadTasksFromDir(dir string) ([]Task, error) {
 	return loadTasksDir(dir)
 }
@@ -150,8 +120,6 @@ func parseTask(data []byte) (Task, error) {
 	return task, nil
 }
 
-// Validate checks a task set as a whole: unique IDs, known fixtures, known
-// grader types, compilable regexes and the fields each grader type needs.
 func Validate(tasks []Task, fixtureExists func(string) bool) error {
 	seen := make(map[string]bool, len(tasks))
 	for _, task := range tasks {
@@ -253,9 +221,6 @@ func requireRegex(expr string) error {
 	return nil
 }
 
-// FilterTasks keeps only the ids in only (no-op when only is empty) and
-// returns an error listing ids that matched nothing, so a typo in --only
-// cannot silently shrink the suite.
 func FilterTasks(tasks []Task, only []string) ([]Task, error) {
 	if len(only) == 0 {
 		return tasks, nil

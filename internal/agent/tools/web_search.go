@@ -18,13 +18,7 @@ var webSearchDescriptionTpl = template.Must(
 		Parse(string(webSearchDescriptionTmpl)),
 )
 
-// NewWebSearchTool creates a web search tool. Searches go to a fixed
-// external endpoint (Bing), so — unlike fetch/download, which accept
-// arbitrary URLs — it does not request user permission. It is available to
-// both the main agent and sub-agents.
 func NewWebSearchTool(client *http.Client) fantasy.AgentTool {
-	// The default searcher is process-wide so session cookies, the bot-check
-	// cooldown, and the result cache survive tool rebuilds between runs.
 	searcher := defaultBingSearcher()
 	if client != nil {
 		searcher = newBingSearcher(client)

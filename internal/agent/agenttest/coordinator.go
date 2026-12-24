@@ -1,8 +1,3 @@
-// Package agenttest provides test-only constructors for wiring a real
-// production agent.Coordinator without booting a full app.App. It is
-// imported only from _test.go files (e.g. internal/backend integration
-// tests) and is never referenced by production code, so it is compiled
-// only under tests and never ships in the production binary or API.
 package agenttest
 
 import (
@@ -56,7 +51,6 @@ func NewCoordinator(
 	cfg.OverridePreferredModel(selected)
 	cfg.SetupAgents()
 
-	// Keep buildTools light: no sub-agent or agentic-fetch construction.
 	coderCfg := cfg.Config().Agents[config.AgentCoder]
 	coderCfg.AllowedTools = nil
 	cfg.Config().Agents[config.AgentCoder] = coderCfg

@@ -71,8 +71,6 @@ const createRail3Schema = `CREATE TABLE IF NOT EXISTS rail3_entries (
 	PRIMARY KEY (id, session_id)
 );`
 
-// NewSQLiteStore opens (creating if needed) rail3.db inside dir. An empty dir
-// returns an error so the caller can fall back to an in-memory manager.
 func NewSQLiteStore(dir string) (*SQLiteStore, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("context: empty data dir; use in-memory manager")
@@ -94,10 +92,6 @@ func NewSQLiteStore(dir string) (*SQLiteStore, error) {
 	return &SQLiteStore{db: db, path: path}, nil
 }
 
-// Save upserts one archived entry. It is best-effort and never blocks the
-// caller: a persistence failure is logged here (the EntryStore interface
-// returns nothing), so a flaky disk can never break a summarization step but
-// is still observable in the logs.
 func (s *SQLiteStore) Save(e Entry, vec []float32) {
 	var emb string
 	if len(vec) > 0 {
@@ -124,10 +118,6 @@ func (s *SQLiteStore) Save(e Entry, vec []float32) {
 	}
 }
 
-// LoadAll returns every persisted entry for a session, in chronological
-// (turn) order. An empty sessionID loads ALL sessions — used on manager start
-// to re-hydrate the in-memory index; Search filters by session at query time.
-// A missing or corrupt row is skipped, never fatal.
 func (s *SQLiteStore) LoadAll(sessionID string) []StoredEntry {
 	entries, err := s.LoadAllErr(sessionID)
 	if err != nil {
@@ -136,10 +126,6 @@ func (s *SQLiteStore) LoadAll(sessionID string) []StoredEntry {
 	return entries
 }
 
-// LoadAllErr is LoadAll with the query error surfaced instead of logged, so
-// the shared-index hydration can retry a transient failure instead of marking
-// the index permanently empty. rows.Err (a partial read) still yields the rows
-// read so far together with the error.
 func (s *SQLiteStore) LoadAllErr(sessionID string) ([]StoredEntry, error) {
 	var rows *sql.Rows
 	var err error
@@ -174,9 +160,6 @@ func (s *SQLiteStore) LoadAllErr(sessionID string) ([]StoredEntry, error) {
 	return out, nil
 }
 
-// LoadByTurns returns the archived entries matching the given #N indices of
-// one session. Rows are read in a single statement so an expand/range call
-// costs one query instead of a full-table rehydrate.
 func (s *SQLiteStore) LoadByTurns(sessionID string, turns []int) []StoredEntry {
 	if sessionID == "" || len(turns) == 0 {
 		return nil
@@ -215,16 +198,12 @@ func (s *SQLiteStore) LoadByTurns(sessionID string, turns []int) []StoredEntry {
 	return out
 }
 
-// Close releases the underlying database connection.
 func (s *SQLiteStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.db.Close()
 }
 
-// Delete removes every archived entry for a session. Best-effort at the call
-// site: errors are returned for logging, never fatal to the conversation
-// deletion that triggered the cascade.
 func (s *SQLiteStore) Delete(sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -235,10 +214,6 @@ func (s *SQLiteStore) Delete(sessionID string) error {
 	return nil
 }
 
-// PruneOrphans deletes archived entries whose session_id is absent from
-// validSessionIDs. It is the self-healing GC: run at startup (or periodically)
-// so orphans left by any accident are reclaimed. An empty validSessionIDs
-// keeps everything — a caller that passes nothing must not wipe the table.
 func (s *SQLiteStore) PruneOrphans(validSessionIDs []string) (int64, error) {
 	if len(validSessionIDs) == 0 {
 		return 0, nil
@@ -246,10 +221,6 @@ func (s *SQLiteStore) PruneOrphans(validSessionIDs []string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Collect the distinct session ids present in the archive, then delete
-	// per orphaned session. This keeps every statement's bind-variable count
-	// tiny regardless of how many sessions exist (a NOT IN (...) expansion
-	// would hit SQLite's variable limit for very large session counts).
 	rows, err := s.db.QueryContext(context.Background(),
 		`SELECT DISTINCT session_id FROM rail3_entries`)
 	if err != nil {
@@ -289,11 +260,6 @@ func (s *SQLiteStore) PruneOrphans(validSessionIDs []string) (int64, error) {
 	return total, nil
 }
 
-// PurgeSessionArchive deletes a session's Rail 3 archive straight from
-// rail3.db. It is the cascade counterpart invoked when a conversation is
-// deleted in the main DB. Best-effort: a missing data dir or unopenable store
-// is not an error (there is simply nothing to purge), while a real delete
-// failure is returned for logging.
 func PurgeSessionArchive(dataDir, sessionID string) error {
 	if dataDir == "" {
 		return nil
@@ -302,6 +268,6 @@ func PurgeSessionArchive(dataDir, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	defer store.Close() //nolint:errcheck
+	defer store.Close()
 	return store.Delete(sessionID)
 }

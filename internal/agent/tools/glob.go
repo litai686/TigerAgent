@@ -50,8 +50,6 @@ type GlobParams struct {
 	Sort    string `json:"sort,omitempty" description:"Result order: path (shortest paths first, default) or mtime (newest first)."`
 }
 
-// GlobResponseMetadata reports which backend answered and how the list was
-// ordered, so a capped list is never mistaken for a complete one.
 type GlobResponseMetadata struct {
 	NumberOfFiles int    `json:"number_of_files"`
 	Truncated     bool   `json:"truncated"`
@@ -76,15 +74,9 @@ func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
 
 			searchPath := cmp.Or(params.Path, workingDir)
 
-			// Bound the search so a huge or symlink-heavy root (e.g. $HOME
-			// or a module cache) fails cleanly instead of pinning the CPU
-			// and hanging the agent.
 			searchCtx, cancel := context.WithTimeout(ctx, cfg.GetTimeout())
 			defer cancel()
 
-			// Both orders need a wider candidate pool than the display cap: the
-			// walkers only emit the first N paths they see, so ordering inside
-			// that window is the best either backend can do.
 			pool := max(limit*5, limit)
 
 			files, capped, engine, err := globFilesWithEngine(searchCtx, params.Pattern, searchPath, pool)
@@ -127,11 +119,6 @@ func globFiles(ctx context.Context, pattern, searchPath string, limit int) ([]st
 }
 
 func globFilesWithEngine(ctx context.Context, pattern, searchPath string, limit int) ([]string, bool, string, error) {
-	// Scope the walk to the pattern's literal directory prefix. A pattern
-	// like "internal/agent/*.go" only needs to walk "internal/agent", so we
-	// start there instead of enumerating the entire tree and filtering.
-	// Patterns that begin with a wildcard (e.g. "**/foo.go") have no prefix
-	// and still walk from searchPath.
 	prefix, rest := filepathext.SplitGlobPrefix(pattern)
 	walkRoot := searchPath
 	walkPattern := pattern
@@ -173,9 +160,6 @@ func normalizeGlobSort(raw string) (string, error) {
 	}
 }
 
-// sortGlobFiles orders the candidate pool and applies the display cap. Only
-// the rg backend emits paths shortest-first, so the path order is re-applied
-// here instead of being trusted from the walker.
 func sortGlobFiles(files []string, sortBy string, limit int) []string {
 	if sortBy != globSortMTime {
 		sort.SliceStable(files, func(i, j int) bool {
@@ -221,15 +205,6 @@ func sortGlobFiles(files []string, sortBy string, limit int) []string {
 }
 
 func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
-	// Stream ripgrep's stdout instead of buffering the whole file list.
-	// Over a huge root (e.g. $HOME) the full --files listing can be
-	// hundreds of MB; reading it all at once and then sorting allocated
-	// gigabytes. We read incrementally and stop once we have a bounded
-	// pool of candidates.
-	//
-	// We collect more than `limit` so the shortest-path preference below
-	// still has something to choose from, but the pool is capped so memory
-	// stays small (a few thousand paths) no matter how large the tree is.
 	candidatePool := max(limit*20, 1000)
 
 	stdout, err := cmd.StdoutPipe()
@@ -257,22 +232,18 @@ func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 			}
 		}
 		if err != nil {
-			break // EOF or read error; drain handled by Wait below.
+			break
 		}
 		if len(matches) >= candidatePool {
-			// Enough candidates; stop reading and let the process be
-			// killed by the command context / Wait. Draining the rest
-			// would just buffer paths we are going to discard.
 			break
 		}
 	}
 
-	// Close our end so ripgrep gets SIGPIPE and stops, then reap it.
 	_ = stdout.Close()
 	waitErr := cmd.Wait()
 	if waitErr != nil && len(matches) == 0 {
 		if ee, ok := waitErr.(*exec.ExitError); ok && ee.ExitCode() == 1 {
-			return nil, nil // No matches.
+			return nil, nil
 		}
 		return nil, fmt.Errorf("ripgrep: %w\n%s", waitErr, stderr.String())
 	}

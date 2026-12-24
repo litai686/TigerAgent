@@ -44,11 +44,6 @@ func newStreamTestAgent(t *testing.T) (*sessionAgent, fakeEnv) {
 	return sa, env
 }
 
-// TestCancel_ActiveAndAcceptedFiresBothBranches covers the case where a
-// session is actively running (activeRequests set) AND a follow-up has
-// been accepted (acceptedRuns > 0). A single Cancel must fire both: it
-// invokes the active cancel func and records a pending cancel for the
-// accepted follow-up.
 func TestCancel_ActiveAndAcceptedFiresBothBranches(t *testing.T) {
 	t.Parallel()
 	sa, _ := newCancelTestAgent(t)
@@ -66,11 +61,6 @@ func TestCancel_ActiveAndAcceptedFiresBothBranches(t *testing.T) {
 	require.True(t, sa.hasPendingCancel(sid), "accepted follow-up must record a pending cancel")
 }
 
-// TestRun_BusyWithPendingCancelTakesCancelOnEntry covers the busy-queue
-// branch consulting pendingCancels: when the session is busy AND a
-// cancel has been recorded for an accepted follow-up, Run must take the
-// cancel-on-entry path (persist a canceled turn) instead of enqueueing
-// the call behind the active run.
 func TestRun_BusyWithPendingCancelTakesCancelOnEntry(t *testing.T) {
 	t.Parallel()
 	sa, env := newCancelTestAgent(t)
@@ -78,11 +68,9 @@ func TestRun_BusyWithPendingCancelTakesCancelOnEntry(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 
-	// Make the session look busy: an earlier prompt is active.
 	sa.activeRequests.Set(sess.ID, func() {})
 
 	accept := sa.BeginAccepted(sess.ID)
-	// A cancel arrives while this follow-up is accepted-but-not-active.
 	sa.Cancel(sess.ID)
 	require.True(t, sa.hasPendingCancel(sess.ID))
 
@@ -94,7 +82,6 @@ func TestRun_BusyWithPendingCancelTakesCancelOnEntry(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, result)
 
-	// The follow-up was canceled on entry, not enqueued.
 	require.Equal(t, 0, sa.QueuedPrompts(sess.ID),
 		"cancel-on-entry must not enqueue the follow-up behind the active run")
 	require.False(t, sa.hasPendingCancel(sess.ID), "pending cancel must be consumed")
@@ -108,10 +95,6 @@ func TestRun_BusyWithPendingCancelTakesCancelOnEntry(t *testing.T) {
 	assert.Equal(t, message.FinishReasonCanceled, msgs[1].FinishReason())
 }
 
-// TestRun_PrepareStepDrainSkipsQueuedOnPendingCancel verifies that the
-// queue drain inside PrepareStep skips queued follow-up prompts when a
-// cancel has been recorded for the session: the queued prompt must not
-// be folded into the active turn as an extra user message.
 func TestRun_PrepareStepDrainSkipsQueuedOnPendingCancel(t *testing.T) {
 	t.Parallel()
 	sa, env := newStreamTestAgent(t)
@@ -119,9 +102,7 @@ func TestRun_PrepareStepDrainSkipsQueuedOnPendingCancel(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 
-	// A follow-up prompt sits queued for the session.
 	sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "queued-followup"})
-	// A cancel was recorded for the session while it sat in the queue.
 	sa.cancelMark.Set(sess.ID, 1)
 
 	result, err := sa.Run(t.Context(), SessionAgentCall{
@@ -131,8 +112,6 @@ func TestRun_PrepareStepDrainSkipsQueuedOnPendingCancel(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	// Only the main prompt produced a user message; the queued
-	// follow-up was skipped, not folded into the turn.
 	msgs, err := env.messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)
 	var userMsgs []message.Message
@@ -144,14 +123,10 @@ func TestRun_PrepareStepDrainSkipsQueuedOnPendingCancel(t *testing.T) {
 	require.Len(t, userMsgs, 1, "queued follow-up must not create a user message")
 	assert.Equal(t, "main", userMsgs[0].Content().String())
 
-	// The queue was drained and the pending cancel consumed.
 	require.Equal(t, 0, sa.QueuedPrompts(sess.ID))
 	require.False(t, sa.hasPendingCancel(sess.ID))
 }
 
-// TestRun_NormalCompletionClearsStalePendingCancel verifies that a Run
-// which completes normally clears any stale pending-cancel entry for the
-// session, so it cannot catch a future run.
 func TestRun_NormalCompletionClearsStalePendingCancel(t *testing.T) {
 	t.Parallel()
 	sa, env := newStreamTestAgent(t)
@@ -159,7 +134,6 @@ func TestRun_NormalCompletionClearsStalePendingCancel(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 
-	// A stale cancel mark lingers (no queued work, no accepted run).
 	sa.cancelMark.Set(sess.ID, 1)
 
 	result, err := sa.Run(t.Context(), SessionAgentCall{
@@ -179,9 +153,6 @@ func TestRun_NormalCompletionClearsStalePendingCancel(t *testing.T) {
 	assert.Equal(t, message.FinishReasonEndTurn, msgs[1].FinishReason())
 }
 
-// newCancelTestAgentWithRunComplete builds a DB-backed sessionAgent wired
-// to a RunComplete broker so tests can observe the terminal event a
-// RunID-bearing caller (e.g. a non-interactive client) blocks on.
 func newCancelTestAgentWithRunComplete(t *testing.T) (*sessionAgent, fakeEnv, *pubsub.Broker[notify.RunComplete]) {
 	t.Helper()
 	env := testEnv(t)
@@ -195,13 +166,6 @@ func newCancelTestAgentWithRunComplete(t *testing.T) (*sessionAgent, fakeEnv, *p
 	return sa, env, broker
 }
 
-// TestRun_CancelOnEntryPublishesRunComplete covers the first review
-// finding: the cancel-on-entry path returned before the streaming defer
-// that publishes RunComplete was installed. A caller that dispatches a
-// run with a RunID and blocks on RunComplete (ignoring message events,
-// like a non-interactive client) would hang on an immediately-canceled accepted run.
-// The cancel-on-entry path must publish a terminal RunComplete carrying
-// the originating RunID.
 func TestRun_CancelOnEntryPublishesRunComplete(t *testing.T) {
 	t.Parallel()
 	sa, env, broker := newCancelTestAgentWithRunComplete(t)
@@ -214,7 +178,6 @@ func TestRun_CancelOnEntryPublishesRunComplete(t *testing.T) {
 	ch := broker.Subscribe(ctx)
 
 	accept := sa.BeginAccepted(sess.ID)
-	// A cancel arrives in the accepted-but-not-yet-active window.
 	sa.Cancel(sess.ID)
 	require.True(t, sa.hasPendingCancel(sess.ID))
 
@@ -239,11 +202,6 @@ func TestRun_CancelOnEntryPublishesRunComplete(t *testing.T) {
 	}
 }
 
-// TestCancel_TwoAcceptedBothObserveCancellation covers the second review
-// finding: a single cancel with two accepted-not-yet-active prompts must
-// cancel both. The cancel raises the session's high-water mark to the
-// latest accept sequence, so every prompt accepted-but-not-yet-active at
-// cancel time is covered and both take the cancel-on-entry path.
 func TestCancel_TwoAcceptedBothObserveCancellation(t *testing.T) {
 	t.Parallel()
 	sa, env := newCancelTestAgent(t)
@@ -251,19 +209,16 @@ func TestCancel_TwoAcceptedBothObserveCancellation(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 
-	// Two prompts are accepted-but-not-yet-active for the same session.
 	accept1 := sa.BeginAccepted(sess.ID)
 	accept2 := sa.BeginAccepted(sess.ID)
 	require.Equal(t, 2, sa.acceptedCount(sess.ID))
 
-	// A single cancel arrives before either becomes active.
 	sa.Cancel(sess.ID)
 	require.Equal(t, accept2.seq, sa.pendingCancelMark(sess.ID),
 		"one cancel must mark every currently-accepted prompt as canceled")
 	require.GreaterOrEqual(t, sa.pendingCancelMark(sess.ID), accept1.seq,
 		"the mark must cover the earlier accepted prompt too")
 
-	// Both prompts enter Run; each must take cancel-on-entry, not run.
 	r1, err := sa.Run(t.Context(), SessionAgentCall{
 		SessionID: sess.ID,
 		Prompt:    "first",
@@ -285,8 +240,6 @@ func TestCancel_TwoAcceptedBothObserveCancellation(t *testing.T) {
 	require.Equal(t, 0, sa.acceptedCount(sess.ID),
 		"both accept reservations must be released")
 
-	// Each canceled-on-entry turn writes a user + canceled assistant
-	// message, and neither prompt was enqueued to run normally.
 	require.Equal(t, 0, sa.QueuedPrompts(sess.ID),
 		"neither accepted prompt may be enqueued to run normally")
 	msgs, err := env.messages.List(t.Context(), sess.ID)
@@ -302,10 +255,6 @@ func TestCancel_TwoAcceptedBothObserveCancellation(t *testing.T) {
 	require.Equal(t, 2, canceled, "both turns must finish canceled")
 }
 
-// TestRun_IdleCancelDoesNotPoisonNextPrompt covers the idle-cancel
-// no-op guarantee end-to-end: an Escape on an idle session must not
-// record a pending cancel that leaks into the next accepted prompt, which
-// must run normally to completion.
 func TestRun_IdleCancelDoesNotPoisonNextPrompt(t *testing.T) {
 	t.Parallel()
 	sa, env := newStreamTestAgent(t)
@@ -313,12 +262,10 @@ func TestRun_IdleCancelDoesNotPoisonNextPrompt(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 
-	// Idle Escape: no accepted run, no active request.
 	sa.Cancel(sess.ID)
 	require.False(t, sa.hasPendingCancel(sess.ID),
 		"idle cancel must not record a pending cancel")
 
-	// The next accepted prompt must run normally, not cancel on entry.
 	accept := sa.BeginAccepted(sess.ID)
 	result, err := sa.Run(t.Context(), SessionAgentCall{
 		SessionID: sess.ID,
@@ -337,15 +284,6 @@ func TestRun_IdleCancelDoesNotPoisonNextPrompt(t *testing.T) {
 		"the prompt must finish normally, not canceled")
 }
 
-// TestCancel_AcceptedAfterCancelIsNotPoisoned is the regression test for
-// the reviewer's finding: a counted session-level pending cancel let a
-// prompt accepted after the cancel enter Run first and consume a unit
-// reserved for the earlier prompts. With a sequence high-water mark, a
-// single cancel covers exactly the prompts accepted-but-not-yet-active at
-// cancel time (A and B); a prompt accepted afterwards (C) gets a higher
-// sequence and must run normally without consuming A or B's cancellation.
-// C is run first to prove it neither cancels nor drains the mark, then A
-// and B are run and must both cancel on entry.
 func TestCancel_AcceptedAfterCancelIsNotPoisoned(t *testing.T) {
 	t.Parallel()
 	sa, env := newStreamTestAgent(t)
@@ -353,23 +291,18 @@ func TestCancel_AcceptedAfterCancelIsNotPoisoned(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 
-	// A and B are accepted-but-not-yet-active.
 	acceptA := sa.BeginAccepted(sess.ID)
 	acceptB := sa.BeginAccepted(sess.ID)
 
-	// One cancel arrives covering both A and B.
 	sa.Cancel(sess.ID)
 	require.True(t, sa.hasPendingCancel(sess.ID))
 	require.Equal(t, acceptB.seq, sa.pendingCancelMark(sess.ID),
 		"the mark must cover every prompt accepted before the cancel")
 
-	// C is accepted AFTER the cancel; its sequence is above the mark.
 	acceptC := sa.BeginAccepted(sess.ID)
 	require.Greater(t, acceptC.seq, sa.pendingCancelMark(sess.ID),
 		"a prompt accepted after the cancel must not be covered by the mark")
 
-	// Run C first. It must run normally to completion and must not
-	// consume or clear the cancellation reserved for A and B.
 	rc, err := sa.Run(t.Context(), SessionAgentCall{
 		SessionID: sess.ID,
 		Prompt:    "C",
@@ -380,8 +313,6 @@ func TestCancel_AcceptedAfterCancelIsNotPoisoned(t *testing.T) {
 	require.True(t, sa.hasPendingCancel(sess.ID),
 		"running C must not drain the cancellation reserved for A and B")
 
-	// Now A and B run. Both were accepted before the cancel and must
-	// take the cancel-on-entry path.
 	ra, err := sa.Run(t.Context(), SessionAgentCall{
 		SessionID: sess.ID,
 		Prompt:    "A",
@@ -404,7 +335,6 @@ func TestCancel_AcceptedAfterCancelIsNotPoisoned(t *testing.T) {
 	require.Equal(t, 0, sa.QueuedPrompts(sess.ID),
 		"neither A nor B may be enqueued to run normally")
 
-	// C produced a normal turn; A and B each produced a canceled turn.
 	msgs, err := env.messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)
 	require.Len(t, msgs, 6, "C normal + A canceled + B canceled = 3 user + 3 assistant")

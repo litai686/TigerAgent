@@ -12,18 +12,13 @@ func init() {
 	RegisterEnricher("ollama", &ollamaEnricher{})
 }
 
-// ollamaShowResponse mirrors the response from Ollama's POST /api/show
-// endpoint. Only the fields we care about are decoded.
 type ollamaShowResponse struct {
 	ModelInfo map[string]any `json:"model_info"`
 }
 
-// ollamaEnricher fetches model metadata from Ollama's /api/show
-// endpoint and populates context window on discovered models.
 type ollamaEnricher struct{}
 
 func (e *ollamaEnricher) EnrichModels(ctx context.Context, cfg Config, resolver Resolver, models []Model) ([]Model, error) {
-	// Collect indices that need enrichment.
 	var needEnrichment []int
 	for i := range models {
 		if models[i].ContextWindow == 0 {
@@ -35,7 +30,6 @@ func (e *ollamaEnricher) EnrichModels(ctx context.Context, cfg Config, resolver 
 		return models, nil
 	}
 
-	// Fetch metadata concurrently with bounded parallelism.
 	type result struct {
 		index         int
 		contextLength int64
@@ -43,7 +37,7 @@ func (e *ollamaEnricher) EnrichModels(ctx context.Context, cfg Config, resolver 
 
 	results := make([]result, len(needEnrichment))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 5) // Max 5 concurrent requests.
+	sem := make(chan struct{}, 5)
 
 	for ri, idx := range needEnrichment {
 		wg.Go(func() {
@@ -80,10 +74,6 @@ func (e *ollamaEnricher) EnrichModels(ctx context.Context, cfg Config, resolver 
 	return models, nil
 }
 
-// extractContextLength finds the context_length value in Ollama's
-// model_info map. The key is architecture-specific (e.g.
-// "llama.context_length", "qwen2.context_length"), so we scan for any
-// key ending in ".context_length".
 func extractContextLength(info map[string]any) int64 {
 	for k, v := range info {
 		if !strings.HasSuffix(k, ".context_length") {

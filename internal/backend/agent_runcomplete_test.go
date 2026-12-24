@@ -53,9 +53,6 @@ func (c *errorCoordinator) Model() agent.Model                                { 
 func (c *errorCoordinator) UpdateModels(context.Context) error                { return nil }
 func (c *errorCoordinator) GenerateTitle(context.Context, string, string)     {}
 
-// insertRunCompleteWorkspace installs a workspace backed by a real
-// app.App (so the runCompletions broker exists) with the given
-// coordinator and a workspace run context derived from base.
 func insertRunCompleteWorkspace(t *testing.T, b *Backend, base context.Context, coord agent.Coordinator) *Workspace {
 	t.Helper()
 	a := app.NewForTest(base)
@@ -77,13 +74,6 @@ func insertRunCompleteWorkspace(t *testing.T, b *Backend, base context.Context, 
 	return ws
 }
 
-// TestRunAgent_PreRunErrorPublishesTerminalRunComplete proves that an
-// error returned from RunAccepted before the coordinator could publish
-// its own terminal event (e.g. a readyWg or UpdateModels failure,
-// modeled here by a stub coordinator) still yields a reliable terminal
-// RunComplete for the run's RunID. Without it, a non-interactive caller
-// blocking on that RunID would hang because the lossy TypeAgentError
-// event is not a guaranteed terminal signal.
 func TestRunAgent_PreRunErrorPublishesTerminalRunComplete(t *testing.T) {
 	t.Parallel()
 	b, _ := newTestBackend(t)
@@ -110,10 +100,6 @@ func TestRunAgent_PreRunErrorPublishesTerminalRunComplete(t *testing.T) {
 	}
 }
 
-// TestRunAgent_NoFallbackWhenCoordinatorPublished ensures the fallback
-// is suppressed when the coordinator already emitted the run's
-// authoritative terminal RunComplete, so callers never observe a
-// duplicate terminal event for the same RunID.
 func TestRunAgent_NoFallbackWhenCoordinatorPublished(t *testing.T) {
 	t.Parallel()
 	b, _ := newTestBackend(t)
@@ -128,8 +114,6 @@ func TestRunAgent_NoFallbackWhenCoordinatorPublished(t *testing.T) {
 	err := b.SendMessage(ws.ID, proto.AgentMessage{SessionID: "S1", RunID: "run-1", Prompt: "hi"})
 	require.NoError(t, err)
 
-	// Wait for the dispatched run goroutine to return so any publish
-	// has already happened.
 	ws.runWG.Wait()
 
 	select {
@@ -139,11 +123,6 @@ func TestRunAgent_NoFallbackWhenCoordinatorPublished(t *testing.T) {
 	}
 }
 
-// TestRunAgent_CancellationPublishesNoErrorTerminal verifies that a
-// context.Canceled result from RunAccepted produces no errored terminal
-// RunComplete from runAgent: cancellation is sessionAgent.Run's
-// responsibility (it publishes the cancelled marker) and the dispatcher
-// must not synthesize an error terminal for it.
 func TestRunAgent_CancellationPublishesNoErrorTerminal(t *testing.T) {
 	t.Parallel()
 	b, _ := newTestBackend(t)
@@ -166,10 +145,6 @@ func TestRunAgent_CancellationPublishesNoErrorTerminal(t *testing.T) {
 	}
 }
 
-// TestRunAgent_SessionGonePublishesNothing verifies that a foreign-key
-// violation from RunAccepted (the session row was deleted while the run
-// was still active) is treated as a silent end: no TypeAgentError
-// notification and no errored fallback RunComplete reaches clients.
 func TestRunAgent_SessionGonePublishesNothing(t *testing.T) {
 	t.Parallel()
 	b, _ := newTestBackend(t)

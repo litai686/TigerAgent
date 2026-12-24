@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// Benchmark to measure CPU efficiency
 func BenchmarkShellQuickCommands(b *testing.B) {
 	shell := NewShell(&Options{WorkingDir: b.TempDir()})
 
@@ -25,7 +24,6 @@ func BenchmarkShellQuickCommands(b *testing.B) {
 }
 
 func TestTestTimeout(t *testing.T) {
-	// XXX(@andreynering): This fails on Windows. Address once possible.
 	if runtime.GOOS == "windows" {
 		t.Skip("Skipping test on Windows")
 	}
@@ -48,7 +46,7 @@ func TestTestTimeout(t *testing.T) {
 
 func TestTestCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	cancel() // immediately cancel the context
+	cancel()
 
 	shell := NewShell(&Options{WorkingDir: t.TempDir()})
 	_, _, err := shell.Exec(ctx, "sleep 10")
@@ -103,7 +101,6 @@ func TestCrossPlatformExecution(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	// Test a simple command that should work on all platforms
 	stdout, stderr, err := shell.Exec(ctx, "echo hello")
 	if err != nil {
 		t.Fatalf("Echo command failed: %v, stderr: %s", err, stderr)
@@ -113,7 +110,6 @@ func TestCrossPlatformExecution(t *testing.T) {
 		t.Error("Echo command produced no output")
 	}
 
-	// The output should contain "hello" regardless of platform
 	if !strings.Contains(strings.ToLower(stdout), "hello") {
 		t.Errorf("Echo output should contain 'hello', got: %q", stdout)
 	}

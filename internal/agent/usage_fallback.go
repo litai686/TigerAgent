@@ -35,15 +35,6 @@ func fallbackStepUsage(messages []fantasy.Message, step fantasy.StepResult) (fan
 	}, true
 }
 
-func cloneFantasyMessages(messages []fantasy.Message) []fantasy.Message {
-	cloned := make([]fantasy.Message, len(messages))
-	for i, msg := range messages {
-		cloned[i] = msg
-		cloned[i].Content = append([]fantasy.MessagePart(nil), msg.Content...)
-	}
-	return cloned
-}
-
 func estimateMessageTokens(messages []fantasy.Message) int64 {
 	var tokens int64
 	for _, msg := range messages {
@@ -67,14 +58,6 @@ func estimateStepCompletionTokens(step fantasy.StepResult) int64 {
 			tokens += approxTokenCount(c.Text)
 		case *fantasy.ReasoningContent:
 			tokens += approxTokenCount(c.Text)
-		case fantasy.FileContent:
-			tokens += estimateGeneratedFileTokens(c)
-		case *fantasy.FileContent:
-			tokens += estimateGeneratedFileTokens(*c)
-		case fantasy.SourceContent:
-			tokens += estimateSourceTokens(c)
-		case *fantasy.SourceContent:
-			tokens += estimateSourceTokens(*c)
 		case fantasy.ToolCallContent:
 			tokens += estimateToolCallTokens(c.ToolName, c.Input)
 		case *fantasy.ToolCallContent:
@@ -150,10 +133,6 @@ func estimateFilePartTokens(file fantasy.FilePart) int64 {
 	return estimateMediaTokens(file.MediaType, file.Filename, len(file.Data))
 }
 
-func estimateGeneratedFileTokens(file fantasy.FileContent) int64 {
-	return estimateMediaTokens(file.MediaType, "", len(file.Data))
-}
-
 func estimateMediaTokens(mediaType, text string, dataBytes int) int64 {
 	if dataBytes == 0 {
 		return approxTokenCount(mediaType) + approxTokenCount(text)
@@ -161,28 +140,10 @@ func estimateMediaTokens(mediaType, text string, dataBytes int) int64 {
 	return approxTokenCount(fmt.Sprintf("%s %s %d bytes", mediaType, text, dataBytes))
 }
 
-func estimateSourceTokens(source fantasy.SourceContent) int64 {
-	return approxTokenCount(string(source.SourceType)) +
-		approxTokenCount(source.ID) +
-		approxTokenCount(source.URL) +
-		approxTokenCount(source.Title) +
-		approxTokenCount(source.MediaType) +
-		approxTokenCount(source.Filename)
-}
-
-// approxTokenCount is the agent loop's budget/guard estimate. It delegates to
-// tokencount so the guard, the tail budget and the context manager's per-entry
-// caps all count CJK text the same way (see that package's doc comment).
 func approxTokenCount(s string) int64 {
 	return tokencount.Count(s)
 }
 
-// messageTokenCount estimates one persisted message's contribution to the next
-// wire request: visible text, replayed reasoning, tool result text, tool-call
-// arguments and inlined text attachments. Any part that ToAIMessage puts on the
-// wire must be counted here — leaving one out (tool results before, tool-call
-// inputs and text attachments until now) makes the tail budget, the clamp and
-// the post-compaction counter believe the next request is smaller than it is.
 func messageTokenCount(m message.Message) int64 {
 	total := approxTokenCount(m.Content().Text) + approxTokenCount(m.ReasoningContent().String())
 	for _, tr := range m.ToolResults() {
@@ -199,15 +160,6 @@ func messageTokenCount(m message.Message) int64 {
 	return total
 }
 
-// EstimateContextTokens approximates the token size of a conversation
-// history — i.e. the context window a fresh main-loop request would send.
-// It is used to populate the TUI's "current context" display for sessions
-// whose runtime context size was never recorded: a historical session loaded
-// after a restart, or one that was never the active session in this process.
-// The estimate covers the message history only; the fixed system prompt and
-// tool-schema overhead every request also carries is not included, so the
-// value is intentionally conservative. It is overwritten by the real value
-// the moment the session sends its next request.
 func EstimateContextTokens(msgs []message.Message) int64 {
 	if len(msgs) == 0 {
 		return 0

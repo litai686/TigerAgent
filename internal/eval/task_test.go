@@ -115,8 +115,6 @@ func TestMaterializeRestoresGitignore(t *testing.T) {
 	require.NoError(t, err, "fixture .gitignore must survive the embed/restore round-trip")
 	assert.Contains(t, string(data), "*.log")
 
-	// Materialize must refuse a non-empty destination so a stale tree can never
-	// leak into a run.
 	err = EmbeddedFixtures().Materialize("fixture-go", filepath.Join(dest, "tree"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not empty")

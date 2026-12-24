@@ -117,8 +117,6 @@ func assistantMessages(t *testing.T, env fakeEnv, sessionID string) []message.Me
 	return out
 }
 
-// A valid first answer must end the turn after exactly one upstream request:
-// no nudge, no retry, no second message.
 func TestDecisionTurn_ValidFirstAttemptEndsTurn(t *testing.T) {
 	t.Parallel()
 
@@ -156,8 +154,6 @@ func TestDecisionTurn_ValidFirstAttemptEndsTurn(t *testing.T) {
 	require.True(t, msgs[0].IsFinished())
 }
 
-// structured_output=off must not send a response_format, and a bare JSON answer
-// (no result tag) is still accepted.
 func TestDecisionTurn_StructuredOutputOffAndBareJSON(t *testing.T) {
 	t.Parallel()
 
@@ -184,8 +180,6 @@ func TestDecisionTurn_StructuredOutputOffAndBareJSON(t *testing.T) {
 	require.Equal(t, "high", part.Level)
 }
 
-// The contract must stay out of ordinary turns: with no decision spec the main
-// loop runs and the system prompt is unchanged.
 func TestDecisionTurn_OrdinaryTurnHasNoContract(t *testing.T) {
 	t.Parallel()
 
@@ -198,8 +192,6 @@ func TestDecisionTurn_OrdinaryTurnHasNoContract(t *testing.T) {
 	require.Empty(t, reqs, "ordinary turns are not decision requests")
 }
 
-// A contract violation earns exactly one corrective retry, and the retry request
-// carries both the rejected answer and the concrete violation.
 func TestDecisionTurn_InvalidThenValidRetriesOnce(t *testing.T) {
 	t.Parallel()
 
@@ -230,8 +222,6 @@ func TestDecisionTurn_InvalidThenValidRetriesOnce(t *testing.T) {
 
 	msgs := assistantMessages(t, env, sid)
 	require.Len(t, msgs, 2)
-	// The rejected attempt keeps its raw text (diagnostics); the accepted one
-	// carries the decision part instead.
 	_, firstHasPart := msgs[0].DecisionContent()
 	require.False(t, firstHasPart)
 	part, ok := msgs[1].DecisionContent()
@@ -239,8 +229,6 @@ func TestDecisionTurn_InvalidThenValidRetriesOnce(t *testing.T) {
 	require.Equal(t, decision.KindBool, part.Kind)
 }
 
-// When both attempts violate the contract the turn fails loudly instead of
-// ending silently: the caller's error path turns this into run_complete.error.
 func TestDecisionTurn_PersistentViolationFails(t *testing.T) {
 	t.Parallel()
 
@@ -256,8 +244,6 @@ func TestDecisionTurn_PersistentViolationFails(t *testing.T) {
 	require.Len(t, model.captured(), decisionMaxAttempts)
 }
 
-// An unknown mode is rejected before any provider traffic (the HTTP boundary
-// turns this into a 400).
 func TestDecisionTurn_InvalidSpecRejectedBeforeRequest(t *testing.T) {
 	t.Parallel()
 
@@ -272,9 +258,6 @@ func TestDecisionTurn_InvalidSpecRejectedBeforeRequest(t *testing.T) {
 	require.Empty(t, model.captured(), "no request may be sent for an invalid spec")
 }
 
-// decisionStructuredRejectModel refuses the structured-output request the way a
-// gateway that dislikes response_format does — with a 400 that never names the
-// parameter — and answers normally once the parameter is gone.
 type decisionStructuredRejectModel struct {
 	output string
 
@@ -312,9 +295,6 @@ func (m *decisionStructuredRejectModel) captured() []*llm.Request {
 	return append([]*llm.Request(nil), m.requests...)
 }
 
-// A provider that rejects the structured-output request without naming
-// response_format must not kill the turn: the parameter is dropped, the same
-// prompt is retried once, and the rejected placeholder is not left behind.
 func TestDecisionTurn_RetriesWithoutResponseFormatOnRejection(t *testing.T) {
 	t.Parallel()
 
@@ -366,8 +346,6 @@ func TestDecisionTurn_AlwaysDisablesReasoning(t *testing.T) {
 	require.Nil(t, reqs[0].Thinking, "a thinking object must not re-enable reasoning")
 }
 
-// decisionThinkingRejectModel refuses every thinking spelling, the way a
-// provider rejects reasoning_effort and thinking.disabled outright.
 type decisionThinkingRejectModel struct {
 	output string
 
@@ -383,7 +361,6 @@ func (m *decisionThinkingRejectModel) Stream(_ context.Context, req *llm.Request
 		return nil
 	}
 	m.mu.Lock()
-	// The degradation retry mutates req in place, so record a snapshot per call.
 	snapshot := *req
 	m.requests = append(m.requests, &snapshot)
 	m.mu.Unlock()
@@ -411,10 +388,6 @@ func (m *decisionThinkingRejectModel) captured() []*llm.Request {
 	return append([]*llm.Request(nil), m.requests...)
 }
 
-// A provider that rejects every thinking spelling must not fail the turn: the
-// request is retried without the parameter and the answer is validated as
-// usual, because the output contract — not the request field — is what keeps a
-// decision answer to a single block.
 func TestDecisionTurn_DegradesWhenThinkingUnsupported(t *testing.T) {
 	t.Parallel()
 
@@ -445,9 +418,6 @@ func TestDecisionTurn_DegradesWhenThinkingUnsupported(t *testing.T) {
 	require.Equal(t, decision.KindBool, part.Kind)
 }
 
-// turn.end stats for a decision turn must count the raw streamed answer: the
-// decision payload is stripped from the persisted assistant text, so measuring
-// Content().Text reported text_bytes=0 on every successful decision turn.
 func TestDecisionTurn_ReportsRawTextBytesInTurnStats(t *testing.T) {
 	t.Parallel()
 
@@ -461,7 +431,7 @@ func TestDecisionTurn_ReportsRawTextBytesInTurnStats(t *testing.T) {
 		Trace:     admlog.Trace{Turn: admlog.NewTurn()},
 	}
 	var currentAssistant *message.Message
-	res, shouldSummarize, err := sa.runDecisionTurn(t.Context(), call, sa.model.Get(), "base system prompt", "", nil, nil, &currentAssistant, &currentSession)
+	res, shouldSummarize, err := sa.runDecisionTurn(t.Context(), call, sa.model.Get(), "base system prompt", "", nil, nil, &currentAssistant, &currentSession, &turnUsageDelta{})
 	require.NoError(t, err)
 	require.False(t, shouldSummarize)
 	require.NotNil(t, res)

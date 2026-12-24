@@ -13,10 +13,6 @@ import (
 	"testing"
 )
 
-// writeScript is a small helper that drops a file with the given contents
-// and executable mode into dir. Tests that need exec semantics rely on the
-// 0o755 mode on Unix; Windows ignores file modes but doesn't need them
-// because dispatch decides what to do from file contents, not permissions.
 func writeScript(t *testing.T, dir, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -26,16 +22,12 @@ func writeScript(t *testing.T, dir, name, contents string) string {
 	return filepath.ToSlash(path)
 }
 
-// randSuffix returns a short random hex string, used to build
-// intentionally-unique paths that won't collide with anything on disk.
 func randSuffix() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
 
-// TestIsPathPrefixed covers the classification rules used by the dispatch
-// handler to decide whether argv[0] is a file reference.
 func TestIsPathPrefixed(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -64,7 +56,7 @@ func TestIsPathPrefixed(t *testing.T) {
 			{`C:/foo/bar.exe`, true},
 			{`c:\foo`, true},
 			{`Z:/x`, true},
-			{`C:`, false}, // just a drive, no path.
+			{`C:`, false},
 			{`\\server\share`, true},
 		}
 		for _, c := range winCases {
@@ -75,14 +67,11 @@ func TestIsPathPrefixed(t *testing.T) {
 	}
 }
 
-// TestParseShebang covers the shebang grammar: literal paths, env,
-// env -S, kernel single-arg semantics, CRLF tolerance, and every
-// enumerated error case.
 func TestParseShebang(t *testing.T) {
 	type want struct {
 		interp string
 		args   []string
-		errSub string // substring expected in error message (empty → no error)
+		errSub string
 	}
 	cases := []struct {
 		name string
@@ -184,8 +173,6 @@ func equalStringSlice(a, b []string) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// TestIsBinary covers the NUL-byte and magic-byte classification used to
-// keep compiled executables off the in-process shell-source path.
 func TestIsBinary(t *testing.T) {
 	cases := []struct {
 		name string
@@ -206,9 +193,6 @@ func TestIsBinary(t *testing.T) {
 	}
 }
 
-// TestDispatch_ShellSourceNoShebang exercises the in-process shell-source
-// branch: a file without a shebang runs via a nested runner and sees
-// positional params from argv[1:].
 func TestDispatch_ShellSourceNoShebang(t *testing.T) {
 	dir := t.TempDir()
 	script := writeScript(t, dir, "args.sh", `echo "$1 $2"`)
@@ -227,8 +211,6 @@ func TestDispatch_ShellSourceNoShebang(t *testing.T) {
 	}
 }
 
-// TestDispatch_EmptyFile confirms a zero-byte script runs as empty shell
-// source (exit 0, no output).
 func TestDispatch_EmptyFile(t *testing.T) {
 	dir := t.TempDir()
 	script := writeScript(t, dir, "empty.sh", "")
@@ -248,9 +230,6 @@ func TestDispatch_EmptyFile(t *testing.T) {
 	}
 }
 
-// TestDispatch_ShellSourceComposesWithPipe confirms the dispatch handler
-// plays nicely with mvdan's pipeline logic: a shell-source script on the
-// left feeds the jq builtin on the right.
 func TestDispatch_ShellSourceComposesWithPipe(t *testing.T) {
 	dir := t.TempDir()
 	script := writeScript(t, dir, "emit.sh", `printf '"value"'`)
@@ -269,7 +248,6 @@ func TestDispatch_ShellSourceComposesWithPipe(t *testing.T) {
 	}
 }
 
-// TestDispatch_MissingFile returns a clean error for a non-existent path.
 func TestDispatch_MissingFile(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "nope.sh")
@@ -282,8 +260,6 @@ func TestDispatch_MissingFile(t *testing.T) {
 	}
 }
 
-// TestDispatch_DirectoryNotFile surfaces a distinct error when the path
-// resolves to a directory.
 func TestDispatch_DirectoryNotFile(t *testing.T) {
 	dir := t.TempDir()
 	subDir := filepath.Join(dir, "adir")
@@ -305,9 +281,10 @@ func TestDispatch_DirectoryNotFile(t *testing.T) {
 	}
 }
 
-// TestDispatch_BashShebang runs a #!/bin/bash script via os/exec. Skipped
-// if bash isn't available (rare in CI, but keep the test robust).
 func TestDispatch_BashShebang(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX bash with Windows paths")
+	}
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skipf("bash not in PATH: %v", err)
@@ -332,9 +309,10 @@ func TestDispatch_BashShebang(t *testing.T) {
 	}
 }
 
-// TestDispatch_ShebangPassesExitCode maps interpreter exit codes through to
-// interp.ExitStatus so the caller can inspect them with ExitCode.
 func TestDispatch_ShebangPassesExitCode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX bash with Windows paths")
+	}
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skipf("bash not in PATH: %v", err)
 	}
@@ -353,9 +331,6 @@ func TestDispatch_ShebangPassesExitCode(t *testing.T) {
 	}
 }
 
-// TestDispatch_MissingInterpreter surfaces a clear error (and non-zero
-// exit) when the shebang points to a binary that doesn't exist and has
-// no PATH fallback.
 func TestDispatch_MissingInterpreter(t *testing.T) {
 	dir := t.TempDir()
 	script := writeScript(t, dir, "bad.sh", "#!/no/such/interpreter-"+randSuffix()+"\n:\n")
@@ -377,10 +352,6 @@ func TestDispatch_MissingInterpreter(t *testing.T) {
 	}
 }
 
-// TestDispatch_BarePathNotHandled confirms the handler ignores
-// non-path-prefixed argv[0] entirely: a benign bare `true` command must
-// not try to open a file in cwd. If dispatch were (incorrectly) firing
-// on bare commands, this test would see probeFile's ENOENT.
 func TestDispatch_BarePathNotHandled(t *testing.T) {
 	dir := t.TempDir()
 	err := Run(t.Context(), RunOptions{
@@ -392,14 +363,9 @@ func TestDispatch_BarePathNotHandled(t *testing.T) {
 	}
 }
 
-// TestDispatch_ProbeWindowClassifiesByHead confirms that classification is
-// done on the first probeWindow bytes even when the file is much larger;
-// a file whose head is shell source but whose tail contains NUL bytes is
-// classified as shell source, not binary.
 func TestDispatch_ProbeWindowClassifiesByHead(t *testing.T) {
 	dir := t.TempDir()
 	head := "echo prefix\n"
-	// Pad past probeWindow, then append some NULs.
 	padding := strings.Repeat(" ", probeWindow)
 	contents := head + padding + "\x00\x00\x00"
 	script := writeScript(t, dir, "long.sh", contents)
@@ -418,13 +384,6 @@ func TestDispatch_ProbeWindowClassifiesByHead(t *testing.T) {
 	}
 }
 
-// TestDispatch_BinaryPassthroughExecutes copies a real binary from PATH
-// into a tempdir, invokes it via a path-prefixed argv[0], and verifies it
-// ran — i.e. the binary branch correctly returns through `next` to the
-// default exec handler. We use whichever of `true`/`echo` is available on
-// PATH so the test works on any Unix-y system; it skips on Windows where
-// the stock binaries don't share names and the Go test binary approach
-// is heavier than this test deserves.
 func TestDispatch_BinaryPassthroughExecutes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("relies on a Unix-style PATH binary")
@@ -446,20 +405,13 @@ func TestDispatch_BinaryPassthroughExecutes(t *testing.T) {
 	runErr := Run(t.Context(), RunOptions{
 		Command: dst,
 		Cwd:     dir,
-		// Default handler needs PATH to resolve dynamic linker / loader
-		// helpers on some systems; inherit the process env so the copy
-		// can actually start.
-		Env: os.Environ(),
+		Env:     os.Environ(),
 	})
 	if runErr != nil {
 		t.Fatalf("expected copy of /bin/true to exit 0, got: %v", runErr)
 	}
 }
 
-// TestDispatch_UnreadableFile confirms an EACCES on the script surfaces
-// as a clean error rather than a silent fallback or a mis-classified
-// shell-source attempt. POSIX-only: Windows doesn't have the same
-// permission model and running as root would bypass the check anyway.
 func TestDispatch_UnreadableFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission model")
@@ -486,9 +438,6 @@ func TestDispatch_UnreadableFile(t *testing.T) {
 	}
 }
 
-// TestDispatch_SymlinkLoop confirms that an ELOOP-returning path surfaces
-// cleanly. POSIX-only: creating symlinks reliably on Windows requires
-// elevated privileges or developer mode, and neither is guaranteed in CI.
 func TestDispatch_SymlinkLoop(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation requires special privileges on Windows")
@@ -510,8 +459,6 @@ func TestDispatch_SymlinkLoop(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected loop error, got nil")
 	}
-	// The exact error varies by OS; any of these message fragments is
-	// acceptable evidence that the loop was detected.
 	msg := err.Error()
 	if !strings.Contains(msg, "too many") &&
 		!strings.Contains(msg, "loop") &&
@@ -520,18 +467,8 @@ func TestDispatch_SymlinkLoop(t *testing.T) {
 	}
 }
 
-// TestResolveInterpreter_PermissiveFallback confirms the key portability
-// behavior: a literal shebang path that doesn't exist falls back to a
-// PATH-lookup on its basename. This is what makes #!/bin/bash work on a
-// Windows box where bash.exe lives somewhere else on PATH. We construct a
-// fake PATH in a tempdir rather than depending on what the host has
-// installed so the test is deterministic everywhere.
 func TestResolveInterpreter_PermissiveFallback(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		// exec.LookPath on Windows requires a recognized extension
-		// (.exe/.bat/.cmd). Producing one of those without a compiler
-		// run is more ceremony than this smoke test deserves; the
-		// logic under test is exercised by the Unix run.
 		t.Skip("Windows PATH lookup requires an extension-matched binary")
 	}
 	dir := t.TempDir()
@@ -541,8 +478,6 @@ func TestResolveInterpreter_PermissiveFallback(t *testing.T) {
 	}
 	t.Setenv("PATH", dir)
 
-	// Basename must match the fake we planted on PATH; the directory
-	// prefix must not exist so the literal stat fails.
 	missingDir := filepath.Join(dir, "definitely-not-here-"+randSuffix())
 	resolved, err := resolveInterpreter(filepath.Join(missingDir, "bash"))
 	if err != nil {
@@ -553,12 +488,6 @@ func TestResolveInterpreter_PermissiveFallback(t *testing.T) {
 	}
 }
 
-// TestResolveInterpreter_NonENOENTErrorsSurface guards against silently
-// falling back to PATH when stat fails for a reason other than the file
-// being missing. With a directory at the shebang path, os.Stat succeeds
-// (no fallback needed), but with an EACCES'd file it fails with a non-
-// ENOENT error that must be surfaced — otherwise we'd silently resolve a
-// different binary off PATH and hide the real problem.
 func TestResolveInterpreter_NonENOENTErrorsSurface(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission model")
@@ -567,7 +496,6 @@ func TestResolveInterpreter_NonENOENTErrorsSurface(t *testing.T) {
 		t.Skip("root bypasses dir mode permission checks")
 	}
 	dir := t.TempDir()
-	// Put a candidate interpreter inside an unreadable/untraversable dir.
 	inner := filepath.Join(dir, "private")
 	if err := os.Mkdir(inner, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -576,7 +504,6 @@ func TestResolveInterpreter_NonENOENTErrorsSurface(t *testing.T) {
 	if err := os.WriteFile(interp, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatalf("write interpreter: %v", err)
 	}
-	// Drop search permission on inner so os.Stat(interp) returns EACCES.
 	if err := os.Chmod(inner, 0o000); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
@@ -586,8 +513,6 @@ func TestResolveInterpreter_NonENOENTErrorsSurface(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for unreadable interpreter, got nil")
 	}
-	// Must NOT have silently fallen back — the returned path shouldn't
-	// be a valid resolution; either way, the error has to surface.
 	if !strings.Contains(err.Error(), "permission") {
 		t.Fatalf("expected permission-denied error to surface, got: %v", err)
 	}

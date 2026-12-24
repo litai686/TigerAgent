@@ -48,9 +48,6 @@ func TestCoderPromptUsesProvidedSkillSnapshot(t *testing.T) {
 	out, err := p.Build(context.TODO(), "openai", "test-model", cfg)
 	require.NoError(t, err)
 
-	// Scope the assertions to the rendered <available_skills> block: the on-disk
-	// skill also shows up in <project_structure> (a file tree, not discovery), and
-	// the prose mentions the bare tag name without a newline after it.
 	start := strings.Index(out, "<available_skills>\n")
 	require.GreaterOrEqual(t, start, 0, "snapshot skills must be rendered")
 	end := strings.Index(out[start:], "</available_skills>")

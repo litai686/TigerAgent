@@ -28,9 +28,6 @@ func TestGlobFilesScopedPrefixMatchesUnscoped(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	for _, p := range got {
-		// globFiles returns OS-native paths (the tool layer slash-normalizes
-		// them later via normalizeFilePaths), so normalize before comparing
-		// or the assertion breaks on Windows backslashes.
 		require.Contains(t, filepath.ToSlash(p), "a/b")
 	}
 }
@@ -38,8 +35,6 @@ func TestGlobFilesScopedPrefixMatchesUnscoped(t *testing.T) {
 func TestGlobFilesDoesNotFollowSymlinkEscape(t *testing.T) {
 	t.Parallel()
 
-	// Build a project dir with a symlink pointing outside it. With symlink
-	// following disabled, the glob must not pick up files behind the link.
 	outside := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.go"), []byte("x"), 0o644))
 
@@ -60,9 +55,6 @@ func TestGlobFilesDoesNotFollowSymlinkEscape(t *testing.T) {
 func TestGlobFilesCapsResultsOnLargeTree(t *testing.T) {
 	t.Parallel()
 
-	// A tree with far more matches than the limit must still return at
-	// most `limit` results and report truncation, regardless of which
-	// backend (ripgrep or the doublestar fallback) runs.
 	root := t.TempDir()
 	for i := range 500 {
 		dir := filepath.Join(root, "pkg")

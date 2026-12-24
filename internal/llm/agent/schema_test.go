@@ -61,8 +61,6 @@ func TestToParametersEmitsNumericBounds(t *testing.T) {
 	require.NotContains(t, nonFinite, "maximum")
 }
 
-// TestToParametersEmitsEnum locks the enum tag onto the wire schema so allowed
-// values are machine-readable instead of only prose in the description.
 func TestToParametersEmitsEnum(t *testing.T) {
 	params := ToParameters(Generate(reflect.TypeOf(enumFixture{})))
 

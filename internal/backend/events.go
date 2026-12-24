@@ -10,8 +10,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
 )
 
-// SubscribeEvents returns a per-caller event channel for a workspace.
-// Each caller receives all events; multiple callers do not compete.
 func (b *Backend) SubscribeEvents(ctx context.Context, workspaceID string) (<-chan pubsub.Event[tea.Msg], error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -31,8 +29,6 @@ func (b *Backend) GetWorkspaceConfig(workspaceID string) (*config.Config, error)
 	return ws.Cfg.Config(), nil
 }
 
-// GetWorkspaceProviders returns the configured providers for a
-// workspace.
 func (b *Backend) GetWorkspaceProviders(workspaceID string) (any, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {

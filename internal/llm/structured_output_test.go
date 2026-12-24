@@ -13,10 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// structuredOutputServer records request bodies and, when reject is true,
-// rejects any request carrying response_format with the kind of 400 real
-// gateways return. Model names must be unique per test: the unsupported cache
-// is keyed by base URL + model and lives for the process.
 func structuredOutputServer(t *testing.T, reject bool) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -92,7 +88,6 @@ func TestStream_StructuredOutputFallsBackAndCaches(t *testing.T) {
 	require.NotContains(t, captured[2], `"response_format"`)
 }
 
-// The request's schema wins over a globally configured extra_body duplicate.
 func TestStream_StructuredOutputWinsOverExtraBody(t *testing.T) {
 	srv, bodies := structuredOutputServer(t, false)
 	defer srv.Close()
@@ -112,8 +107,6 @@ func TestStream_StructuredOutputWinsOverExtraBody(t *testing.T) {
 	require.False(t, strings.Contains(captured[0], `"json_object"`), "extra_body response_format must be dropped: %s", captured[0])
 }
 
-// Without a response_format the wire body is untouched (no behaviour change for
-// ordinary turns).
 func TestStream_NoResponseFormatWhenUnset(t *testing.T) {
 	srv, bodies := structuredOutputServer(t, false)
 	defer srv.Close()
@@ -129,10 +122,6 @@ func TestStream_NoResponseFormatWhenUnset(t *testing.T) {
 	require.NotContains(t, captured[0], `"response_format"`)
 }
 
-// StructuredOutputRejection decides whether a caller may drop response_format
-// and retry. Providers phrase the rejection inconsistently, so the check must
-// accept every known spelling of it while never swallowing unrelated failures
-// (auth, quota, rate limit) that a retry cannot fix.
 func TestStructuredOutputRejection(t *testing.T) {
 	t.Parallel()
 

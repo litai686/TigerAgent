@@ -55,18 +55,15 @@ func (rc *regexCache) get(pattern string) (*regexp.Regexp, error) {
 	return re, nil
 }
 
-// ResetCache clears compiled regex caches to prevent unbounded growth across sessions.
 func ResetCache() {
 	searchRegexCache.Reset(map[string]*regexp.Regexp{})
 	globRegexCache.Reset(map[string]*regexp.Regexp{})
 }
 
-// Global regex cache instances
 var (
 	searchRegexCache = newRegexCache()
 	globRegexCache   = newRegexCache()
-	// Pre-compiled regex for glob conversion (used frequently)
-	globBraceRegex = regexp.MustCompile(`\{([^}]+)\}`)
+	globBraceRegex   = regexp.MustCompile(`\{([^}]+)\}`)
 )
 
 type GrepParams struct {
@@ -75,8 +72,6 @@ type GrepParams struct {
 	Include     string `json:"include,omitempty" description:"File pattern to include in the search (e.g. \"*.js\", \"*.{ts,tsx}\")"`
 	LiteralText bool   `json:"literal_text,omitempty" description:"If true, the pattern will be treated as literal text with special regex characters escaped. Default is false."`
 
-	// The parameters below exist so the model can bound a search instead of
-	// re-running near-identical queries: narrowing beats re-grepping.
 	FileTypes     []string `json:"file_types,omitempty" description:"Restrict to file types such as [\"go\"] or [\"ts\",\"tsx\"]. Uses ripgrep's type names; requires ripgrep on PATH."`
 	ModifiedAfter string   `json:"modified_after,omitempty" description:"Only include files modified after this time: a duration (30m, 24h, 7d) or an RFC3339 timestamp."`
 	Context       int      `json:"context,omitempty" description:"Lines of context shown before and after each match (0-10, default 0); larger values are clamped to 10." minimum:"0" maximum:"10"`
@@ -92,21 +87,13 @@ type grepMatch struct {
 	charNum  int
 	lineText string
 
-	// hits is how many times the pattern occurs on this line. The line is
-	// reported once and the count keeps the totals honest without printing
-	// the same text over and over.
 	hits int
 
-	// Context lines captured around the match when requested. contextStart is
-	// the file line number of contextBefore[0].
 	contextBefore []string
 	contextAfter  []string
 	contextStart  int
 }
 
-// GrepResponseMetadata tells the caller how complete the answer is. Truncated
-// used to be the only signal; Engine/Exhaustive/TimedOut make it explicit that
-// a capped result list must never be read as "there is nothing else".
 type GrepResponseMetadata struct {
 	NumberOfMatches int    `json:"number_of_matches"`
 	NumberOfFiles   int    `json:"number_of_files"`
@@ -121,17 +108,10 @@ const (
 	GrepToolName        = "grep"
 	maxGrepContentWidth = 500
 
-	// defaultMaxMatchesPerFile bounds how many hits one noisy file can
-	// contribute so it cannot consume the whole result budget.
 	defaultMaxMatchesPerFile = 20
-	// maxGrepContextLines bounds the requested context window.
-	maxGrepContextLines = 10
-	// grepContextFileSizeLimit is the largest file re-read to attach context
-	// lines. Larger files keep their match lines only.
+	maxGrepContextLines      = 10
 	grepContextFileSizeLimit = 4 << 20
-	// grepRegexWalkMinCap bounds the legacy regex walker so an unbounded tree
-	// cannot exhaust memory when ripgrep is unavailable.
-	grepRegexWalkMinCap = 400
+	grepRegexWalkMinCap      = 400
 )
 
 const (
@@ -177,8 +157,6 @@ func grepDescription(maxResults int, timeout time.Duration) string {
 	})
 }
 
-// grepOptions carries everything the search backends need. The zero value is
-// valid: maxPerFile and sortBy are filled in by normalized().
 type grepOptions struct {
 	include       string
 	fileTypes     []string
@@ -207,20 +185,15 @@ func (o grepOptions) normalized() grepOptions {
 	return o
 }
 
-// grepSearch is one search's outcome: the hits plus everything the result
-// contract needs to describe their completeness.
 type grepSearch struct {
 	matches       []grepMatch
 	engine        string
 	truncated     bool
 	perFileCapped bool
 	timedOut      bool
-	// walkCapped records that the regex walker stopped at its own hard cap,
-	// so a list that looks short is never reported as complete.
-	walkCapped bool
+	walkCapped    bool
 }
 
-// escapeRegexPattern escapes special regex characters so they're treated as literal characters
 func escapeRegexPattern(pattern string) string {
 	specialChars := []string{"\\", ".", "+", "*", "?", "(", ")", "[", "]", "{", "}", "^", "$", "|"}
 	escaped := pattern
@@ -273,9 +246,6 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 			}
 
 			output := formatGrepOutput(result, opts, limit, preview, timeout)
-			// A clamped context is reported instead of rejected: the search result
-			// is still correct, and the model must know it got fewer lines than it
-			// asked for. Paths preview never renders context, so skip the note there.
 			if preview != grepPreviewPaths && params.Context != opts.contextLines {
 				output = fmt.Sprintf("[note: context %d clamped to %d (allowed 0-%d)]\n%s",
 					params.Context, opts.contextLines, maxGrepContextLines, output)
@@ -300,12 +270,6 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 	)
 }
 
-// grepOptions validates the model-facing parameters. Range-only knobs are
-// clamped by normalized() instead of rejected: a smaller context window still
-// yields a correct search, while a hard error costs the model a whole step (and
-// counts toward the consecutive-failure breaker). Parameters that change what
-// is searched (sort, modified_after, file_types) stay hard errors; preview only
-// changes presentation and clamps in normalizeGrepPreview.
 func (p GrepParams) grepOptions() (grepOptions, error) {
 	if p.MaxPerFile < 0 {
 		return grepOptions{}, fmt.Errorf("max_per_file must not be negative")
@@ -331,10 +295,6 @@ func (p GrepParams) grepOptions() (grepOptions, error) {
 	return opts.normalized(), nil
 }
 
-// grepPreviewAliases maps output-detail vocabulary borrowed from other grep
-// tools onto the supported modes. Models trained on them emit "content" or
-// "files_with_matches"; failing the whole search over a presentation flag
-// wastes a step and counts toward the consecutive-failure breaker.
 var grepPreviewAliases = map[string]string{
 	"content":            grepPreviewLines,
 	"text":               grepPreviewLines,
@@ -346,9 +306,6 @@ var grepPreviewAliases = map[string]string{
 	"files_with_matches": grepPreviewPaths,
 }
 
-// normalizeGrepPreview returns the mode to render plus a note for the model when
-// the request had to be adjusted. Preview is presentation-only, so an unknown
-// value clamps to lines instead of failing the search.
 func normalizeGrepPreview(raw string) (preview, note string) {
 	value := strings.ToLower(strings.TrimSpace(raw))
 	switch value {
@@ -365,8 +322,6 @@ func normalizeGrepPreview(raw string) (preview, note string) {
 		raw, preview, grepPreviewLines, grepPreviewPaths, grepPreviewFull)
 }
 
-// parseModifiedAfter accepts a Go duration (30m, 24h), a day/week shorthand
-// (7d, 2w) or an absolute date, always returning a lower bound in local time.
 func parseModifiedAfter(raw string) (time.Time, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
@@ -406,9 +361,6 @@ func splitDayDuration(value string) (int, byte, bool) {
 	return n, unit, true
 }
 
-// searchFilesWithOptions is the single entry point both backends feed into.
-// A ripgrep timeout never restarts the search on the slower regex walker: the
-// partial hits are returned and flagged instead.
 func searchFilesWithOptions(ctx context.Context, pattern, rootPath string, opts grepOptions, limit int) (grepSearch, error) {
 	opts = opts.normalized()
 
@@ -421,8 +373,6 @@ func searchFilesWithOptions(ctx context.Context, pattern, rootPath string, opts 
 			return finalizeGrepMatches(matches, opts, limit, grepEngineRipgrep, true), nil
 		}
 		if len(opts.fileTypes) > 0 && errors.Is(err, errRipgrepUsage) {
-			// A bad -t value must be reported; falling back would silently
-			// drop the file-type filter.
 			return grepSearch{}, err
 		}
 	}
@@ -450,8 +400,6 @@ func isContextDone(ctx context.Context) bool {
 	return ctx.Err() != nil
 }
 
-// finalizeGrepMatches applies the filters that must behave identically on both
-// backends, then sorts and caps the list.
 func finalizeGrepMatches(matches []grepMatch, opts grepOptions, limit int, engine string, timedOut bool) grepSearch {
 	if !opts.modifiedAfter.IsZero() {
 		kept := matches[:0]
@@ -467,8 +415,6 @@ func finalizeGrepMatches(matches []grepMatch, opts grepOptions, limit int, engin
 	perFileCapped := false
 	kept := matches[:0]
 	for _, m := range matches {
-		// The cap counts occurrences, not printed lines: a line with several
-		// hits must not look like a single match when the budget is checked.
 		hits := matchHits(m)
 		if perFile[m.path] > 0 && perFile[m.path]+hits > opts.maxPerFile {
 			perFileCapped = true
@@ -525,8 +471,6 @@ func countGrepFiles(matches []grepMatch) int {
 	return len(seen)
 }
 
-// matchHits reports how many occurrences the entry stands for. Entries built
-// without an explicit count are a single hit.
 func matchHits(m grepMatch) int {
 	if m.hits > 0 {
 		return m.hits
@@ -542,9 +486,6 @@ func countGrepHits(matches []grepMatch) int {
 	return total
 }
 
-// grepPathSkipped reports whether path is invisible to the search. The check
-// runs on the path relative to the search root, so an explicitly requested
-// directory is searched even when it is hidden or named like a build output.
 func grepPathSkipped(rootPath, path string) bool {
 	rel, err := filepath.Rel(rootPath, path)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -553,8 +494,6 @@ func grepPathSkipped(rootPath, path string) bool {
 	return fsext.SkipHidden(rel)
 }
 
-// dropGrepSkipped keeps both engines on the same scan policy: hits under
-// hidden or build directories the tool documents as skipped are removed.
 func dropGrepSkipped(matches []grepMatch, rootPath string) []grepMatch {
 	if len(matches) == 0 {
 		return matches
@@ -591,13 +530,10 @@ func searchFiles(ctx context.Context, pattern, rootPath, include string, limit i
 	return result.matches, result.truncated, nil
 }
 
-// searchWithRipgrep keeps the historical single-pattern signature used by
-// tests.
 func searchWithRipgrep(ctx context.Context, pattern, path, include string) ([]grepMatch, error) {
 	return searchWithRipgrepOptions(ctx, pattern, path, grepOptions{include: include}.normalized())
 }
 
-// searchFilesWithRegex keeps the historical signature used by tests.
 func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error) {
 	matches, _, err := searchFilesWithRegexCtx(context.Background(), pattern, rootPath, grepOptions{include: include}.normalized())
 	return matches, err
@@ -644,7 +580,7 @@ func searchWithRipgrepOptions(ctx context.Context, pattern, path string, opts gr
 
 	var exitErr *exec.ExitError
 	if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 1 {
-		return matches, nil // no matches
+		return matches, nil
 	}
 	if ctx.Err() != nil {
 		return matches, ctx.Err()
@@ -669,7 +605,7 @@ func parseRipgrepMatches(payload []byte, statCache map[string]time.Time) []grepM
 	if !ok {
 		fi, err := os.Stat(path)
 		if err != nil {
-			return nil // skip files we cannot access
+			return nil
 		}
 		modTime = fi.ModTime()
 		statCache[path] = modTime
@@ -678,8 +614,6 @@ func parseRipgrepMatches(payload []byte, statCache map[string]time.Time) []grepM
 	if len(record.Data.Submatches) == 0 {
 		return nil
 	}
-	// One entry per line: a line with several hits is reported once with the
-	// occurrence count, so repeated text never floods the result list.
 	rawLine := record.Data.Lines.Text
 	return []grepMatch{{
 		path:     path,
@@ -691,8 +625,6 @@ func parseRipgrepMatches(payload []byte, statCache map[string]time.Time) []grepM
 	}}
 }
 
-// runeColumn converts a byte offset into a 1-based display column so columns
-// stay meaningful for CJK and other multi-byte content.
 func runeColumn(line string, byteOffset int) int {
 	if byteOffset <= 0 {
 		return 1
@@ -806,13 +738,10 @@ func searchFilesWithRegexCtx(ctx context.Context, pattern, rootPath string, opts
 	return matches, walkCapped, nil
 }
 
-// searchFileWithRegex returns every match in the file (up to maxPerFile) so the
-// fallback reports the same hits as the ripgrep backend.
 func searchFileWithRegex(filePath string, pattern *regexp.Regexp, maxPerFile int) []grepMatch {
 	if pattern == nil {
 		return nil
 	}
-	// Only search text files.
 	if !isTextFile(filePath) {
 		return nil
 	}
@@ -854,8 +783,6 @@ func searchFileWithRegex(filePath string, pattern *regexp.Regexp, maxPerFile int
 	return matches
 }
 
-// attachGrepContext reads each matched file once and fills the requested
-// context window. Files above grepContextFileSizeLimit keep match lines only.
 func attachGrepContext(matches []grepMatch, lines int) {
 	if lines <= 0 || len(matches) == 0 {
 		return
@@ -880,14 +807,11 @@ func attachGrepContext(matches []grepMatch, lines int) {
 			continue
 		}
 		fileLines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
-		// A trailing newline must not become a phantom context line.
 		if len(fileLines) > 0 && fileLines[len(fileLines)-1] == "" {
 			fileLines = fileLines[:len(fileLines)-1]
 		}
 		for _, idx := range byPath[path] {
 			m := &matches[idx]
-			// The file may have been rewritten since the scan; a line number
-			// past the end must not index fileLines out of range.
 			if m.lineNum > len(fileLines) {
 				continue
 			}
@@ -915,8 +839,6 @@ func formatGrepOutput(result grepSearch, opts grepOptions, limit int, preview st
 		return b.String()
 	}
 
-	// Matches are grouped by path by sortGrepMatches, so one pass gives both
-	// the per-file counts and the display order.
 	perFile := make(map[string]int, 8)
 	order := make([]string, 0, 8)
 	totalHits := 0
@@ -1002,8 +924,6 @@ func writeGrepMatch(b *strings.Builder, m grepMatch, preview string) {
 	fmt.Fprintf(b, "  L%d: %s\n", m.lineNum, limitWidth(m.lineText))
 }
 
-// grepFileTypeExtensions maps the file types we can resolve without ripgrep to
-// their extensions. ripgrep handles the full catalog when it is installed.
 var grepFileTypeExtensions = map[string][]string{
 	"go":      {".go"},
 	"ts":      {".ts", ".tsx", ".mts", ".cts"},
@@ -1088,7 +1008,6 @@ func fileTypeAllowed(path string, types []string) bool {
 	return false
 }
 
-// isTextFile checks if a file is a text file by examining its MIME type.
 func isTextFile(filePath string) bool {
 	file, err := os.Open(filePath)
 	if err != nil {
@@ -1096,17 +1015,14 @@ func isTextFile(filePath string) bool {
 	}
 	defer file.Close()
 
-	// Read first 512 bytes for MIME type detection.
 	buffer := make([]byte, 512)
 	n, err := file.Read(buffer)
 	if err != nil && err != io.EOF {
 		return false
 	}
 
-	// Detect content type.
 	contentType := http.DetectContentType(buffer[:n])
 
-	// Check if it's a text MIME type.
 	return strings.HasPrefix(contentType, "text/") ||
 		contentType == "application/json" ||
 		contentType == "application/xml" ||
@@ -1119,7 +1035,6 @@ func globToRegex(glob string) string {
 	regexPattern = strings.ReplaceAll(regexPattern, "*", ".*")
 	regexPattern = strings.ReplaceAll(regexPattern, "?", ".")
 
-	// Use pre-compiled regex instead of compiling each time
 	regexPattern = globBraceRegex.ReplaceAllStringFunc(regexPattern, func(match string) string {
 		inner := match[1 : len(match)-1]
 		return "(" + strings.ReplaceAll(inner, ",", "|") + ")"

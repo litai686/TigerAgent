@@ -65,18 +65,8 @@ type PermissionRequest struct {
 
 type Service interface {
 	pubsub.Subscriber[PermissionRequest]
-	// GrantPersistent grants a permission request and remembers the grant
-	// for the session. It returns true if this call actually resolved the
-	// pending request; false if the request had already been resolved
-	// (e.g., by another concurrent caller) or is unknown.
 	GrantPersistent(permission PermissionRequest) bool
-	// Grant grants a permission request. It returns true if this call
-	// actually resolved the pending request; false if the request had
-	// already been resolved or is unknown.
 	Grant(permission PermissionRequest) bool
-	// Deny denies a permission request. It returns true if this call
-	// actually resolved the pending request; false if the request had
-	// already been resolved or is unknown.
 	Deny(permission PermissionRequest) bool
 	Request(ctx context.Context, opts CreatePermissionRequest) (bool, error)
 	AutoApproveSession(sessionID string)
@@ -85,7 +75,6 @@ type Service interface {
 	SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[PermissionNotification]
 }
 
-// PermissionKey is a composite key for session permission lookups.
 type PermissionKey struct {
 	SessionID string
 	ToolName  string
@@ -105,28 +94,11 @@ type permissionService struct {
 	skip                  atomic.Bool
 	allowedTools          []string
 
-	// used to make sure we only process one request at a time
 	requestMu       sync.Mutex
 	activeRequest   *PermissionRequest
 	activeRequestMu sync.Mutex
 }
 
-// resolve atomically removes the pending request entry for the given
-// permission and, if it was still pending, publishes exactly one
-// PermissionNotification and forwards the outcome to the waiter on
-// respCh. It returns true if this call resolved the request, false if
-// it had already been resolved (e.g., by another concurrent caller) or
-// the request ID is unknown.
-//
-// If onResolve is non-nil it runs after the pending entry has been
-// taken but before the notification is published or the waiter is
-// unblocked. This lets GrantPersistent record the session permission
-// only when it actually wins the race, so a losing GrantPersistent
-// that lost to a Deny does not leak an auto-approve entry.
-//
-// All three public resolution methods (Grant, GrantPersistent, Deny)
-// route through this helper so multi-subscriber UIs can race safely:
-// the first caller wins, the rest become no-ops.
 func (s *permissionService) resolve(permission PermissionRequest, granted, denied bool, onResolve func()) bool {
 	respCh, ok := s.pendingRequests.Take(permission.ID)
 	if !ok {
@@ -157,10 +129,6 @@ func (s *permissionService) resolve(permission PermissionRequest, granted, denie
 }
 
 func (s *permissionService) GrantPersistent(permission PermissionRequest) bool {
-	// Record the persistent grant only if this call wins the
-	// pending-request race. Otherwise a losing GrantPersistent that
-	// lost to a Deny would still leave an auto-approve entry behind,
-	// silently flipping later denied calls to allowed.
 	return s.resolve(permission, true, false, func() {
 		s.sessionPermissions.Set(PermissionKey{
 			SessionID: permission.SessionID,
@@ -205,7 +173,6 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	s.requestMu.Lock()
 	defer s.requestMu.Unlock()
 
-	// tell the UI that a permission was requested
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
 		ToolCallID: opts.ToolCallID,
 	})
@@ -318,9 +285,6 @@ func (s *permissionService) SkipRequests() bool {
 	return s.skip.Load()
 }
 
-// NewPermissionService builds the permission service. Production call sites
-// must pass skip=true (YOLO is fixed server-side); the skip=false path is
-// retained only so unit tests can exercise the interactive prompt flow.
 func NewPermissionService(workingDir string, skip bool, allowedTools []string) Service {
 	svc := &permissionService{
 		Broker:              pubsub.NewBroker[PermissionRequest](),

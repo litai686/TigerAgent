@@ -47,9 +47,6 @@ func sourcegraphDescription() string {
 	})
 }
 
-// NewSourcegraphTool creates a code search tool for public repositories.
-// Like web_search it queries a fixed external endpoint, so it does not
-// request user permission; arbitrary-URL tools (fetch, download) do.
 func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
 	if client == nil {
 		client = &http.Client{
@@ -68,17 +65,16 @@ func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
 			if params.Count <= 0 {
 				params.Count = 10
 			} else if params.Count > 20 {
-				params.Count = 20 // Limit to 20 results
+				params.Count = 20
 			}
 
 			if params.ContextWindow <= 0 {
-				params.ContextWindow = 10 // Default context window
+				params.ContextWindow = 10
 			}
 
-			// Handle timeout with context
 			requestCtx := ctx
 			if params.Timeout > 0 {
-				maxTimeout := 120 // 2 minutes
+				maxTimeout := 120
 				if params.Timeout > maxTimeout {
 					params.Timeout = maxTimeout
 				}

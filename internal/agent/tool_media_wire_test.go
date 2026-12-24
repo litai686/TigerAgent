@@ -19,9 +19,6 @@ func expectedDataURI() string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(toolImageBytes)
 }
 
-// A tool that returns an image must reach a vision-capable model, which the
-// OpenAI-compatible protocol only allows through a user message. Missing this
-// hoist is silent: the tool result travels as plain text and the image is lost.
 func TestToolResultWireMessagesHoistsImageForVisionModel(t *testing.T) {
 	t.Parallel()
 
@@ -55,9 +52,6 @@ func TestToolResultWireMessagesLeavesTextResultsAlone(t *testing.T) {
 	require.Equal(t, "plain output", msgs[0].RawText)
 }
 
-// History reloaded on the next turn stores tool images base64-encoded inside
-// the tool result part; they must be re-hoisted, otherwise the image is only
-// visible during the turn that produced it.
 func TestFantasyMessagesToLLMHoistsToolResultImages(t *testing.T) {
 	t.Parallel()
 
@@ -110,9 +104,6 @@ func TestFantasyMessagesToLLMDropsToolImagesForTextOnlyModel(t *testing.T) {
 	require.Equal(t, llm.RoleTool, got[0].Role)
 }
 
-// Several tools returning images in one step must yield exactly one synthetic
-// user message, placed after all of their tool messages: splitting the tool run
-// would break the assistant tool_call / tool result pairing.
 func TestFantasyMessagesToLLMKeepsToolRunContiguous(t *testing.T) {
 	t.Parallel()
 

@@ -63,7 +63,6 @@ func filter(modelFilter, providerFilter, model, provider string) bool {
 		(providerFilter == "" || strings.EqualFold(provider, providerFilter))
 }
 
-// Validate and return a single match.
 func validateMatches(matches []modelMatch, modelID, label string) (modelMatch, error) {
 	switch {
 	case len(matches) == 0:

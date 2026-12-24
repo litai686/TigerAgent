@@ -43,11 +43,9 @@ func TestRecallContextForStep(t *testing.T) {
 	a := &sessionAgent{ctxMgr: context.NewManager()}
 	model := recallTestModel()
 
-	// Nothing archived yet -> no injection.
 	require.Equal(t, "",
 		a.recallContextForStep(stdctx.Background(), "s", []llm.Message{{Role: llm.RoleUser, RawText: "x"}}, model, 0))
 
-	// Archive a relevant fact via the Salience Gate / Rail 3 path.
 	a.ctxMgr.Compact("s", []message.Message{{
 		ID:   "u1",
 		Role: message.User,
@@ -67,9 +65,6 @@ func TestRecallContextForStep(t *testing.T) {
 		"the preamble must mark recall as possibly stale")
 }
 
-// TestRecallContextForStepStrictEmpty: with only a single common word shared
-// with the archive, the strict path injects NOTHING instead of the
-// least-irrelevant entry.
 func TestRecallContextForStepStrictEmpty(t *testing.T) {
 	a := &sessionAgent{ctxMgr: context.NewManager()}
 	model := recallTestModel()
@@ -85,8 +80,6 @@ func TestRecallContextForStepStrictEmpty(t *testing.T) {
 	require.Equal(t, "", got, "strict recall must prefer empty over irrelevant")
 }
 
-// TestRecallQuerySourcesComposite verifies the composite query follows the
-// current subtask: user request first, then assistant focus and tool calls.
 func TestRecallQuerySourcesComposite(t *testing.T) {
 	msgs := []llm.Message{
 		{Role: llm.RoleUser, RawText: "fix the login bug"},
@@ -104,22 +97,16 @@ func TestRecallQuerySourcesComposite(t *testing.T) {
 }
 
 func TestRecallContextForStepNilManager(t *testing.T) {
-	a := &sessionAgent{} // ctxMgr nil
+	a := &sessionAgent{}
 	model := recallTestModel()
 	require.Equal(t, "",
 		a.recallContextForStep(stdctx.Background(), "s", []llm.Message{{Role: llm.RoleUser, RawText: "x"}}, model, 0))
 }
 
-// TestRecallContextForStepBudgetCap verifies the recall caps the
-// recalled history at the 70% context limit, even
-// when far more archived history is relevant.
 func TestRecallContextForStepBudgetCap(t *testing.T) {
 	a := &sessionAgent{ctxMgr: context.NewManager()}
 	model := recallTestModel()
 
-	// Build a large body of archived history sharing a theme so it all matches
-	// the query. Each entry carries a unique "item-N" marker so we can count
-	// how many entries were actually recalled (not substring occurrences).
 	const n = 60
 	for i := 0; i < n; i++ {
 		a.ctxMgr.Compact("s", []message.Message{{
@@ -134,14 +121,11 @@ func TestRecallContextForStepBudgetCap(t *testing.T) {
 		}})
 	}
 
-	// Push committedTokens high so the 70% context limit leaves room for only
-	// ~2 entries; the recall must respect that cap instead of dumping all 60.
 	committed := int64(0.70*200_000) - 300
 	got := a.recallContextForStep(stdctx.Background(), "s",
 		[]llm.Message{{Role: llm.RoleUser, RawText: "anchor layer safety design"}}, model, committed)
 	require.NotEmpty(t, got)
 
-	// Each recalled entry contains exactly one "item-" marker.
 	count := strings.Count(got, "item-")
 	require.Greater(t, count, 0, "at least one entry should always be recalled when something matches")
 	require.LessOrEqual(t, count, 3, "recalled entries must respect the 70%% target cap")

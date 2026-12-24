@@ -113,8 +113,6 @@ func ExpandValue(ctx context.Context, value string, env []string) (string, error
 				execHandlerOption(s.blockFuncs),
 			}
 			if strict {
-				// Match the outer NoUnset: an unset $VAR inside
-				// $(...) is also an error, not a silent empty.
 				runnerOpts = append(runnerOpts, interp.Params("-u"))
 			}
 			runner, rerr := interp.New(runnerOpts...)
@@ -126,14 +124,11 @@ func ExpandValue(ctx context.Context, value string, env []string) (string, error
 			}
 			return nil
 		},
-		// ReadDir / ReadDir2 left nil: globbing is disabled.
 	}
 
 	return expand.Document(cfg, word)
 }
 
-// wrapCmdSubstErr attaches a bounded prefix of the inner command's stderr
-// to the original error, if any.
 func wrapCmdSubstErr(err error, stderrBytes []byte) error {
 	msg := sanitizeStderr(stderrBytes)
 	if msg == "" {
@@ -142,9 +137,6 @@ func wrapCmdSubstErr(err error, stderrBytes []byte) error {
 	return fmt.Errorf("%w: %s", err, msg)
 }
 
-// sanitizeStderr trims, bounds, and scrubs non-printable bytes from the
-// stderr of a failing command so the result is safe to include in an
-// error message shown to the user.
 func sanitizeStderr(b []byte) string {
 	b = bytes.TrimRight(b, "\n")
 	if len(b) > maxInnerStderrBytes {

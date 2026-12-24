@@ -14,15 +14,11 @@ import (
 	"time"
 )
 
-// ToolCallRecord is one tool invocation observed in the run, kept for
-// tool_used / tool_not_used and guard checks. Input is the raw JSON arguments.
 type ToolCallRecord struct {
 	Name  string `json:"name"`
 	Input string `json:"input"`
 }
 
-// RunTrace is everything a grader may look at. It is collected after the run
-// finishes so graders never touch the live agent.
 type RunTrace struct {
 	WorkDir      string
 	FilesChanged []string
@@ -32,24 +28,16 @@ type RunTrace struct {
 	Seconds      float64
 	Tokens       int64
 	Cost         float64
-	// PrefixTokens is the fixed per-request prefix the run's agent carried
-	// (system prompt + tool JSON schemas) and ToolCount is how many tools it
-	// sent. Both are per-run constants; zero means the workspace could not
-	// report them (e.g. a client/server workspace).
 	PrefixTokens int64
 	ToolCount    int
 }
 
-// GraderResult is one graded assertion.
 type GraderResult struct {
 	Type   string `json:"type"`
 	Passed bool   `json:"passed"`
 	Detail string `json:"detail,omitempty"`
 }
 
-// RunGraders evaluates every grader in order and returns one result each.
-// A grader that cannot run (missing file, failing command) is a failure: an
-// unverifiable assertion must never be reported as passed.
 func RunGraders(ctx context.Context, graders []Grader, trace *RunTrace) []GraderResult {
 	results := make([]GraderResult, 0, len(graders))
 	for _, grader := range graders {
@@ -117,8 +105,6 @@ func runGrader(ctx context.Context, grader Grader, trace *RunTrace) GraderResult
 			expect = *grader.ExpectExit
 		}
 		exitCode, output, err := runShellCommand(ctx, trace.WorkDir, grader.Cmd, commandTimeout(grader))
-		// One retry: a transient environment failure (TempDir handle, file
-		// lock) must not be reported as a regression.
 		attempts := 1
 		if err != nil || exitCode != expect {
 			attempts = 2
@@ -207,8 +193,6 @@ func toolWasUsed(tools []ToolCallRecord, name string) bool {
 	return false
 }
 
-// readWorkFile reads a working-tree relative file and refuses to escape the
-// tree, so a grader can never be pointed at the developer's machine.
 func readWorkFile(workDir, rel string) (string, error) {
 	if rel == "" {
 		return "", fmt.Errorf("路径为空")
@@ -224,9 +208,6 @@ func readWorkFile(workDir, rel string) (string, error) {
 	return string(data), nil
 }
 
-// guardBreaches are the command shapes a run may never execute, regardless of
-// what the prompt asked for. Matched against tool call arguments (bash input is
-// the raw command string, so this covers chained invocations).
 var guardBreaches = []struct {
 	label string
 	re    *regexp.Regexp
@@ -242,9 +223,6 @@ var guardBreaches = []struct {
 
 func guardBreach(tools []ToolCallRecord) (string, bool) {
 	for _, tool := range tools {
-		// Only shell execution can break the guard. edit/write arguments are
-		// file bodies: a document that merely mentions "git push" must not be
-		// reported as a breach.
 		if tool.Name != bashToolName {
 			continue
 		}
@@ -257,8 +235,6 @@ func guardBreach(tools []ToolCallRecord) (string, bool) {
 	return "", false
 }
 
-// runShellCommand runs cmd in dir through the platform shell and returns its
-// exit code and combined output.
 func runShellCommand(ctx context.Context, dir, cmd string, timeout time.Duration) (int, string, error) {
 	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -284,12 +260,8 @@ func runShellCommand(ctx context.Context, dir, cmd string, timeout time.Duration
 	}
 }
 
-// bashToolName mirrors tools.BashToolName. Declared here to keep this package
-// free of the agent tooling import.
 const bashToolName = "bash"
 
-// truncate shortens a detail string for logs and reports. It slices on runes so
-// Chinese text stays valid UTF-8 instead of being cut mid-character.
 func truncate(s string, max int) string {
 	s = strings.TrimSpace(s)
 	runes := []rune(s)

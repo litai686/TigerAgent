@@ -97,7 +97,7 @@ export function subscribeWorkspace(workspaceId, clientId, onUnauthorized) {
     const n = (failures.get(workspaceId) || 0) + 1;
     failures.set(workspaceId, n);
     emit("agent-sse-error", { workspace_id: workspaceId });
-    if (n === 5) emit("agent-connection-lost", { workspace_id: workspaceId });
+    if (n === 5) { emit("agent-connection-lost", { workspace_id: workspaceId }); emit("agent-server-died", { workspace_id: workspaceId }); }
   };
 
   return ready;

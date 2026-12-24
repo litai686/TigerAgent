@@ -35,8 +35,6 @@ func TestJobOutputStillRunningHint(t *testing.T) {
 	require.Contains(t, hint, "still running after 2m0s")
 	require.Contains(t, hint, "wait=true again")
 
-	// A single long wait must not label a healthy build a dev server: age
-	// before the wait (false) wins over the age the wait itself added.
 	longWait := jobOutputStillRunningHint(300*time.Second, 6*time.Minute, false)
 	require.Contains(t, longWait, "still running after 5m0s")
 	require.NotContains(t, longWait, "long-running process")
@@ -60,7 +58,6 @@ func TestJobOutputWaitReturnsOnCompletion(t *testing.T) {
 	})
 	elapsed := time.Since(start)
 
-	// The completion must end the wait immediately, not after the 300s budget.
 	require.Less(t, elapsed, 10*time.Second, "a finished job must return as soon as it completes")
 	require.False(t, resp.IsError)
 	require.Contains(t, resp.Content, "Status: completed")
@@ -101,7 +98,6 @@ func TestJobOutputLongRunningHint(t *testing.T) {
 	t.Parallel()
 
 	bgShell := startJobShell(t, "sleep 10")
-	// Pretend the job has been alive for six minutes before this wait starts.
 	bgShell.StartedAt = time.Now().Add(-6 * time.Minute)
 
 	resp := runTool(t, NewJobOutputTool(), context.Background(), JobOutputToolName, JobOutputParams{

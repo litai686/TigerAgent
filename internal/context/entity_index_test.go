@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// EntityNgramIndex must satisfy the Index interface so it can be fused via RRF.
 var _ Index = (*EntityNgramIndex)(nil)
 
 func TestSplitIdentifier(t *testing.T) {

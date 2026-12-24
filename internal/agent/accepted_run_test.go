@@ -52,7 +52,6 @@ func TestAcceptedRun_CloseIsIdempotent(t *testing.T) {
 	accept.Close()
 	require.Equal(t, 0, sa.acceptedCount("sid"))
 
-	// Repeated Close must not underflow the counter.
 	accept.Close()
 	accept.Close()
 	require.Equal(t, 0, sa.acceptedCount("sid"))
@@ -77,7 +76,6 @@ func TestAcceptedRun_NilSafe(t *testing.T) {
 	t.Parallel()
 	var accept *AcceptedRun
 	require.Equal(t, "", accept.SessionID())
-	// Must not panic.
 	accept.Close()
 }
 
@@ -85,7 +83,6 @@ func TestCancel_IdleDoesNotRecordPendingCancel(t *testing.T) {
 	t.Parallel()
 	sa, _ := newCancelTestAgent(t)
 
-	// No accepted run, no active request: a true no-op.
 	sa.Cancel("sid")
 	require.False(t, sa.hasPendingCancel("sid"))
 }
@@ -111,8 +108,6 @@ func TestCancel_SecondCancelWhilePendingIsNoOp(t *testing.T) {
 	sa.Cancel("sid")
 	require.True(t, sa.hasPendingCancel("sid"))
 
-	// A second cancel while a pending cancel is already recorded must
-	// remain a single pending cancel; one Run consumes exactly one.
 	sa.Cancel("sid")
 	require.True(t, sa.hasPendingCancel("sid"))
 }
@@ -125,7 +120,6 @@ func TestRun_CancelOnEntryPersistsCanceledTurn(t *testing.T) {
 	require.NoError(t, err)
 
 	accept := sa.BeginAccepted(sess.ID)
-	// A cancel arrives in the accepted-but-not-yet-active window.
 	sa.Cancel(sess.ID)
 	require.True(t, sa.hasPendingCancel(sess.ID))
 
@@ -137,7 +131,6 @@ func TestRun_CancelOnEntryPersistsCanceledTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, result)
 
-	// The pending cancel was consumed and the accept released.
 	require.False(t, sa.hasPendingCancel(sess.ID))
 	require.Equal(t, 0, sa.acceptedCount(sess.ID))
 
@@ -177,7 +170,6 @@ func TestPersistCanceledTurn_WritesAssistantOnlyWhenUserCreated(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 
-	// Simulate PrepareStep having already created the user message.
 	_, err = sa.createUserMessage(t.Context(), SessionAgentCall{
 		SessionID: sess.ID,
 		Prompt:    "hello",
@@ -205,8 +197,6 @@ func TestPersistCanceledTurn_SucceedsWithCanceledContext(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 
-	// Simulate workspace shutdown having already canceled the run
-	// context. WithoutCancel must let the writes through.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 

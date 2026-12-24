@@ -8,31 +8,21 @@ import (
 	"strings"
 )
 
-// Schema represents a JSON schema for tool input validation. It mirrors the
-// subset of charm.land/fantasy/schema.Schema that Generate / ToMap /
-// ToParameters actually populate (no json tags: schemas are converted to plain
-// maps by ToMap, never JSON-marshaled directly).
 type Schema struct {
-	Type        string
-	Properties  map[string]*Schema
-	Required    []string
-	Items       *Schema
-	Description string
-	Enum        []any
-	Format      string
-	Minimum     *float64
-	Maximum     *float64
-	MinLength   *int
-	MaxLength   *int
-	// AdditionalProperties describes the value schema for map types
-	// (JSON Schema "additionalProperties").
+	Type                 string
+	Properties           map[string]*Schema
+	Required             []string
+	Items                *Schema
+	Description          string
+	Enum                 []any
+	Format               string
+	Minimum              *float64
+	Maximum              *float64
+	MinLength            *int
+	MaxLength            *int
 	AdditionalProperties *Schema
 }
 
-// Generate generates a JSON schema from a reflect.Type. It recursively
-// processes struct fields, arrays, maps, and primitive types. This is a
-// self-contained re-implementation of fantasy/schema.Generate so the mirror
-// package needs no vendor schema dependency.
 func Generate(t reflect.Type) Schema {
 	return generateSchemaRecursive(t, make(map[reflect.Type]bool))
 }
@@ -137,12 +127,6 @@ func generateSchemaRecursive(t reflect.Type, visited map[reflect.Type]bool) Sche
 	}
 }
 
-// applyNumericBounds copies the numeric bounds declared as struct tags onto the
-// generated schema. Tools use these tags to make a range machine-readable
-// instead of leaving it only in the description, where weaker models miss it.
-// Invalid values are ignored on purpose: a typo in a tag must never break the
-// whole tool catalogue. NaN/±Inf count as invalid too: JSON cannot encode them,
-// and a marshal failure would silently drop that tool's whole schema.
 func applyNumericBounds(schema *Schema, tag reflect.StructTag) {
 	if v := tag.Get("minimum"); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
@@ -166,11 +150,6 @@ func applyNumericBounds(schema *Schema, tag reflect.StructTag) {
 	}
 }
 
-// ToParameters converts a Schema to the parameters map format expected by
-// ToolInfo. Mirrors fantasy/schema.ToParameters exactly: it iterates the
-// top-level properties and produces a flat map of name -> ToMap(property),
-// deliberately omitting the "type":"object" / "properties" / "required"
-// wrappers so the wire output is byte-identical to the original fantasy path.
 func ToParameters(s Schema) map[string]any {
 	if s.Properties == nil {
 		return make(map[string]any)
@@ -183,8 +162,6 @@ func ToParameters(s Schema) map[string]any {
 	return result
 }
 
-// ToMap converts a Schema to a map representation suitable for JSON Schema.
-// Mirrors fantasy/schema.ToMap exactly.
 func ToMap(schema Schema) map[string]any {
 	result := make(map[string]any)
 
@@ -238,8 +215,6 @@ func ToMap(schema Schema) map[string]any {
 
 	if schema.Items != nil {
 		itemsMap := ToMap(*schema.Items)
-		// Ensure type is always set for items, even if it was blank for
-		// llama.cpp compatibility.
 		if _, hasType := itemsMap["type"]; !hasType && schema.Items.Type == "" {
 			if len(schema.Items.Properties) > 0 {
 				itemsMap["type"] = "object"

@@ -13,7 +13,7 @@ import (
 func TestManagerDeleteSession(t *testing.T) {
 	store, err := NewSQLiteStore(t.TempDir())
 	require.NoError(t, err)
-	defer store.Close() //nolint:errcheck
+	defer store.Close()
 	m := NewManagerWithStore(store)
 
 	m.Compact("a", []message.Message{{ID: "1", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "archived a"}}}})
@@ -27,14 +27,13 @@ func TestManagerDeleteSession(t *testing.T) {
 func TestManagerReconcile(t *testing.T) {
 	store, err := NewSQLiteStore(t.TempDir())
 	require.NoError(t, err)
-	defer store.Close() //nolint:errcheck
+	defer store.Close()
 	m := NewManagerWithStore(store)
 
 	m.Compact("a", []message.Message{{ID: "1", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "archived a"}}}})
 	m.Compact("b", []message.Message{{ID: "2", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "archived b"}}}})
 	m.Compact("c", []message.Message{{ID: "3", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "archived c"}}}})
 
-	// Only "a" and "b" still exist in the main DB; "c" is an orphan.
 	n, err := m.Reconcile([]string{"a", "b"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), n)
@@ -68,19 +67,14 @@ func TestManagerCompactExtractsAndArchives(t *testing.T) {
 	require.Contains(t, block, "- [goal]")
 	require.Contains(t, block, "- [decision]")
 
-	// Rail 3: archived history is recallable by content.
 	recalled := m.RecallText("sess-1", "back up deleting personal files", 5)
 	require.True(t, strings.Contains(recalled, "You must back up before deleting personal files"),
 		"compressed-away detail must be recallable")
 
-	// Across a second compaction the anchors accumulate (dedupe by key).
 	m.Compact("sess-1", msgs)
 	require.GreaterOrEqual(t, m.AnchorsFor("sess-1").Len(), 3)
 }
 
-// TestManagerAnchorsIsolatedPerSession verifies Rail 0 partitioning: anchors
-// extracted while compacting one session must never appear in another
-// session's anchor block, and deleting a session drops its anchors.
 func TestManagerAnchorsIsolatedPerSession(t *testing.T) {
 	m := NewManager()
 	m.Compact("sess-a", []message.Message{{
@@ -117,8 +111,6 @@ func TestManagerChineseRecall(t *testing.T) {
 			},
 		},
 	}
-	// The default manager wires the CJK-aware NgramIndex, so Chinese recall
-	// works offline (no embedding model required).
 	m.Compact("sess-cn", msgs)
 	recalled := m.RecallText("sess-cn", "五轨 上下文 压缩 信息", 3)
 	require.Contains(t, recalled, "五轨上下文架构",
@@ -138,11 +130,9 @@ func TestManagerResumeRoundTrip(t *testing.T) {
 	}
 	block := m.Compact("sess-1", msgs)
 
-	// Simulate what summarize() injects into the summary message.
 	summary := message.Message{Role: message.Assistant}
 	summary.PrependContent("---\n" + block + "\n---\n")
 
-	// On resume, a fresh manager repopulates Rail 0 from the persisted block.
 	fresh := NewManager()
 	anchors := fresh.AnchorsFor("sess-1")
 	anchors.Merge(ParseAnchorsFromText(summary.Content().Text))
@@ -151,9 +141,6 @@ func TestManagerResumeRoundTrip(t *testing.T) {
 	require.Contains(t, anchors.All()[0].Value, "分层压缩抗丢失架构")
 }
 
-// TestManagerCompactSummaryMessage verifies that a prior summary message is
-// not re-extracted sentence-by-sentence: its anchor block is parsed back
-// verbatim, and the archived Rail 3 text has the block stripped.
 func TestManagerCompactSummaryMessage(t *testing.T) {
 	m := NewManager()
 	block := m.Compact("sess-1", []message.Message{{
@@ -165,12 +152,10 @@ func TestManagerCompactSummaryMessage(t *testing.T) {
 	}})
 	require.NotEmpty(t, block)
 
-	// Build the summary message exactly as summarize() persists it.
 	summary := message.Message{ID: "s1", Role: message.Assistant, IsSummaryMessage: true}
 	summary.AppendContent("compressed narrative of earlier work")
 	summary.PrependContent("---\n" + block + "\n---\n")
 
-	// A fresh manager (simulated restart) compacts the superseded summary.
 	fresh := NewManager()
 	newBlock := fresh.Compact("sess-1", []message.Message{summary})
 	require.Contains(t, newBlock, "分层压缩抗丢失架构",
@@ -178,17 +163,12 @@ func TestManagerCompactSummaryMessage(t *testing.T) {
 	require.NotContains(t, newBlock, "- [constraint] - [",
 		"rendered anchor lines must not be re-extracted as new anchors")
 
-	// Rail 3 must archive the narrative without the anchor block.
 	recalled := fresh.RecallText("sess-1", "compressed narrative earlier work", 3)
 	require.Contains(t, recalled, "compressed narrative of earlier work")
 	require.NotContains(t, recalled, anchorHeader,
 		"archived summary text must have the anchor block stripped")
 }
 
-// TestManagerPersistReload verifies Phase B: archived history survives a
-// Manager "restart" because it is durably persisted to the SQLite store and
-// re-hydrated on construction. This is what makes Rail 3 recall survive
-// process restarts (the old in-memory index lost everything on exit).
 func TestManagerPersistReload(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewSQLiteStore(dir)
@@ -204,15 +184,12 @@ func TestManagerPersistReload(t *testing.T) {
 		},
 	}})
 
-	// Simulate a process restart: a brand-new manager over the same store.
 	m2 := NewManagerWithStore(store)
 	recalled := m2.RecallText("sess-1", "五轨 架构 兜底 压缩", 3)
 	require.Contains(t, recalled, "分层压缩会丢失关键信息",
 		"archived history must survive a manager restart via the SQLite store")
 }
 
-// TestManagerRecallRankedWithinBudget verifies the token budget caps how much
-// recalled history is returned while still returning at least one hit.
 func TestManagerRecallRankedWithinBudget(t *testing.T) {
 	m := NewManager()
 	for i := 0; i < 10; i++ {
@@ -224,7 +201,6 @@ func TestManagerRecallRankedWithinBudget(t *testing.T) {
 			},
 		}})
 	}
-	// Tiny budget: only the first (longest-fitting) entry may be returned.
 	got := m.RecallRankedWithin(context.Background(), "sess-1", "rail three recall budget token", 12, 50)
 	require.Greater(t, len(got), 0, "at least one entry when something matches")
 	require.LessOrEqual(t, len(got), 2, "budget must cap recalled entries")
@@ -234,9 +210,6 @@ func strictMsg(id, text string) message.Message {
 	return message.Message{ID: id, Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: text}}}
 }
 
-// TestRecallStrictRelevanceFloor: the strict path must return EMPTY when the
-// only overlap with the archive is a single common word — unlike the lenient
-// path, which always surfaces its least-irrelevant candidate.
 func TestRecallStrictRelevanceFloor(t *testing.T) {
 	m := NewManager()
 	m.Compact("s", []message.Message{strictMsg("u1", "We decided to keep the Rail 0 anchor layer for safety")})
@@ -256,8 +229,6 @@ func TestRecallStrictRelevanceFloor(t *testing.T) {
 	}), "zero budget must recall nothing")
 }
 
-// TestRecallStrictEntityMatchRescues: a precise code-entity match is
-// sufficient relevance on its own, even with sub-threshold token overlap.
 func TestRecallStrictEntityMatchRescues(t *testing.T) {
 	m := NewManager()
 	m.Compact("s", []message.Message{strictMsg("u1", "buildAgent wires coordinator and permissions")})
@@ -267,8 +238,6 @@ func TestRecallStrictEntityMatchRescues(t *testing.T) {
 	require.Len(t, got, 1)
 }
 
-// TestRecallStrictExcludeAndCaps verifies the exclusion predicate and the
-// MaxEntries cap.
 func TestRecallStrictExcludeAndCaps(t *testing.T) {
 	m := NewManager()
 	for i := 0; i < 10; i++ {
@@ -287,7 +256,6 @@ func TestRecallStrictExcludeAndCaps(t *testing.T) {
 	}
 }
 
-// TestRecallStrictTruncatesOversizedEntry verifies the per-entry token cap.
 func TestRecallStrictTruncatesOversizedEntry(t *testing.T) {
 	m := NewManager()
 	long := "anchor safety " + strings.Repeat("padding word soup ", 200)

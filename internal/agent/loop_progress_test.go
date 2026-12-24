@@ -59,16 +59,12 @@ func TestResolveNoWriteGuardLimits(t *testing.T) {
 	require.Equal(t, defaultNoWriteHardStopAfter, defaults.hardStopAfter)
 	require.Equal(t, defaultNoWriteTimeBudget, defaults.timeBudget)
 
-	// Out-of-order custom values are clamped into a meaningful ladder instead
-	// of disabling the guard or making the nudge fire after the hard stop.
 	custom := resolveNoWriteGuardLimits(20, 10, 5, time.Minute)
 	require.Equal(t, 20, custom.nudgeAfter)
 	require.Greater(t, custom.nudge2After, custom.nudgeAfter)
 	require.Greater(t, custom.hardStopAfter, custom.nudge2After)
 	require.Equal(t, time.Minute, custom.timeBudget)
 
-	// A negative budget is the explicit "disabled" sentinel and must survive
-	// resolution; the loop only compares against a positive budget.
 	disabled := resolveNoWriteGuardLimits(0, 0, 0, -time.Second)
 	require.Equal(t, -time.Second, disabled.timeBudget)
 }

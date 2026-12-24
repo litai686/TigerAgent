@@ -83,7 +83,6 @@ func TestApplyEditToContentPartialSuccess(t *testing.T) {
 
 	content := "line 1\nline 2\nline 3\n"
 
-	// Test successful edit.
 	newContent, _, err := applyEditToContent(content, MultiEditOperation{
 		OldString: "line 1",
 		NewString: "LINE 1",
@@ -92,7 +91,6 @@ func TestApplyEditToContentPartialSuccess(t *testing.T) {
 	require.Contains(t, newContent, "LINE 1")
 	require.Contains(t, newContent, "line 2")
 
-	// Test failed edit (string not found).
 	_, _, err = applyEditToContent(content, MultiEditOperation{
 		OldString: "line 99",
 		NewString: "LINE 99",
@@ -107,20 +105,17 @@ func TestMultiEditSequentialApplication(t *testing.T) {
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "test.txt")
 
-	// Create test file.
 	content := "line 1\nline 2\nline 3\nline 4\n"
 	err := os.WriteFile(testFile, []byte(content), 0o644)
 	require.NoError(t, err)
 
-	// Manually test the sequential application logic.
 	currentContent := content
 
-	// Apply edits sequentially, tracking failures.
 	edits := []MultiEditOperation{
-		{OldString: "line 1", NewString: "LINE 1"},   // Should succeed
-		{OldString: "line 99", NewString: "LINE 99"}, // Should fail - doesn't exist
-		{OldString: "line 3", NewString: "LINE 3"},   // Should succeed
-		{OldString: "line 2", NewString: "LINE 2"},   // Should succeed - still exists
+		{OldString: "line 1", NewString: "LINE 1"},
+		{OldString: "line 99", NewString: "LINE 99"},
+		{OldString: "line 3", NewString: "LINE 3"},
+		{OldString: "line 2", NewString: "LINE 2"},
 	}
 
 	var failedEdits []FailedEdit
@@ -140,19 +135,16 @@ func TestMultiEditSequentialApplication(t *testing.T) {
 		successCount++
 	}
 
-	// Verify results.
 	require.Equal(t, 3, successCount, "Expected 3 successful edits")
 	require.Len(t, failedEdits, 1, "Expected 1 failed edit")
 
-	// Check failed edit details.
 	require.Equal(t, 2, failedEdits[0].Index)
 	require.Contains(t, failedEdits[0].Error, "not found")
 
-	// Verify content changes.
 	require.Contains(t, currentContent, "LINE 1")
 	require.Contains(t, currentContent, "LINE 2")
 	require.Contains(t, currentContent, "LINE 3")
-	require.Contains(t, currentContent, "line 4") // Original unchanged
+	require.Contains(t, currentContent, "line 4")
 	require.NotContains(t, currentContent, "LINE 99")
 }
 
@@ -220,7 +212,6 @@ func TestApplyEditToContentViewLineNumbersAutoStripped(t *testing.T) {
 
 	content := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hello\")\n}\n"
 
-	// Simulate old_string copied from view output with line number prefixes.
 	oldStringWithLineNumbers := "     1|package main\n     2|\n     3|import \"fmt\""
 	newStringWithLineNumbers := "     1|package main\n     2|\n     3|import \"fmt\"\n     4|import \"os\""
 
@@ -239,7 +230,6 @@ func TestApplyEditToContentViewArtifactsStripped(t *testing.T) {
 
 	content := "alpha\nbeta\ngamma\n"
 
-	// Simulate old_string copied from view output with <file> tags and line numbers.
 	oldStringWithArtifacts := "<file>\n     1|alpha\n     2|beta\n</file>"
 	newStringWithArtifacts := "<file>\n     1|alpha\n     2|BETA\n</file>"
 
@@ -258,7 +248,6 @@ func TestApplyEditToContentNoStrippingWhenOnlySomeLinesHaveNumbers(t *testing.T)
 
 	content := "alpha\nbeta\ngamma\n"
 
-	// Only some lines have line number prefixes — should NOT strip.
 	oldStringMixed := "     1|alpha\nbeta\n"
 
 	_, _, err := applyEditToContent(content, MultiEditOperation{
@@ -275,7 +264,6 @@ func TestApplyEditToContentReplaceAllWithLineNumbers(t *testing.T) {
 
 	content := "foo\nbar\nfoo\nbaz\n"
 
-	// All lines have line number prefixes.
 	oldStringWithLineNumbers := "     1|foo\n     2|bar\n     3|foo"
 	newStringWithLineNumbers := "     1|FOO\n     2|bar\n     3|FOO"
 
@@ -357,9 +345,6 @@ func joinLines(lines []string) string {
 	return result
 }
 
-// The model regularly sends the edit tool's flat shape to multiedit when it
-// parallelizes one replacement per call; the decoded params must treat it as a
-// single edit instead of an empty edits array.
 func TestMultiEditParamsAcceptsFlatShorthand(t *testing.T) {
 	t.Parallel()
 
@@ -376,8 +361,6 @@ func TestMultiEditParamsAcceptsFlatShorthand(t *testing.T) {
 	require.True(t, params.flatShorthand)
 }
 
-// File creation uses an empty old_string; the flat shape must keep that
-// meaning instead of being mistaken for a malformed pair.
 func TestMultiEditParamsAcceptsFlatCreation(t *testing.T) {
 	t.Parallel()
 
@@ -414,9 +397,6 @@ func TestMultiEditParamsKeepsCanonicalShape(t *testing.T) {
 	require.Equal(t, []string{"edits", "file_path"}, params.receivedFields)
 }
 
-// Without new_string the flat shape is not a deletion request: wiping content
-// on a guess is worse than one corrective error, and the error must name the
-// fields that did arrive so the next call can be fixed without a view round.
 func TestMultiEditParamsFlatOldStringAloneIsNotAnEdit(t *testing.T) {
 	t.Parallel()
 

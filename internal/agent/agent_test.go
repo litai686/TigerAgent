@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -8,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"charm.land/x/vcr"
 	"github.com/stretchr/testify/assert"
@@ -74,7 +74,6 @@ func TestCoderAgent(t *testing.T) {
 
 				msgs, err := env.messages.List(t.Context(), session.ID)
 				require.NoError(t, err)
-				// Should have the agent and user message
 				assert.Equal(t, len(msgs), 2)
 			})
 			t.Run("read a file", func(t *testing.T) {
@@ -667,7 +666,6 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	sess, err := env.sessions.Create(ctx, "test")
 	require.NoError(t, err)
 
-	// User message with text, a text attachment, and an image attachment.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.User,
 		Parts: []message.ContentPart{
@@ -681,9 +679,7 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	msgs, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 
-	// When supportsImages is false, image attachments should be stripped.
 	history, _ := agent.preparePrompt(ctx, msgs)
-	// First message is the system reminder, second is the user message.
 	require.Len(t, history, 2)
 	require.Len(t, history[1].Content, 1)
 	text, ok := fantasy.AsMessagePart[fantasy.TextPart](history[1].Content[0])
@@ -691,8 +687,6 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	require.Contains(t, text.Text, "hello world")
 	require.Contains(t, text.Text, "important notes")
 
-	// 统一视觉链路：无论 supportsImages 取值，图片附件一律从历史剥离
-	// （识别由服务端直调 describe / base64 内联，见 ingestAttachments）。
 	history, _ = agent.preparePrompt(ctx, msgs)
 	require.Len(t, history, 2)
 	require.Len(t, history[1].Content, 1)
@@ -710,7 +704,6 @@ func TestPreparePrompt_OrphanedToolUse(t *testing.T) {
 	sess, err := env.sessions.Create(ctx, "test")
 	require.NoError(t, err)
 
-	// Create a user message.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.User,
 		Parts: []message.ContentPart{
@@ -719,8 +712,6 @@ func TestPreparePrompt_OrphanedToolUse(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Create an assistant message with a tool call but no tool result —
-	// this simulates a cancelled/interrupted agent tool call.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
@@ -735,7 +726,6 @@ func TestPreparePrompt_OrphanedToolUse(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Create the next user message (the one that interrupted the tool call).
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.User,
 		Parts: []message.ContentPart{
@@ -749,8 +739,6 @@ func TestPreparePrompt_OrphanedToolUse(t *testing.T) {
 
 	history, _ := agent.preparePrompt(ctx, msgs)
 
-	// The orphaned tool call must be dropped entirely: no tool_call part and
-	// no synthetic tool result for it. The assistant's narrative text is kept.
 	for _, msg := range history {
 		for _, part := range msg.Content {
 			if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
@@ -789,7 +777,6 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Assistant with 2 tool calls: one has a result, one is orphaned.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
@@ -809,7 +796,6 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Only one tool result — for call_ok.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Tool,
 		Parts: []message.ContentPart{
@@ -827,7 +813,6 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 
 	history, _ := agent.preparePrompt(ctx, msgs)
 
-	// The orphaned call must be dropped; the successful call must be kept.
 	droppedFound := false
 	keptFound := false
 	for _, msg := range history {
@@ -844,7 +829,6 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 	}
 	require.False(t, droppedFound, "orphaned tool call should be dropped")
 	require.True(t, keptFound, "successful tool call should be kept")
-	// No synthetic result for the orphaned call.
 	for _, msg := range history {
 		if msg.Role != fantasy.MessageRoleTool {
 			continue
@@ -872,9 +856,6 @@ func TestPreparePrompt_OrphanedToolUse_DeletedFromStore(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Assistant message with ONLY an orphaned tool call (no text/reasoning):
-	// it must be deleted entirely from the store, not merely dropped from the
-	// wire, so it stops re-inflating recent_tokens every turn.
 	orphanMsg, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
@@ -893,12 +874,9 @@ func TestPreparePrompt_OrphanedToolUse_DeletedFromStore(t *testing.T) {
 	require.NoError(t, err)
 	_, _ = agent.preparePrompt(ctx, msgs)
 
-	// The whole orphaned message must be gone from the store.
 	_, err = env.messages.Get(ctx, orphanMsg.ID)
 	require.Error(t, err, "orphaned tool call message should be deleted from the store")
 
-	// Partial orphan: a mixed assistant message (one ok call, one orphaned)
-	// must be updated in place, keeping the ok call and dropping the orphan.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role: message.Assistant,
 		Parts: []message.ContentPart{
@@ -917,8 +895,6 @@ func TestPreparePrompt_OrphanedToolUse_DeletedFromStore(t *testing.T) {
 	require.NoError(t, err)
 	_, _ = agent.preparePrompt(ctx, msgs)
 
-	// The mixed message must still exist but with only call_ok — the orphaned
-	// call must be gone from the store.
 	stored, err := env.messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 	foundOK := false
@@ -942,19 +918,16 @@ func TestClampContextUnderLimit(t *testing.T) {
 	sess, err := env.sessions.Create(ctx, "test")
 	require.NoError(t, err)
 
-	// Lead message (index 0) — must survive clamping.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role:  message.Assistant,
 		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("s", 40)}},
 	})
 	require.NoError(t, err)
-	// Original task goal (user) — must survive clamping.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role:  message.User,
 		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("g", 40)}},
 	})
 	require.NoError(t, err)
-	// Several oversized recent steps that should be trimmed from the oldest.
 	for i := 0; i < 5; i++ {
 		_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 			Role:  message.Assistant,
@@ -971,8 +944,6 @@ func TestClampContextUnderLimit(t *testing.T) {
 	}
 
 	before := len(msgs)
-	// Tiny context window => very low clamp limit => oldest steps must drop.
-	// No fixed overhead wired here, so the clamp falls back to contextLimit/4.
 	msgs, tokens = agent.clampContextUnderLimit(ctx, msgs, tokens, sess.ID, 512, 0)
 	after := len(msgs)
 
@@ -987,13 +958,155 @@ func TestClampContextUnderLimit(t *testing.T) {
 	require.True(t, foundGoal, "user task goal must survive clamp")
 }
 
-// TestClampContextUnderLimitReservesFixedOverhead pins the summarize-resume
-// loop fix: when a large fixed overhead (tool schemas) eats most of the
-// context window, the clamp must target the TRUE remaining budget
-// (contextLimit - fixedOverhead), not contextLimit/2. With contextLimit/2 the
-// post-clamp history could still push the guard's committedTokens (which DOES
-// count schemas) back over the 70% threshold, re-firing summarize on the next
-// step. The new target leaves the next request safely under the guard.
+func TestClampContextUnderLimitDropsWholeToolGroup(t *testing.T) {
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("s", 40)}},
+	})
+	require.NoError(t, err)
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("g", 40)}},
+	})
+	require.NoError(t, err)
+	callMsg, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: strings.Repeat("a", 400)},
+			message.ToolCall{ID: "call_clamp_1", Name: "view", Input: `{}`, Finished: true},
+			message.ToolCall{ID: "call_clamp_2", Name: "view", Input: `{}`, Finished: true},
+		},
+	})
+	require.NoError(t, err)
+	toolMsg1, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Tool,
+		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_clamp_1", Name: "view", Content: strings.Repeat("r", 400)}},
+	})
+	require.NoError(t, err)
+	toolMsg2, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Tool,
+		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_clamp_2", Name: "view", Content: strings.Repeat("r", 400)}},
+	})
+	require.NoError(t, err)
+	finalMsg, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("f", 40)}},
+	})
+	require.NoError(t, err)
+
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	var tokens int64
+	for _, m := range msgs {
+		tokens += messageTokenCount(m)
+	}
+	msgs, _ = agent.clampContextUnderLimit(ctx, msgs, tokens, sess.ID, 512, 0)
+
+	ids := make(map[string]struct{}, len(msgs))
+	for _, m := range msgs {
+		ids[m.ID] = struct{}{}
+	}
+	_, hasCall := ids[callMsg.ID]
+	_, hasTool1 := ids[toolMsg1.ID]
+	_, hasTool2 := ids[toolMsg2.ID]
+	require.False(t, hasCall)
+	require.False(t, hasTool1)
+	require.False(t, hasTool2)
+	_, hasFinal := ids[finalMsg.ID]
+	require.True(t, hasFinal)
+	for _, m := range msgs {
+		for _, tr := range m.ToolResults() {
+			require.NotEqual(t, "call_clamp_1", tr.ToolCallID)
+			require.NotEqual(t, "call_clamp_2", tr.ToolCallID)
+		}
+	}
+}
+
+func TestClampContextUnderLimitKeepsGroupOnBatchFailure(t *testing.T) {
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("g", 40)}},
+	})
+	require.NoError(t, err)
+	callMsg, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: strings.Repeat("a", 400)},
+			message.ToolCall{ID: "call_clamp_fail_1", Name: "view", Input: `{}`, Finished: true},
+			message.ToolCall{ID: "call_clamp_fail_2", Name: "view", Input: `{}`, Finished: true},
+		},
+	})
+	require.NoError(t, err)
+	toolMsg1, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Tool,
+		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_clamp_fail_1", Name: "view", Content: strings.Repeat("r", 400)}},
+	})
+	require.NoError(t, err)
+	toolMsg2, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Tool,
+		Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_clamp_fail_2", Name: "view", Content: strings.Repeat("r", 400)}},
+	})
+	require.NoError(t, err)
+	finalMsg, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("f", 40)}},
+	})
+	require.NoError(t, err)
+
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	var tokens int64
+	for _, m := range msgs {
+		tokens += messageTokenCount(m)
+	}
+	agent.messages = failingBatchMessages{Service: env.messages, err: fmt.Errorf("batch failed")}
+	got, gotTokens := agent.clampContextUnderLimit(ctx, msgs, tokens, sess.ID, 512, 0)
+	require.Len(t, got, len(msgs))
+	require.Equal(t, tokens, gotTokens)
+
+	stored, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, stored, len(msgs))
+	for _, m := range stored {
+		require.False(t, m.IsCompressed)
+	}
+	for _, id := range []string{callMsg.ID, toolMsg1.ID, toolMsg2.ID, finalMsg.ID} {
+		found := false
+		for _, m := range stored {
+			if m.ID == id {
+				found = true
+				break
+			}
+		}
+		require.True(t, found)
+	}
+}
+
+type failingBatchMessages struct {
+	message.Service
+	err error
+}
+
+func (f failingBatchMessages) MarkCompressedBatch(ctx context.Context, ids []string) error {
+	return f.err
+}
+
 func TestClampContextUnderLimitReservesFixedOverhead(t *testing.T) {
 	env := testEnv(t)
 	sa := testSessionAgent(env, nil, nil, "test prompt")
@@ -1003,7 +1116,6 @@ func TestClampContextUnderLimitReservesFixedOverhead(t *testing.T) {
 	sess, err := env.sessions.Create(ctx, "test")
 	require.NoError(t, err)
 
-	// Lead summary (index 0) + user goal + 20 oversized assistant steps.
 	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
 		Role:  message.Assistant,
 		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("s", 40)}},
@@ -1029,19 +1141,14 @@ func TestClampContextUnderLimitReservesFixedOverhead(t *testing.T) {
 		tokens += approxTokenCount(m.Content().Text)
 	}
 
-	// Simulate a 64k window where tool schemas consume ~36k tokens.
 	const cw = 65536
 	const fixedOverhead = 36000
-	guardThreshold := contextLimit(cw) // 40632 (62% small-window rule)
+	guardThreshold := contextLimit(cw)
 
 	msgs, tokens = agent.clampContextUnderLimit(ctx, msgs, tokens, sess.ID, cw, fixedOverhead)
 
-	// The surviving history must fit the true remaining budget so the next
-	// request's committedTokens (= history + fixedOverhead) stays under the
-	// guard threshold. We assert strictly: history + overhead < threshold.
 	require.Less(t, tokens+fixedOverhead, guardThreshold,
 		"clamped history + fixed overhead must stay under the guard threshold")
-	// Core memory survives: lead (index 0) and the user goal must remain.
 	require.Equal(t, message.Assistant, msgs[0].Role, "lead summary must survive")
 	foundGoal := false
 	for _, m := range msgs {
@@ -1052,25 +1159,13 @@ func TestClampContextUnderLimitReservesFixedOverhead(t *testing.T) {
 	require.True(t, foundGoal, "user task goal must survive clamp")
 }
 
-// TestDeriveKeepRecentShrinksWithOverhead pins the companion fix: when fixed
-// overhead dominates the window, the verbatim recent tail must shrink so it
-// does not refill the budget and re-trigger summarize.
 func TestDeriveKeepRecentShrinksWithOverhead(t *testing.T) {
-	// No overhead: normal window-based choice (capped 12).
 	require.Equal(t, 8, deriveKeepRecent(65536, 0))
-	// 43k overhead exceeds the 62% small-window budget (40632) => clamp to floor 2.
 	require.Equal(t, 2, deriveKeepRecent(65536, 43000))
-	// Small overhead: still shrinks below the 8 the bare window would allow
-	// (budget 40632-20000=20632 => 5).
 	require.Equal(t, 5, deriveKeepRecent(65536, 20000))
-	// Large window + modest overhead: budget is ample, no shrink below window default.
 	require.Equal(t, 12, deriveKeepRecent(200000, 5000))
 }
 
-// TestDeriveKeepRecentCountEnforcesTokenBudget pins the second half of the tail
-// fix: the count heuristic alone let a single oversized message (an 88KB model
-// output kept "verbatim") blow past everything left under the guard, so the
-// tail must also be cut by tokens.
 func TestDeriveKeepRecentCountEnforcesTokenBudget(t *testing.T) {
 	const cw, overhead = 65536, 16381
 	budget := recentTailBudget(cw, overhead)
@@ -1084,7 +1179,6 @@ func TestDeriveKeepRecentCountEnforcesTokenBudget(t *testing.T) {
 		}
 	}
 
-	// 6 small messages fit the budget: the count heuristic decides.
 	small := make([]message.Message, 0, 8)
 	small = append(small, msg("goal"))
 	for i := 0; i < 7; i++ {
@@ -1094,11 +1188,6 @@ func TestDeriveKeepRecentCountEnforcesTokenBudget(t *testing.T) {
 	require.False(t, limited, "small messages must not trigger the token cut")
 	require.Equal(t, deriveKeepRecent(cw, overhead), kept)
 
-	// One huge message inside the would-be tail: the token budget must cut the
-	// tail below the count heuristic, but never below the floor that keeps the
-	// turn alive. The huge message sits far enough from the end that the count
-	// heuristic WOULD have kept it, which is exactly the case the budget must
-	// override.
 	huge := make([]message.Message, 0, 12)
 	huge = append(huge, msg("goal"))
 	for i := 0; i < 12; i++ {
@@ -1112,7 +1201,6 @@ func TestDeriveKeepRecentCountEnforcesTokenBudget(t *testing.T) {
 	require.GreaterOrEqual(t, kept, minRecentTail)
 	require.Less(t, kept, deriveKeepRecent(cw, overhead))
 
-	// The goal is never part of the tail: keep can never exceed it.
 	require.LessOrEqual(t, kept, len(huge)-1)
 }
 
@@ -1123,10 +1211,6 @@ func TestRecentTailBudgetLeavesRoomForTheSummary(t *testing.T) {
 		"the tail budget must reserve room for the summary and the clamp margin")
 	require.Greater(t, budget, int64(512), "the floor keeps the tail usable on tiny windows")
 
-	// The tail must also leave the work window behind: sized up to the clamp's
-	// own limit it lands the next request right under the guard and compaction
-	// runs every few steps (field log: tail 1.9k → 16.6k while the landing
-	// point rose 19k → 36k across four compactions).
 	left := func(cw int64) int64 {
 		return usableRequestBudget(cw, 16381) - int64(deriveSummaryMaxTokens(cw))*2 - recentTailBudget(cw, 16381)
 	}
@@ -1135,9 +1219,6 @@ func TestRecentTailBudgetLeavesRoomForTheSummary(t *testing.T) {
 		"on the target window the whole work window survives the tail")
 }
 
-// TestCompactionTargetLeavesAWorkWindow pins the anti-thrash target: a
-// compaction must land meaningfully BELOW the guard, otherwise the local-model
-// runs compacted every ~4 steps (15-70s each).
 func TestCompactionTargetLeavesAWorkWindow(t *testing.T) {
 	const cw, overhead = 65536, 16381
 	guard := committedGuardLimit(cw)
@@ -1146,22 +1227,13 @@ func TestCompactionTargetLeavesAWorkWindow(t *testing.T) {
 	require.Less(t, target, guard-overhead)
 	require.Equal(t, int64(float64(guard-overhead)*compactionHeadroomRatio), target)
 
-	// No usable budget (overhead eats the window): the target collapses to 0
-	// rather than going negative, and the clamp's own floor takes over.
 	require.Equal(t, int64(0), compactionTargetBudget(cw, guard+1))
 }
 
-// TestNextSummarizeResumeIsProgressAware pins the fix for the local-model
-// symptom: a long turn that needs several compactions was killed by a
-// per-turn cap even though every compaction worked.
 func TestNextSummarizeResumeIsProgressAware(t *testing.T) {
-	// A run that did real work before tripping resets the counter, so a long
-	// productive turn never reaches the cap no matter how often it compacts.
 	require.Equal(t, 1, nextSummarizeResume(compactionSignal{steps: compactionProgressSteps}, 4))
 	require.Equal(t, 1, nextSummarizeResume(compactionSignal{steps: 12}, 99))
 
-	// A run that re-trips after a step or two is a spin: the counter keeps
-	// accumulating so the cap (maxSummarizeResumes) can end the turn.
 	require.Equal(t, 5, nextSummarizeResume(compactionSignal{steps: 1}, 4))
 	require.Equal(t, 2, nextSummarizeResume(compactionSignal{steps: compactionProgressSteps - 1}, 1))
 }
@@ -1180,12 +1252,10 @@ func TestDedupeSummaryDigest(t *testing.T) {
 	merged, dropped := dedupeSummaryDigest(text)
 	require.Equal(t, 1, dropped, "the repeated sentence must collapse")
 	require.Equal(t, 1, strings.Count(merged, "refreshing the token"))
-	// Structural lines and very short lines are preserved as written.
 	require.Contains(t, merged, "[Session Facts]")
 	require.Contains(t, merged, "---")
 	require.Equal(t, 2, strings.Count(merged, "Short."))
 
-	// Nothing to collapse -> identical text, zero count.
 	same, n := dedupeSummaryDigest("a single line of prose")
 	require.Zero(t, n)
 	require.Equal(t, "a single line of prose", same)
@@ -1195,37 +1265,26 @@ func TestTruncateToolOutputDeterministically(t *testing.T) {
 	cw := int64(64000)
 	capTokens := int64(deriveToolResultMaxTokens(cw))
 
-	big := strings.Repeat("filler line of output\n", 4000) // ~20k tokens raw
+	big := strings.Repeat("filler line of output\n", 4000)
 	out := truncateToolOutputDeterministically(big, cw)
 	require.LessOrEqual(t, approxTokenCount(out), capTokens,
 		"the deterministic fallback must respect the tool-result cap")
 	require.Contains(t, out, "dropped to fit the context window")
 
-	// Small outputs pass through untouched.
 	small := "ok: 3 files changed"
 	require.Equal(t, small, truncateToolOutputDeterministically(small, cw))
 }
 
-// TestToolResultCompressThresholdIsEager pins the lower ingress threshold: at
-// 12% a single 10k-token dump entered history raw on every step. The floor
-// stays at 2000 so a recall result (recallToolTokenBudget) is never large
-// enough to be compressed again.
 func TestToolResultCompressThresholdIsEager(t *testing.T) {
 	require.Equal(t, 3840, deriveToolResultCompressThreshold(64000))
 	require.Equal(t, 2000, deriveToolResultCompressThreshold(8000), "floor keeps tiny windows sane")
 	require.GreaterOrEqual(t, deriveToolResultCompressThreshold(8000), recallToolTokenBudget)
 
-	// Ceiling: 6% of a 1M-token window is 60k, which let a 25.6k-token tool
-	// result enter the context untouched on a huge-window model.
 	require.Equal(t, toolResultCompressThresholdCap, deriveToolResultCompressThreshold(1_000_000))
 	require.Greater(t, deriveToolResultCompressThreshold(1_000_000), recallToolTokenBudget,
 		"still above the recall budget, so a recall result is never re-compressed")
 }
 
-// TestSummarizeLimitHonoursConfiguredThreshold pins options.max_summarize_tokens:
-// it replaces the window-derived guard, and compaction sizes itself against the
-// window that threshold implies — otherwise the derived target/tail budgets
-// would land above the threshold and re-trip it on the very next step.
 func TestSummarizeLimitHonoursConfiguredThreshold(t *testing.T) {
 	const cw = 128000
 	model := Model{ModelInfo: config.ModelInfo{ContextWindow: cw}}
@@ -1234,8 +1293,6 @@ func TestSummarizeLimitHonoursConfiguredThreshold(t *testing.T) {
 	require.Equal(t, contextLimit(cw), a.summarizeLimit(cw))
 	require.Equal(t, int64(cw), a.sizingContext(model))
 
-	// A threshold below the window's own guard is honoured: the sizing window
-	// maps back to it, so the derived budgets cannot land above the threshold.
 	a.maxSummarizeTokens = 50000
 	require.Equal(t, int64(50000), a.summarizeLimit(cw))
 	sized := a.sizingContext(model)
@@ -1243,34 +1300,22 @@ func TestSummarizeLimitHonoursConfiguredThreshold(t *testing.T) {
 	require.InDelta(t, 50000, contextLimit(sized), 2,
 		"the sizing window maps back to the configured threshold")
 
-	// A threshold above the window's own guard cannot raise it: the window is
-	// the hard ceiling, so compaction can only be made earlier.
 	a.maxSummarizeTokens = 500000
 	require.Equal(t, int64(cw), a.sizingContext(model))
 }
 
-// TestCapsScaleAtRecommendedWindow pins the 128k tier: the 64k-class caps are
-// kept below it byte-for-byte, and windows at/above it get more room for the
-// summary and for compressed tool output (in-context detail = accuracy).
 func TestCapsScaleAtRecommendedWindow(t *testing.T) {
-	// Below the recommended window: unchanged from the 64k-era behaviour.
 	require.Equal(t, 3072, deriveSummaryMaxTokens(64000))
-	require.Equal(t, 1920, deriveToolResultMaxTokens(64000)) // 3% of 64k, under the small cap
+	require.Equal(t, 1920, deriveToolResultMaxTokens(64000))
 
-	// The field case this boundary exists for: a model advertised as "128k" is
-	// configured with 128000, and it must get the larger caps — the KiB
-	// boundary (131072) missed exactly that window.
 	require.Equal(t, summaryMaxTokensCapLarge, deriveSummaryMaxTokens(128000))
 	require.Equal(t, toolResultMaxTokensCapLarge, deriveToolResultMaxTokens(128000))
 
-	// At and above it: the larger caps apply (still bounded).
 	require.Equal(t, summaryMaxTokensCapLarge, deriveSummaryMaxTokens(int64(recommendedContextWindow)))
 	require.Equal(t, summaryMaxTokensCapLarge, deriveSummaryMaxTokens(262144))
 	require.Equal(t, toolResultMaxTokensCapLarge, deriveToolResultMaxTokens(int64(recommendedContextWindow)))
 	require.Equal(t, toolResultMaxTokensCapLarge, deriveToolResultMaxTokens(262144))
 
-	// The documented line: 128k clears the work window, 64k is the borderline
-	// case that compacts every few steps, 32k cannot land a compaction at all.
 	usableAt128k, shortAt128k := contextWindowShortfall(int64(recommendedContextWindow), 22900)
 	require.False(t, shortAt128k, "128k must clear the recommended work window")
 	require.Greater(t, usableAt128k, int64(minUsableWorkWindow))
@@ -1282,35 +1327,4 @@ func TestCapsScaleAtRecommendedWindow(t *testing.T) {
 	usableAt32k, shortAt32k := contextWindowShortfall(32768, 22900)
 	require.True(t, shortAt32k, "32k with a 28-tool catalogue leaves no usable work window")
 	require.Less(t, usableAt32k, int64(0), "the fixed cost alone already exceeds the guard")
-}
-
-func TestProviderRetryLogFields(t *testing.T) {
-	t.Run("nil provider error", func(t *testing.T) {
-		fields := providerRetryLogFields(nil, 2*time.Second)
-		require.Equal(t, []any{"retry_delay", "2s"}, fields)
-	})
-
-	t.Run("provider error with title and message", func(t *testing.T) {
-		fields := providerRetryLogFields(&fantasy.ProviderError{
-			StatusCode: 429,
-			Title:      "rate limit",
-			Message:    "too many requests",
-		}, 1500*time.Millisecond)
-		require.Equal(t, []any{
-			"retry_delay", "1.5s",
-			"status_code", 429,
-			"title", "rate limit",
-			"message", "too many requests",
-		}, fields)
-	})
-
-	t.Run("provider error without optional strings", func(t *testing.T) {
-		fields := providerRetryLogFields(&fantasy.ProviderError{
-			StatusCode: 503,
-		}, time.Second)
-		require.Equal(t, []any{
-			"retry_delay", "1s",
-			"status_code", 503,
-		}, fields)
-	})
 }

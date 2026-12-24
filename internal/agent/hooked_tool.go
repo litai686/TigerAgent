@@ -25,14 +25,6 @@ func newHookedTool(inner fantasy.AgentTool, runner *hooks.Runner) *hookedTool {
 	return &hookedTool{inner: inner, runner: runner}
 }
 
-// wrapToolsWithHooks returns a tool slice with each entry wrapped in a
-// hookedTool and, for the top-level agent, a snapshotTool that captures a
-// pre-turn git snapshot before the first mutating tool runs.
-//
-// Sub-agents are intentionally never wrapped: their mutations happen within
-// the parent turn and are already covered by the parent's full-tree snapshot
-// (taken before the parent's first mutating tool, which includes the
-// sub-agent invocation itself).
 func wrapToolsWithHooks(tools []fantasy.AgentTool, runner *hooks.Runner, isSubAgent bool, snap *undo.Snapshotter) []fantasy.AgentTool {
 	if isSubAgent {
 		return tools
@@ -54,9 +46,6 @@ func wrapToolsWithHooks(tools []fantasy.AgentTool, runner *hooks.Runner, isSubAg
 	return out
 }
 
-// mutatingTools is the set of tool names whose execution can change the
-// working tree (or the on-disk repo state). The first one to run in a turn
-// triggers the lazy pre-turn snapshot.
 var mutatingTools = map[string]bool{
 	tools.WriteToolName:     true,
 	tools.EditToolName:      true,
@@ -70,9 +59,6 @@ func isMutatingTool(name string) bool {
 	return mutatingTools[name]
 }
 
-// snapshotTool wraps a mutating tool so a lazy git snapshot is taken before
-// the first mutating tool of a turn runs. The snapshot is best-effort: a
-// failure must never block the agent's work.
 type snapshotTool struct {
 	inner fantasy.AgentTool
 	snap  *undo.Snapshotter
@@ -119,8 +105,6 @@ func (h *hookedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 			reason = fmt.Sprintf("Turn halted by hook. Reason: %s", result.Reason)
 		}
 		resp := fantasy.NewTextErrorResponse(reason)
-		// Halt ends the whole turn; a plain deny only blocks this tool
-		// call so the model can see the error and try something else.
 		resp.StopTurn = result.Halt
 		resp.Metadata = hookMetadataJSON(result)
 		return resp, nil
@@ -130,9 +114,6 @@ func (h *hookedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 		call.Input = result.UpdatedInput
 	}
 
-	// An explicit allow from a hook pre-approves the permission prompt for
-	// this tool call. Deny is already handled above; silence falls through
-	// to the normal permission flow.
 	if result.Decision == hooks.DecisionAllow {
 		ctx = permission.WithHookApproval(ctx, call.ID)
 	}
@@ -153,7 +134,6 @@ func (h *hookedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 	return resp, nil
 }
 
-// buildHookMetadata creates a HookMetadata from an AggregateResult.
 func buildHookMetadata(result hooks.AggregateResult) hooks.HookMetadata {
 	return hooks.HookMetadata{
 		HookCount:    result.HookCount,
@@ -165,7 +145,6 @@ func buildHookMetadata(result hooks.AggregateResult) hooks.HookMetadata {
 	}
 }
 
-// hookMetadataJSON builds a JSON string containing only the hook metadata.
 func hookMetadataJSON(result hooks.AggregateResult) string {
 	meta := buildHookMetadata(result)
 	data, err := json.Marshal(meta)
@@ -175,7 +154,6 @@ func hookMetadataJSON(result hooks.AggregateResult) string {
 	return `{"hook":` + string(data) + `}`
 }
 
-// mergeHookMetadata injects hook metadata into existing tool metadata.
 func mergeHookMetadata(existing string, result hooks.AggregateResult) string {
 	if result.HookCount == 0 {
 		return existing

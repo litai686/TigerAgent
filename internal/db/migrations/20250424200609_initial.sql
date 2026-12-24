@@ -1,6 +1,5 @@
 -- +goose Up
 -- +goose StatementBegin
--- Sessions
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     parent_session_id TEXT,
@@ -20,7 +19,6 @@ UPDATE sessions SET updated_at = strftime('%s', 'now')
 WHERE id = new.id;
 END;
 
--- Files
 CREATE TABLE IF NOT EXISTS files (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -43,7 +41,6 @@ UPDATE files SET updated_at = strftime('%s', 'now')
 WHERE id = new.id;
 END;
 
--- Messages
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,

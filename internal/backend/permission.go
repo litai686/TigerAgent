@@ -5,10 +5,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 )
 
-// GrantPermission grants, denies, or persistently grants a permission
-// request. The returned bool reports whether this call resolved the
-// pending request (true) or found it already resolved by a previous
-// caller (false). A false return is not an error.
 func (b *Backend) GrantPermission(workspaceID string, req proto.PermissionGrant) (bool, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {

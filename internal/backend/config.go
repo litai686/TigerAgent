@@ -14,9 +14,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/skills"
 )
 
-// publishConfigChanged publishes a ConfigChanged event on the workspace's
-// event broker so all subscribers (e.g. remote clients) refresh their
-// cached config snapshot.
 func publishConfigChanged(ws *Workspace) {
 	if ws == nil || ws.App == nil {
 		return
@@ -27,8 +24,6 @@ func publishConfigChanged(ws *Workspace) {
 	})
 }
 
-// MCPResourceContents holds the contents of an MCP resource returned
-// by the backend.
 type MCPResourceContents struct {
 	URI      string `json:"uri"`
 	MIMEType string `json:"mime_type,omitempty"`
@@ -70,15 +65,6 @@ func (b *Backend) RemoveConfigField(workspaceID string, scope config.Scope, key 
 	return nil
 }
 
-// ReloadConfig re-reads the workspace config from disk and publishes a
-// ConfigChanged event.
-//
-// Clients use it when the in-memory snapshot may be stale without any write of
-// their own: e.g. a provider was added through another workspace (the global
-// config file changed, but only that workspace's ConfigStore auto-reloaded).
-// It replaces the old "write the same api_key back to trigger autoReload"
-// trick, which cost a config file write + full reparse on every workspace
-// switch.
 func (b *Backend) ReloadConfig(ctx context.Context, workspaceID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -91,8 +77,6 @@ func (b *Backend) ReloadConfig(ctx context.Context, workspaceID string) error {
 	return nil
 }
 
-// UpdatePreferredModel updates the preferred model and persists it to the
-// config file at the given scope.
 func (b *Backend) UpdatePreferredModel(workspaceID string, scope config.Scope, model config.SelectedModel) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -105,7 +89,6 @@ func (b *Backend) UpdatePreferredModel(workspaceID string, scope config.Scope, m
 	return nil
 }
 
-// SetCompactMode sets the compact mode setting and persists it.
 func (b *Backend) SetCompactMode(workspaceID string, scope config.Scope, enabled bool) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -118,7 +101,6 @@ func (b *Backend) SetCompactMode(workspaceID string, scope config.Scope, enabled
 	return nil
 }
 
-// SetProviderAPIKey sets the API key for a provider and persists it.
 func (b *Backend) SetProviderAPIKey(workspaceID string, scope config.Scope, providerID string, apiKey any) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -131,8 +113,6 @@ func (b *Backend) SetProviderAPIKey(workspaceID string, scope config.Scope, prov
 	return nil
 }
 
-// ProjectNeedsInitialization checks whether the project in this
-// workspace needs initialization.
 func (b *Backend) ProjectNeedsInitialization(workspaceID string) (bool, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -141,7 +121,6 @@ func (b *Backend) ProjectNeedsInitialization(workspaceID string) (bool, error) {
 	return config.ProjectNeedsInitialization(ws.Cfg)
 }
 
-// MarkProjectInitialized marks the project as initialized.
 func (b *Backend) MarkProjectInitialized(workspaceID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -154,7 +133,6 @@ func (b *Backend) MarkProjectInitialized(workspaceID string) error {
 	return nil
 }
 
-// InitializePrompt builds the initialization prompt for the workspace.
 func (b *Backend) InitializePrompt(workspaceID string) (string, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -163,7 +141,6 @@ func (b *Backend) InitializePrompt(workspaceID string) (string, error) {
 	return agent.InitializePrompt(ws.Cfg)
 }
 
-// ReadSkill reads a skill's content by ID.
 func (b *Backend) ReadSkill(ctx context.Context, workspaceID, skillID string) ([]byte, proto.SkillReadResult, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -185,7 +162,6 @@ func (b *Backend) ReadSkill(ctx context.Context, workspaceID, skillID string) ([
 	}, nil
 }
 
-// ListSkills returns the effective visible skills for a workspace.
 func (b *Backend) ListSkills(workspaceID string) ([]proto.SkillInfo, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -207,10 +183,6 @@ func (b *Backend) ListSkills(workspaceID string) ([]proto.SkillInfo, error) {
 	return result, nil
 }
 
-// ReloadSkills re-runs skill discovery for the workspace and refreshes
-// the cached snapshot. Skills are discovered once at workspace creation;
-// installs/removals performed out-of-band (e.g. by the desktop skill
-// manager) would otherwise stay invisible until the workspace is rebuilt.
 func (b *Backend) ReloadSkills(workspaceID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -221,8 +193,6 @@ func (b *Backend) ReloadSkills(workspaceID string) error {
 	return nil
 }
 
-// EnableDockerMCP validates Docker MCP availability, stages the
-// configuration, starts the MCP client, and persists the config.
 func (b *Backend) EnableDockerMCP(ctx context.Context, workspaceID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -250,8 +220,6 @@ func (b *Backend) EnableDockerMCP(ctx context.Context, workspaceID string) error
 	return nil
 }
 
-// DisableDockerMCP closes the Docker MCP client, removes the
-// configuration, and persists the change.
 func (b *Backend) DisableDockerMCP(workspaceID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -270,7 +238,6 @@ func (b *Backend) DisableDockerMCP(workspaceID string) error {
 	return nil
 }
 
-// RefreshMCPTools refreshes the tools for a named MCP server.
 func (b *Backend) RefreshMCPTools(ctx context.Context, workspaceID, name string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -280,7 +247,6 @@ func (b *Backend) RefreshMCPTools(ctx context.Context, workspaceID, name string)
 	return nil
 }
 
-// ReadMCPResource reads a resource from a named MCP server.
 func (b *Backend) ReadMCPResource(ctx context.Context, workspaceID, name, uri string) ([]MCPResourceContents, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -302,7 +268,6 @@ func (b *Backend) ReadMCPResource(ctx context.Context, workspaceID, name, uri st
 	return result, nil
 }
 
-// GetMCPPrompt retrieves a prompt from a named MCP server.
 func (b *Backend) GetMCPPrompt(workspaceID, clientID, promptID string, args map[string]string) (string, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -311,7 +276,6 @@ func (b *Backend) GetMCPPrompt(workspaceID, clientID, promptID string, args map[
 	return commands.GetMCPPrompt(ws.Cfg, clientID, promptID, args)
 }
 
-// GetWorkingDir returns the working directory for a workspace.
 func (b *Backend) GetWorkingDir(workspaceID string) (string, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {

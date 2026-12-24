@@ -1,28 +1,48 @@
-// 模型管理视图（hash 路由 #/models）：云端模型（provider）列表 + 添加/修改/删除。
-// 原「云端模型管理」从 Agent 设置弹窗迁出——管理的是服务端全局配置，和单个会话/设置无关。
-// 数据源与 Agent 页共享 store.js 的 S：所有增删改都走 Rust list/add/update/delete_cloud_provider
-// （服务端 POST /v1/settings），成功后必须刷新 S.providers，否则本页列表会停在旧快照
-// （表现为「提示添加成功，但列表里看不到」）。
+
+
+
+
 import { t as _t } from "../i18n.js";
-import { S, invoke } from "./agent/store.js";
-import { parseContextSize, escapeHtml, $input, slugifyProviderKey } from "./agent/utils.js";
-import { updateModelDropdown, switchModel, refreshServerProviders, firstCloudModelKey, updateModelBtn } from "./agent/model.js";
-import { renderVisionModelSelect } from "./agent/settings_dialog.js";
+import { icon } from "../icons.js";
+import { friendlyError } from "./agent/error.js";
+import { escapeHtml, parseContextSize, slugifyProviderKey, getRequestReasoningEffort, $input } from "./agent/utils.js";
+import { api, invoke } from "./agent/api.js";
+import { loadSettings, patchSettings, loadDesktopSettings, toAgentSettingsView } from "../settings.js";
+import { checkModelSwitch, modelCompactionLimit } from "./agent/model.js";
+
+
+
+
+
+
 
 const state = {
-  // 非 null 表示添加弹窗处于「修改」模式，值为正在编辑的 provider key
+
+  providers: [],
+
+  settings: null,
+
   editingKey: null,
-  // 模型ID 候选请求的序号：迟到的旧响应按序号丢弃
-  modelIdSeq: 0,
-  lastModelsSig: "",
-  // 保存成功后延迟关窗的定时器 id（切页/重新打开弹窗时必须取消）
+  editingHasKey: false,
+
+  seq: 0,
+
+  fetchSeq: 0,
+  lastFetchSig: "",
+  modelOptions: [],
+  modelActive: -1,
+
   closeTimer: null,
+
+  loadError: "",
 };
+
+
+let toastTimer = null;
 
 const template = `
 <style>
-  /* 样式隔离：全部选择器限定在 #models-app 内，全局 reset 由 index.html 壳层提供 */
-  #models-app {
+  #cloud-models-root {
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -30,15 +50,23 @@ const template = `
     background: var(--c-bg);
   }
 
-  .models-header {
-    flex-shrink: 0;
-    padding: 20px 20px 12px;
+  .cloud-models-page {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    height: 100%;
+    min-height: 0;
+    width: 100%;
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 0 20px;
   }
 
-  .models-title {
+  .cloud-models-header {
+    flex-shrink: 0;
+    padding: 20px 0 12px;
+  }
+
+  .cloud-models-title {
     font-size: 18px;
     font-weight: 600;
     color: var(--c-text-hi);
@@ -46,7 +74,8 @@ const template = `
     align-items: center;
     gap: 8px;
   }
-  .models-title::before {
+
+  .cloud-models-title::before {
     content: "";
     display: inline-block;
     width: 4px;
@@ -55,58 +84,92 @@ const template = `
     border-radius: 2px;
   }
 
-  .models-hint {
+  .cloud-models-desc {
+    margin-top: 8px;
     font-size: 12px;
     color: var(--c-text-3);
+    line-height: 1.6;
   }
 
-  .models-body {
+  .cloud-provider-list {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 4px 20px 20px;
+    margin-bottom: 12px;
+    padding-right: 2px;
   }
 
-  .models-section-title {
-    font-size: 12px;
-    color: var(--c-text-3);
-    margin: 6px 0 8px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-
-  .models-card {
-    background: var(--c-bg-deep);
-    border: 1px solid var(--c-border);
-    border-radius: 8px;
-    padding: 12px 14px;
-    margin-bottom: 8px;
-  }
-
-  .models-card-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 4px;
-  }
-
-  .models-card-name {
+  .cloud-provider-empty {
+    color: var(--c-text-4);
     font-size: 13px;
-    font-weight: 500;
-    color: var(--c-text);
+    padding: 16px 0;
+  }
+
+  .cloud-provider-error {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 16px;
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    background: rgba(239, 68, 68, 0.08);
+    border-radius: 10px;
+    margin-bottom: 10px;
+  }
+
+  .cloud-provider-error-text {
+    font-size: 13px;
+    color: #ff6b6b;
+    line-height: 1.6;
     word-break: break-all;
   }
 
-  .models-card-actions {
+  .cloud-provider-card {
+    background: var(--c-panel);
+    border: 1px solid var(--c-border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 10px;
+    transition: border-color 0.15s;
+  }
+
+  .cloud-provider-card:hover { border-color: var(--c-border-hi); }
+
+  .cloud-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .cloud-card-name {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--c-text-hi);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    word-break: break-all;
+  }
+
+  .cloud-card-badge {
+    flex-shrink: 0;
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(var(--c-accent-rgb), 0.18);
+    color: var(--c-accent);
+  }
+
+  .cloud-card-actions {
     display: flex;
     gap: 6px;
     flex-shrink: 0;
   }
 
-  .models-action-btn {
-    background: rgba(255,255,255,0.08);
+  .cloud-action-btn {
+    background: var(--c-overlay);
     border: none;
     color: var(--c-text-2);
     padding: 3px 10px;
@@ -114,125 +177,110 @@ const template = `
     font-size: 12px;
     cursor: pointer;
   }
-  .models-action-btn:hover { background: rgba(255,255,255,0.15); }
-  .models-action-btn.danger:hover { background: #3d1a1a; color: #ff6b6b; }
 
-  .models-card-detail {
-    font-size: 11px;
+  .cloud-action-btn:hover { background: var(--c-overlay-strong); color: var(--c-text); }
+  .cloud-action-btn.danger:hover { background: #3d1a1a; color: #ff6b6b; }
+
+  .cloud-card-detail {
+    font-size: 12px;
     color: var(--c-text-3);
+    line-height: 1.6;
     word-break: break-all;
   }
 
-  .models-empty {
-    color: var(--c-text-4);
-    font-size: 12px;
-    padding: 12px 0;
-  }
+  .cloud-card-warn { color: #f59e0b; }
 
-  .models-add-btn {
+  .cloud-add-btn {
+    flex-shrink: 0;
     width: 100%;
-    background: rgba(var(--c-accent-rgb), 0.1);
+    padding: 10px 12px;
+    margin-bottom: 16px;
+    border-radius: 8px;
     border: 1px dashed var(--c-accent);
+    background: rgba(var(--c-accent-rgb), 0.08);
     color: var(--c-accent);
-    padding: 8px 12px;
-    border-radius: 6px;
-    font-size: 12px;
+    font-size: 13px;
     cursor: pointer;
-    text-align: center;
-    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
   }
-  .models-add-btn:hover { background: rgba(var(--c-accent-rgb), 0.2); }
 
-  .models-notice {
-    font-size: 12px;
-    line-height: 18px;
-    min-height: 18px;
-    margin-top: 10px;
-    color: var(--c-text-3);
-  }
-  .models-notice.error { color: #ef4444; }
-  .models-notice.ok { color: #22c55e; }
+  .cloud-add-btn:hover { background: rgba(var(--c-accent-rgb), 0.16); }
 
-  .models-overlay {
+  .cloud-dialog-overlay {
     display: none;
     position: fixed;
-    inset: 0;
-    background: rgba(0,0,0,0.6);
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: rgba(0, 0, 0, 0.6);
     z-index: 9100;
     justify-content: center;
     align-items: center;
   }
-  .models-overlay.show { display: flex; }
 
-  .models-modal {
+  .cloud-dialog-overlay.show { display: flex; }
+
+  .cloud-dialog {
     width: 460px;
     max-width: calc(100vw - 40px);
-    max-height: calc(100vh - 40px);
-    display: flex;
-    flex-direction: column;
+    max-height: calc(100vh - 80px);
+    overflow-y: auto;
     background: var(--c-panel);
     border: 1px solid var(--c-border);
-    border-radius: 10px;
-    overflow: hidden;
+    border-radius: 12px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   }
 
-  .models-dialog-header {
+  .cloud-dialog-header {
     display: flex;
-    justify-content: space-between;
     align-items: center;
+    justify-content: space-between;
     padding: 14px 16px;
-    border-bottom: 1px solid var(--c-border-soft);
+    border-bottom: 1px solid var(--c-border);
+  }
+
+  .cloud-dialog-title {
     font-size: 14px;
     font-weight: 600;
     color: var(--c-text-hi);
-    flex-shrink: 0;
   }
 
-  .models-close {
+  .cloud-dialog-close {
     background: transparent;
     border: none;
     color: var(--c-text-3);
-    font-size: 14px;
     cursor: pointer;
+    padding: 4px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
-  .models-close:hover { color: var(--c-text); }
 
-  .models-dialog-body {
-    padding: 16px;
-    overflow-y: auto;
+  .cloud-dialog-close:hover { background: var(--c-overlay); color: var(--c-text); }
+
+  .cloud-dialog-body {
+    padding: 14px 16px 18px;
     display: flex;
     flex-direction: column;
     gap: 8px;
   }
 
-  .models-input {
+  .cloud-input {
     width: 100%;
-    box-sizing: border-box;
     background: var(--c-bg-deep);
     border: 1px solid var(--c-border);
     border-radius: 6px;
     color: var(--c-text);
+    padding: 6px 10px;
     font-size: 13px;
-    padding: 8px 10px;
-    outline: none;
-  }
-  .models-input:focus { border-color: var(--c-accent); }
-
-  .models-fetch-msg {
-    font-size: 12px;
-    line-height: 16px;
-    min-height: 16px;
-    color: var(--c-text-2);
+    font-family: inherit;
   }
 
-  .models-key-hint {
-    font-size: 12px;
-    line-height: 16px;
-    min-height: 16px;
-    color: var(--c-text-2);
-  }
+  .cloud-input:focus { outline: none; border-color: var(--c-accent); }
 
-  .models-checkbox {
+  .cloud-checkbox {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -242,93 +290,359 @@ const template = `
     user-select: none;
   }
 
-  .models-note {
+  .cloud-checkbox input { cursor: pointer; }
+
+  .cloud-note {
     font-size: 12px;
     color: var(--c-text-4);
-    line-height: 16px;
+    line-height: 1.5;
   }
 
-  .models-dialog-msg {
+  .cloud-hint {
     font-size: 12px;
-    line-height: 18px;
-    min-height: 18px;
+    color: var(--c-text-2);
+    line-height: 1.5;
+    min-height: 16px;
   }
 
-  .models-dialog-actions {
+  .cloud-modelid-menu {
+    display: none;
+    position: fixed;
+    z-index: 9200;
+    padding: 4px;
+    max-height: 220px;
+    overflow-y: auto;
+    background: var(--c-raise);
+    border: 1px solid var(--c-border);
+    border-radius: 8px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  }
+
+  .cloud-modelid-menu.show { display: block; }
+
+  .cloud-modelid-item {
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+    color: var(--c-text);
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cloud-modelid-item:hover,
+  .cloud-modelid-item.active {
+    background: var(--c-overlay);
+    color: var(--c-text-hi);
+  }
+
+  .cloud-msg {
+    font-size: 12px;
+    min-height: 18px;
+    line-height: 1.5;
+    word-break: break-all;
+  }
+
+  .cloud-dialog-actions {
     display: flex;
     gap: 8px;
+    margin-top: 2px;
   }
 
-  .models-btn {
-    background: var(--c-overlay-strong);
-    border: 1px solid var(--c-border);
-    color: var(--c-text);
-    padding: 7px 16px;
+  .cloud-btn {
+    padding: 6px 16px;
     border-radius: 6px;
     font-size: 13px;
     cursor: pointer;
+    border: none;
+    transition: background 0.15s, color 0.15s;
   }
-  .models-btn:hover { background: var(--c-overlay); }
-  .models-btn-primary {
-    background: var(--c-accent);
-    border-color: var(--c-accent);
-    color: #fff;
-  }
-  .models-btn-primary:hover { filter: brightness(1.1); }
 
-  .models-confirm-text {
-    font-size: 13px;
+  .cloud-btn-primary { background: var(--c-accent); color: #fff; }
+  .cloud-btn-primary:hover { background: var(--c-accent-2); }
+  .cloud-btn-secondary { background: var(--c-overlay); color: var(--c-text); }
+  .cloud-btn-secondary:hover { background: var(--c-overlay-strong); }
+  .cloud-btn-danger { background: #b33a3a; color: #fff; }
+  .cloud-btn-danger:hover { background: #c94a4a; }
+
+  .cloud-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 72px;
+    transform: translateX(-50%);
+    max-width: 70vw;
+    padding: 8px 16px;
+    border-radius: 8px;
+    border: 1px solid var(--c-border);
+    background: var(--c-raise);
     color: var(--c-text);
-    line-height: 1.6;
-    margin-bottom: 16px;
-    word-break: break-word;
+    font-size: 13px;
+    text-align: center;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+    z-index: 9200;
   }
+
+  .cloud-toast.show { opacity: 1; }
 </style>
 
-<div id="models-app">
-  <div class="models-header">
-    <div class="models-title">${_t("模型管理")}</div>
-    <div class="models-hint">${_t("云端模型写入服务端配置，Agent 的所有会话共享；新增/修改/删除即时生效，无需重启服务端")}</div>
-  </div>
-  <div class="models-body">
-    <div class="models-section-title"><span>${_t("云端模型")}</span></div>
-    <div id="models-list"></div>
-    <button id="models-add-btn" class="models-add-btn">+ ${_t("添加云端模型")}</button>
-    <div id="models-notice" class="models-notice"></div>
+<div id="cloud-models-root">
+  <div class="cloud-models-page">
+    <div class="cloud-models-header">
+      <div class="cloud-models-title">${_t("云端模型管理")}</div>
+      <div class="cloud-models-desc">${_t("管理 OpenAI 兼容接口的云端模型（写入 tigerAgent.json 的 providers）；添加后可在 Agent 对话页的模型下拉中切换使用。")}</div>
+    </div>
+    <div class="cloud-provider-list" id="cloud-provider-list"></div>
+    <button class="cloud-add-btn" id="cloud-add-btn">${icon("plus", 14)} ${_t("添加云端模型")}</button>
   </div>
 
-  <!-- 添加/修改弹窗（标题与提交按钮文案按模式切换） -->
-  <div class="models-overlay" id="models-dialog">
-    <div class="models-modal">
-      <div class="models-dialog-header">
-        <span id="models-dialog-title">${_t("添加云端模型")}</span>
-        <button class="models-close" id="models-close">✕</button>
+  
+  <div class="cloud-dialog-overlay" id="cloud-model-overlay">
+    <div class="cloud-dialog">
+      <div class="cloud-dialog-header">
+        <span class="cloud-dialog-title" id="cloud-model-title">${_t("添加云端模型")}</span>
+        <button class="cloud-dialog-close" id="cloud-model-close" title="${_t("关闭")}">${icon("x", 16)}</button>
       </div>
-      <div class="models-dialog-body">
-        <input type="text" class="models-input" id="models-baseurl" placeholder="${_t("API Base URL (如 https://api.example.com/v1)")}">
-        <input type="text" class="models-input" id="models-apikey" placeholder="API Key">
-        <input type="text" class="models-input" id="models-modelid" list="models-modelid-options" placeholder="${_t("模型ID (如 Big Pickle, 可下拉选择或手动填写)")}">
-        <datalist id="models-modelid-options"></datalist>
-        <div class="models-fetch-msg" id="models-fetch-msg"></div>
-        <input type="text" class="models-input" id="models-name" placeholder="${_t("模型名称 (可选, 默认使用模型ID)")}">
-        <div class="models-key-hint" id="models-key-hint"></div>
-        <input type="text" class="models-input" id="models-ctx" placeholder="${_t("上下文大小 (如 256K, 1M)")}">
-        <label class="models-checkbox">
-          <input type="checkbox" id="models-images" style="cursor:pointer;"> ${_t("多模态模型（支持图片识别）")}
+      <div class="cloud-dialog-body">
+        <input type="text" class="cloud-input" id="cloud-model-baseurl" placeholder="${_t("API Base URL (如 https://api.example.com/v1)")}">
+        <input type="text" class="cloud-input" id="cloud-model-apikey" placeholder="API Key">
+        <input type="text" class="cloud-input" id="cloud-model-modelid" placeholder="${_t("模型ID (如 Big Pickle, 可下拉选择或手动填写)")}" autocomplete="off">
+        <div id="cloud-model-fetch-msg" class="cloud-hint"></div>
+        <input type="text" class="cloud-input" id="cloud-model-name" placeholder="${_t("模型名称 (可选, 默认使用模型ID)")}">
+        <div id="cloud-model-key-hint" class="cloud-hint"></div>
+        <input type="text" class="cloud-input" id="cloud-model-ctx" placeholder="${_t("上下文大小 (如 256K, 1M)")}">
+        <label class="cloud-checkbox">
+          <input type="checkbox" id="cloud-model-images"> ${_t("多模态模型（支持图片识别）")}
         </label>
-        <div class="models-note">${_t("云端模型一律按支持思考写入；如需关闭，请在工具栏把推理强度设为「关闭」")}</div>
-        <div class="models-dialog-msg" id="models-dialog-msg"></div>
-        <div class="models-dialog-actions">
-          <button class="models-btn models-btn-primary" id="models-submit">${_t("添加")}</button>
+        <div class="cloud-note">${_t("云端模型一律按支持思考写入；如需关闭，请在工具栏把推理强度设为「关闭」")}</div>
+        <div id="cloud-model-msg" class="cloud-msg"></div>
+        <div class="cloud-dialog-actions">
+          <button class="cloud-btn cloud-btn-primary" id="cloud-model-submit">${_t("添加")}</button>
         </div>
       </div>
     </div>
   </div>
+
+  
+  <div class="cloud-dialog-overlay" id="cloud-confirm-overlay">
+    <div class="cloud-dialog" style="width:400px;">
+      <div class="cloud-dialog-header">
+        <span class="cloud-dialog-title">${_t("确认操作")}</span>
+        <button class="cloud-dialog-close" id="cloud-confirm-close" title="${_t("关闭")}">${icon("x", 16)}</button>
+      </div>
+      <div class="cloud-dialog-body">
+        <div class="cloud-msg" id="cloud-confirm-text" style="min-height:0;"></div>
+        <div class="cloud-dialog-actions">
+          <button class="cloud-btn cloud-btn-secondary" id="cloud-confirm-cancel">${_t("取消")}</button>
+          <button class="cloud-btn cloud-btn-danger" id="cloud-confirm-ok">${_t("删除")}</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="cloud-modelid-menu" id="cloud-modelid-menu"></div>
+  <div class="cloud-toast" id="cloud-toast"></div>
 </div>
 `;
 
-// ===== 小工具 =====
-// 把 token 数格式化成上下文输入框接受的写法（与 parseContextSize 互逆）
+
+
+
+
+
+function showToast(text, isError) {
+  var el = document.getElementById("cloud-toast");
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = isError ? "#ff6b6b" : "var(--c-text)";
+  el.classList.add("show");
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = setTimeout(function() {
+    el.classList.remove("show");
+    toastTimer = null;
+  }, 3000);
+}
+
+
+async function load() {
+  var seq = ++state.seq;
+  var res = await Promise.allSettled([
+    invoke("list_cloud_providers"),
+    loadSettings({ force: true }),
+    loadDesktopSettings({ force: true }),
+  ]);
+  if (seq !== state.seq) return;
+  if (res[0].status === "fulfilled" && Array.isArray(res[0].value)) {
+    state.providers = res[0].value;
+    state.loadError = "";
+  } else {
+
+
+    state.providers = [];
+    state.loadError = res[0].status === "rejected"
+      ? friendlyError(res[0].reason, { prefix: "加载云端模型失败: " })
+      : _t("加载云端模型失败: ") + _t("未知原因");
+  }
+  state.settings = (res[1].status === "fulfilled" && res[1].value)
+    ? toAgentSettingsView(res[1].value, res[2].status === "fulfilled" ? res[2].value : {})
+    : null;
+  renderList();
+
+  var overlay = document.getElementById("cloud-model-overlay");
+  if (overlay && overlay.classList.contains("show")) updateKeyHint();
+}
+
+async function refreshProviders() {
+  try {
+    state.providers = await invoke("list_cloud_providers");
+
+    state.loadError = "";
+  } catch (e) {
+    console.warn("[cloud] 刷新云端模型列表失败:", e);
+  }
+  renderList();
+}
+
+
+function renderList() {
+  var container = document.getElementById("cloud-provider-list");
+  if (!container) return;
+  container.innerHTML = "";
+
+  if (state.loadError) {
+    renderLoadError(container);
+    return;
+  }
+
+  if (state.providers.length === 0) {
+    container.innerHTML = '<div class="cloud-provider-empty">' + _t("暂无云端模型") + '</div>';
+    return;
+  }
+
+  var active = (state.settings && state.settings.agent_default_provider) || "local";
+
+  state.providers.forEach(function(p) {
+    var isActive = active === p.key || active.indexOf(p.key + "/") === 0;
+    var detail = escapeHtml(p.base_url || "") +
+      (p.model_id ? " · " + _t("模型ID: ") + escapeHtml(p.model_id) : "") +
+      " · " + _t("上下文: ") + (p.context_window || _t("默认")) +
+      (p.supports_images ? " · " + _t("支持图片") : "") +
+      (p.can_reason ? " · " + _t("思考模式") : "");
+    if (!p.api_key && !p.has_key) {
+      detail += ' · <span class="cloud-card-warn">' + _t("缺少 API Key") + "</span>";
+    }
+
+    var card = document.createElement("div");
+    card.className = "cloud-provider-card";
+    card.innerHTML =
+      '<div class="cloud-card-header">' +
+        '<span class="cloud-card-name">' + escapeHtml(p.name || p.key) +
+          (isActive ? '<span class="cloud-card-badge">' + _t("当前使用") + "</span>" : "") +
+        "</span>" +
+        '<span class="cloud-card-actions">' +
+          '<button class="cloud-action-btn" data-act="edit">' + _t("修改") + "</button>" +
+          '<button class="cloud-action-btn danger" data-act="delete">' + _t("删除") + "</button>" +
+        "</span>" +
+      "</div>" +
+      '<div class="cloud-card-detail">' + detail + "</div>";
+
+    card.querySelector('[data-act="edit"]').addEventListener("click", function() {
+      openEditDialog(p);
+    });
+    card.querySelector('[data-act="delete"]').addEventListener("click", function() {
+      askDelete(p);
+    });
+    container.appendChild(card);
+  });
+}
+
+
+
+
+
+function renderLoadError(container) {
+  var box = document.createElement("div");
+  box.className = "cloud-provider-error";
+  var msg = document.createElement("div");
+  msg.className = "cloud-provider-error-text";
+  msg.textContent = state.loadError;
+  var retry = document.createElement("button");
+  retry.className = "cloud-btn cloud-btn-secondary";
+  retry.textContent = _t("重试");
+  retry.addEventListener("click", function() {
+    retry.disabled = true;
+    retry.textContent = _t("加载中…");
+    load();
+  });
+  box.appendChild(msg);
+  box.appendChild(retry);
+  container.appendChild(box);
+}
+
+
+function currentModelPatch(provider, modelId) {
+  var cfg = { provider: provider, model: modelId };
+  if (state.settings) {
+    cfg.reasoning_effort = getRequestReasoningEffort(state.settings.agent_thinking_enabled, state.settings.agent_reasoning_effort);
+    if (typeof state.settings.agent_temperature === "number") cfg.temperature = state.settings.agent_temperature;
+  }
+  return cfg;
+}
+
+function activeProviderKey() {
+  return (state.settings && state.settings.agent_default_provider) || "local";
+}
+
+function isActiveProvider(key) {
+  var active = activeProviderKey();
+  return active === key || active.indexOf(key + "/") === 0;
+}
+
+function localContextWindow() {
+  return Number(state.settings && state.settings.launch_params && state.settings.launch_params.ctx_size) || 0;
+}
+
+function checkCloudModelSwitch(providerKey, displayName, ctxLen, force) {
+  return checkModelSwitch(providerKey, displayName, ctxLen, {
+    settings: state.settings,
+    currentProviderKey: activeProviderKey(),
+    force: !!force,
+  });
+}
+
+
+
+
+
+
+
+async function deactivateIfActive(key) {
+  if (!isActiveProvider(key)) return true;
+  var check = checkCloudModelSwitch("local", "Local Model", localContextWindow());
+  if (!check.ok) {
+    showToast(check.notice, true);
+    return false;
+  }
+  try {
+    await patchSettings({ agent: { model: currentModelPatch("local", "localModel") } });
+    if (state.settings) state.settings.agent_default_provider = "local";
+    return true;
+  } catch (e) {
+    console.warn("[cloud] 删除当前使用的云端模型后切回本地模型失败:", e);
+    showToast(friendlyError(e, { prefix: _t("切换模型失败: ") }), true);
+    return false;
+  }
+}
+
+
+
+
+
+
+
 function formatCtxInput(n) {
   if (!n) return "";
   if (n % 1000000 === 0) return (n / 1000000) + "M";
@@ -336,109 +650,88 @@ function formatCtxInput(n) {
   return String(n);
 }
 
-function notice(text, level) {
-  var el = document.getElementById("models-notice");
-  if (!el) return;
-  el.className = "models-notice" + (level === "error" ? " error" : level === "ok" ? " ok" : "");
-  el.textContent = text || "";
-}
 
-function dialogMsg(text, isError) {
-  var el = document.getElementById("models-dialog-msg");
-  if (!el) return;
-  el.textContent = text || "";
-  el.style.color = isError ? "#ef4444" : "#22c55e";
-}
 
-// ===== 列表渲染 =====
-function renderList() {
-  var container = document.getElementById("models-list");
-  if (!container) return;
-  var providers = Array.isArray(S.providers) ? S.providers : [];
-  container.innerHTML = "";
-  if (providers.length === 0) {
-    container.innerHTML = '<div class="models-empty">' + _t("暂无云端模型") + '</div>';
-    return;
-  }
-  providers.forEach(function(p) {
-    var card = document.createElement("div");
-    card.className = "models-card";
-    card.innerHTML =
-      '<div class="models-card-header">' +
-        '<span class="models-card-name">' + escapeHtml(p.name || p.key) + '</span>' +
-        '<div class="models-card-actions">' +
-          '<button class="models-action-btn edit">' + _t("修改") + '</button>' +
-          '<button class="models-action-btn danger delete">' + _t("删除") + '</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="models-card-detail">' + escapeHtml(p.base_url || "") + ' · ' +
-        escapeHtml(p.model_id || "") + ' · ' + _t("上下文: ") + escapeHtml(String(p.context_window || _t("默认"))) +
-        (p.supports_images ? ' · ' + _t("支持图片") : '') +
-        (p.can_reason ? ' · ' + _t("思考模式") : '') +
-      '</div>';
-    card.querySelector(".edit").addEventListener("click", function() { openEditDialog(p); });
-    card.querySelector(".delete").addEventListener("click", function() {
-      confirmDialog(_t("确定删除云端模型「") + (p.name || p.key) + _t("」？"), function() {
-        deleteProvider(p);
-      });
-    });
-    container.appendChild(card);
-  });
-}
 
-// 视图内确认弹窗：agent/ui.js 的 showConfirm 挂在 .agent-root（切到其它 TAB 时被隐藏），
-// 不能复用；这里自建一个挂在本视图内的遮罩。
-function confirmDialog(message, onOk) {
-  var host = document.getElementById("models-app");
-  if (!host) return;
-  var overlay = document.createElement("div");
-  overlay.className = "models-overlay show";
-  overlay.innerHTML =
-    '<div class="models-modal" style="width:340px;">' +
-      '<div class="models-dialog-header"><span>' + _t("确认操作") + '</span></div>' +
-      '<div class="models-dialog-body">' +
-        '<div class="models-confirm-text"></div>' +
-        '<div class="models-dialog-actions">' +
-          '<button class="models-btn" data-act="cancel">' + _t("取消") + '</button>' +
-          '<button class="models-btn models-btn-primary" data-act="ok">' + _t("确定") + '</button>' +
-        '</div>' +
-      '</div>' +
-    '</div>';
-  overlay.querySelector(".models-confirm-text").textContent = message;
-  function close() { overlay.remove(); }
-  overlay.querySelector('[data-act="cancel"]').addEventListener("click", close);
-  overlay.querySelector('[data-act="ok"]').addEventListener("click", function() {
-    close();
-    if (onOk) onOk();
-  });
-  overlay.addEventListener("click", function(e) { if (e.target === overlay) close(); });
-  host.appendChild(overlay);
-}
-
-// ===== 添加/修改弹窗 =====
 function setDialogMode(isEdit) {
-  var title = document.getElementById("models-dialog-title");
-  var submit = document.getElementById("models-submit");
+  var title = document.getElementById("cloud-model-title");
+  var submit = document.getElementById("cloud-model-submit");
   if (title) title.textContent = isEdit ? _t("修改云端模型") : _t("添加云端模型");
   if (submit) submit.textContent = isEdit ? _t("保存") : _t("添加");
 }
 
-function updateProviderKeyHint() {
-  var el = document.getElementById("models-key-hint");
+function clearForm() {
+  state.editingHasKey = false;
+  $input("cloud-model-baseurl").value = "";
+  $input("cloud-model-apikey").value = "";
+  $input("cloud-model-apikey").placeholder = "API Key";
+  $input("cloud-model-modelid").value = "";
+  $input("cloud-model-name").value = "";
+  $input("cloud-model-ctx").value = "";
+  $input("cloud-model-images").checked = false;
+  document.getElementById("cloud-model-msg").textContent = "";
+  clearModelIdOptions();
+  updateKeyHint();
+}
+
+function openAddDialog() {
+
+  if (state.editingKey !== null) {
+    state.editingKey = null;
+    clearForm();
+  }
+  state.editingHasKey = false;
+  $input("cloud-model-apikey").placeholder = "API Key";
+  setDialogMode(false);
+  document.getElementById("cloud-model-overlay").classList.add("show");
+  fetchModelIds();
+  updateKeyHint();
+}
+
+
+
+
+function openEditDialog(p) {
+  state.editingKey = p.key;
+  state.editingHasKey = !!p.has_key;
+  $input("cloud-model-baseurl").value = p.base_url || "";
+  $input("cloud-model-apikey").value = p.api_key || "";
+  $input("cloud-model-apikey").placeholder = p.has_key ? _t("已保存，留空则不修改") : "API Key";
+  $input("cloud-model-modelid").value = p.model_id || "";
+  $input("cloud-model-name").value = p.name || "";
+  $input("cloud-model-ctx").value = formatCtxInput(p.context_window);
+  $input("cloud-model-images").checked = !!p.supports_images;
+  document.getElementById("cloud-model-msg").textContent = "";
+  updateKeyHint();
+  setDialogMode(true);
+  document.getElementById("cloud-model-overlay").classList.add("show");
+  fetchModelIds();
+}
+
+function closeDialog() {
+  closeModelIdMenu();
+  document.getElementById("cloud-model-overlay").classList.remove("show");
+}
+
+
+
+
+function updateKeyHint() {
+  var el = document.getElementById("cloud-model-key-hint");
   if (!el) return;
-  // 修改模式：键是既有的，不随名称变化（update_cloud_provider 按原键替换）
+
   if (state.editingKey !== null) {
     el.textContent = _t("配置键（不随名称改变）：") + state.editingKey;
     el.style.color = "";
     return;
   }
-  var name = $input("models-name").value.trim() || $input("models-modelid").value.trim();
+  var name = $input("cloud-model-name").value.trim() || $input("cloud-model-modelid").value.trim();
   if (!name) {
     el.textContent = "";
     return;
   }
   var key = slugifyProviderKey(name);
-  var clash = (Array.isArray(S.providers) ? S.providers : []).some(function(p) { return p && p.key === key; });
+  var clash = state.providers.some(function(p) { return p && p.key === key; });
   if (clash) {
     el.textContent = _t("名称与已有模型重复，配置键：") + key;
     el.style.color = "#ef4444";
@@ -448,293 +741,421 @@ function updateProviderKeyHint() {
   }
 }
 
-function clearForm() {
-  $input("models-baseurl").value = "";
-  $input("models-apikey").value = "";
-  $input("models-apikey").placeholder = "API Key";
-  $input("models-modelid").value = "";
-  $input("models-name").value = "";
-  $input("models-ctx").value = "";
-  $input("models-images").checked = false;
-  dialogMsg("");
-  clearModelIdOptions();
-  updateProviderKeyHint();
-}
 
-// ===== 模型ID 候选（OpenAI 兼容 /models，走 Rust 避开 WebView 的 CORS） =====
 function clearModelIdOptions() {
-  state.modelIdSeq++;
-  var dl = document.getElementById("models-modelid-options");
-  if (dl) dl.innerHTML = "";
-  state.lastModelsSig = "";
-  var msgEl = document.getElementById("models-fetch-msg");
+  state.fetchSeq++;
+  state.modelOptions = [];
+  state.modelActive = -1;
+  closeModelIdMenu();
+  state.lastFetchSig = "";
+  var msgEl = document.getElementById("cloud-model-fetch-msg");
   if (msgEl) { msgEl.textContent = ""; msgEl.style.color = ""; }
 }
 
+function closeModelIdMenu() {
+  var menu = document.getElementById("cloud-modelid-menu");
+  if (menu) menu.classList.remove("show");
+  state.modelActive = -1;
+}
+
+function syncModelIdActive() {
+  var menu = document.getElementById("cloud-modelid-menu");
+  if (!menu) return;
+  for (var i = 0; i < menu.children.length; i++) {
+    menu.children[i].classList.toggle("active", i === state.modelActive);
+  }
+}
+
+function pickModelId(id) {
+  var input = $input("cloud-model-modelid");
+  if (input) {
+    input.value = id;
+    input.focus();
+  }
+  closeModelIdMenu();
+  updateKeyHint();
+}
+
+function renderModelIdMenu(filterByValue) {
+  var menu = document.getElementById("cloud-modelid-menu");
+  var input = $input("cloud-model-modelid");
+  if (!menu || !input) return;
+  var q = filterByValue ? input.value.trim().toLowerCase() : "";
+  var items = state.modelOptions.filter(function(id) {
+    return !q || id.toLowerCase().indexOf(q) >= 0;
+  });
+  if (!items.length) {
+    closeModelIdMenu();
+    return;
+  }
+  menu.innerHTML = "";
+  items.forEach(function(id, index) {
+    var item = document.createElement("div");
+    item.className = "cloud-modelid-item";
+    item.textContent = id;
+    item.title = id;
+    item.addEventListener("mousedown", function(e) {
+      e.preventDefault();
+      pickModelId(id);
+    });
+    item.addEventListener("mousemove", function() {
+      if (state.modelActive === index) return;
+      state.modelActive = index;
+      syncModelIdActive();
+    });
+    menu.appendChild(item);
+  });
+  var rect = input.getBoundingClientRect();
+  var spaceBelow = window.innerHeight - rect.bottom - 12;
+  var spaceAbove = rect.top - 12;
+  menu.style.left = rect.left + "px";
+  menu.style.width = rect.width + "px";
+  menu.style.maxHeight = Math.max(80, Math.min(220, Math.max(spaceBelow, spaceAbove))) + "px";
+  if (spaceBelow >= 160 || spaceBelow >= spaceAbove) {
+    menu.style.top = (rect.bottom + 4) + "px";
+    menu.style.bottom = "auto";
+  } else {
+    menu.style.top = "auto";
+    menu.style.bottom = (window.innerHeight - rect.top + 4) + "px";
+  }
+  menu.classList.add("show");
+}
+
+function openModelIdMenu(filterByValue) {
+  if (!state.modelOptions.length) {
+    closeModelIdMenu();
+    return;
+  }
+  state.modelActive = -1;
+  renderModelIdMenu(filterByValue);
+}
+
+function onModelIdKeydown(e) {
+  var menu = document.getElementById("cloud-modelid-menu");
+  if (!menu) return;
+  if (!menu.classList.contains("show")) {
+    if (e.key === "ArrowDown" && state.modelOptions.length) {
+      e.preventDefault();
+      openModelIdMenu(false);
+      state.modelActive = 0;
+      syncModelIdActive();
+    }
+    return;
+  }
+  var count = menu.children.length;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    if (!count) return;
+    if (e.key === "ArrowDown") state.modelActive = state.modelActive < 0 ? 0 : (state.modelActive + 1) % count;
+    else state.modelActive = state.modelActive <= 0 ? count - 1 : state.modelActive - 1;
+    syncModelIdActive();
+    var active = menu.children[state.modelActive];
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (e.key === "Enter") {
+    if (state.modelActive >= 0 && menu.children[state.modelActive]) {
+      e.preventDefault();
+      pickModelId(menu.children[state.modelActive].textContent || "");
+    }
+    return;
+  }
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeModelIdMenu();
+  }
+}
+
+function onModelIdDocMouseDown(e) {
+  var menu = document.getElementById("cloud-modelid-menu");
+  if (!menu || !menu.classList.contains("show")) return;
+  var input = $input("cloud-model-modelid");
+  if (e.target instanceof Node && (menu.contains(e.target) || e.target === input)) return;
+  closeModelIdMenu();
+}
+
+function onModelIdViewportChange(e) {
+  var menu = document.getElementById("cloud-modelid-menu");
+  if (e && e.target === menu) return;
+  closeModelIdMenu();
+}
+
+
+
+
+
 function fetchModelsMsg(text, color) {
-  var el = document.getElementById("models-fetch-msg");
+  var el = document.getElementById("cloud-model-fetch-msg");
   if (!el) return;
   el.textContent = text || "";
   el.style.color = color || "";
 }
+
+
+
+
+
+
+
 
 function probeModels(base, key) {
   return invoke("probe_models_endpoint", { baseUrl: base, apiKey: key || "" });
 }
 
 async function fetchModelIds() {
-  var base = $input("models-baseurl").value.trim().replace(/\/+$/, "");
-  var key = $input("models-apikey").value.trim();
-  var dl = document.getElementById("models-modelid-options");
-  if (!dl) return;
+  var base = $input("cloud-model-baseurl").value.trim().replace(/\/+$/, "");
+  var key = $input("cloud-model-apikey").value.trim();
+  if (!document.getElementById("cloud-modelid-menu")) return;
   if (!base) { clearModelIdOptions(); return; }
+  if (!key && state.editingKey !== null && state.editingHasKey) {
+    clearModelIdOptions();
+    fetchModelsMsg(_t("已保存密钥，留空则不修改；输入新密钥可重新获取模型列表"), "var(--c-text-2)");
+    return;
+  }
   var sig = base + "|" + key;
-  if (sig === state.lastModelsSig) return;
-  state.lastModelsSig = sig;
-  var seq = ++state.modelIdSeq;
+  if (sig === state.lastFetchSig) return;
+  state.lastFetchSig = sig;
+  state.modelOptions = [];
+  state.modelActive = -1;
+  closeModelIdMenu();
+  var seq = ++state.fetchSeq;
   fetchModelsMsg(_t("正在获取模型列表…"), "var(--c-text-2)");
   try {
     var ids = await probeModels(base, key);
-    if (seq !== state.modelIdSeq) return; // 已有更新的请求，丢弃旧响应
-    dl.innerHTML = "";
-    (ids || []).forEach(function(id) {
-      if (!id) return;
-      var o = document.createElement("option");
-      o.value = String(id);
-      dl.appendChild(o);
+    if (seq !== state.fetchSeq) return;
+    state.modelOptions = (ids || []).map(function(id) { return String(id); }).filter(function(id) {
+      return !!id;
     });
-    if (dl.children.length > 0) {
-      fetchModelsMsg(_t("已获取 ") + dl.children.length + _t(" 个候选模型，点击模型ID输入框可下拉选择"), "var(--c-text-2)");
+    var menu = document.getElementById("cloud-modelid-menu");
+    if (menu && menu.classList.contains("show")) renderModelIdMenu(false);
+    if (state.modelOptions.length > 0) {
+      fetchModelsMsg(_t("已获取 ") + state.modelOptions.length + _t(" 个候选模型，点击模型ID输入框可下拉选择"), "var(--c-text-2)");
     } else {
       fetchModelsMsg(_t("接口返回成功但没有解析到模型，可能不是 OpenAI 兼容格式，请手动填写"), "#f59e0b");
     }
   } catch (e) {
-    if (seq !== state.modelIdSeq) return;
-    dl.innerHTML = "";
-    state.lastModelsSig = "";
+    if (seq !== state.fetchSeq) return;
+    state.modelOptions = [];
+    state.modelActive = -1;
+    closeModelIdMenu();
+    state.lastFetchSig = "";
     fetchModelsMsg(_t("获取模型列表失败 ") + e + _t("，请检查 Base URL / Key，仍可手动填写模型ID"), "#ef4444");
   }
 }
 
-function openAddDialog() {
-  // 清掉上一次保存成功后尚未触发的关窗定时器，避免它把这次新弹窗关掉
-  cancelCloseTimer();
-  // 从修改模式切回添加模式时清空回填的旧值，避免误把旧模型参数当新模型提交
-  if (state.editingKey !== null) {
-    state.editingKey = null;
-    clearForm();
-  }
-  setDialogMode(false);
-  document.getElementById("models-dialog").classList.add("show");
-  fetchModelIds();
+
+
+
+
+function addModelMsg(text, isError) {
+  var el = document.getElementById("cloud-model-msg");
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = isError ? "#ef4444" : "#22c55e";
 }
 
-function openEditDialog(p) {
-  cancelCloseTimer();
-  state.editingKey = p.key;
-  $input("models-modelid").value = p.model_id || "";
-  $input("models-name").value = p.name || "";
-  $input("models-baseurl").value = p.base_url || "";
-  $input("models-apikey").value = "";
-  // 服务端只回传掩码，永不回传明文 key：留空表示保留已保存的 key。
-  $input("models-apikey").placeholder = p.has_key ? _t("已保存，留空则不修改") : "API Key";
-  $input("models-ctx").value = formatCtxInput(p.context_window);
-  $input("models-images").checked = !!p.supports_images;
-  dialogMsg("");
-  updateProviderKeyHint();
-  setDialogMode(true);
-  document.getElementById("models-dialog").classList.add("show");
-  fetchModelIds();
-}
-
-function closeDialog() {
-  var el = document.getElementById("models-dialog");
-  if (el) el.classList.remove("show");
-}
-
-// 保存成功后的延迟关窗：必须能取消——视图切走时路由会清空 #view-root，
-// 旧回调再执行会关掉/清空用户重新打开的弹窗，且 clearForm 里的 $input 已为 null。
-function cancelCloseTimer() {
-  if (state.closeTimer !== null) {
-    clearTimeout(state.closeTimer);
-    state.closeTimer = null;
-  }
-}
-
-function scheduleDialogClose(resetEdit) {
-  cancelCloseTimer();
+function scheduleDialogClose() {
+  if (state.closeTimer !== null) clearTimeout(state.closeTimer);
   state.closeTimer = setTimeout(function() {
     state.closeTimer = null;
     closeDialog();
-    if (resetEdit) state.editingKey = null;
     clearForm();
-  }, 800);
-}
-
-// ===== 增删改 =====
-async function refreshProviderState() {
-  S.providers = await invoke("list_cloud_providers");
-  // 有运行中的 workspace 时顺带刷新 /providers 快照，模型下拉与本列表保持一致
-  if (S.serverInfo && S.serverInfo.workspace_id) {
-    await refreshServerProviders();
-  }
-  renderVisionModelSelect();
-  renderList();
-  updateModelDropdown();
-}
-
-async function deleteProvider(p) {
-  try {
-    await invoke("delete_cloud_provider", { key: p.key });
-    delete S.pendingProviderKeys[p.key];
-    await refreshProviderState();
-    // 删的正是当前激活的 provider：立即切到剩余的第一个云端模型，避免 active model
-    // 悬空导致 /agent/update 报 "active model provider not configured"
-    var active = S.settings.agent_default_provider || "";
-    if (active === p.key || active.indexOf(p.key + "/") === 0) {
-      var fallback = firstCloudModelKey();
-      if (fallback) {
-        await switchModel(fallback.key, fallback.name, fallback.context_window);
-      } else {
-        S.settings.agent_default_provider = "";
-        updateModelBtn();
-      }
-    }
-    notice(_t("已删除云端模型：") + (p.name || p.key), "ok");
-  } catch (e) {
-    notice(_t("删除失败: ") + e, "error");
-  }
+    state.editingKey = null;
+  }, 1000);
 }
 
 async function submitModel() {
-  var modelId = $input("models-modelid").value.trim();
-  var name = $input("models-name").value.trim() || modelId;
-  var baseUrl = $input("models-baseurl").value.trim();
-  var apiKey = $input("models-apikey").value.trim();
-  var ctx = parseContextSize($input("models-ctx").value) || 256000;
-  var supportsImages = $input("models-images").checked;
+  var modelId = $input("cloud-model-modelid").value.trim();
+  var name = $input("cloud-model-name").value.trim() || modelId;
+  var baseUrl = $input("cloud-model-baseurl").value.trim();
+  var apiKey = $input("cloud-model-apikey").value.trim();
+  var ctx = parseContextSize($input("cloud-model-ctx").value) || 256000;
+  var supportsImages = $input("cloud-model-images").checked;
 
-  var editing = state.editingKey !== null;
-  if (!modelId || !baseUrl || (!apiKey && !editing)) {
-    dialogMsg(_t("请填写模型ID、API地址和密钥"), true);
+
+  var editingHasSavedKey = state.editingKey !== null && state.editingHasKey;
+  if (!modelId || !baseUrl || (!apiKey && !editingHasSavedKey)) {
+    addModelMsg(_t("请填写模型ID、API地址和密钥"), true);
     return;
   }
 
-  // 提交前校验 API 地址与密钥：请求 {base}/models，不通过则阻止写入（新增/修改均校验）。
-  // 修改时留空 key 无法探测，直接跳过（服务端会保留原 key）。
+
+
   if (apiKey) {
-    dialogMsg(_t("正在校验 API 地址与密钥…"), false);
+    var probeBase = baseUrl.replace(/\/+$/, "");
+    addModelMsg(_t("正在校验 API 地址与密钥…"), false);
     try {
-      await probeModels(baseUrl.replace(/\/+$/, ""), apiKey);
+      await probeModels(probeBase, apiKey);
     } catch (verifyErr) {
-      dialogMsg(_t("校验失败，API 地址或密钥不正确：") + verifyErr, true);
+      addModelMsg(_t("校验失败，API 地址或密钥不正确：") + verifyErr, true);
       return;
     }
-    dialogMsg(_t("校验通过，正在保存…"), false);
+    addModelMsg(_t("校验通过，正在保存…"), false);
+  } else {
+    addModelMsg(_t("正在保存…"), false);
   }
 
-  // 新增时先查键冲突：slug 后同名的两个名称会指向同一个键，后加的静默覆盖先加的
-  if (!editing) {
+  var editingKey = state.editingKey;
+
+
+
+
+
+  if (editingKey === null) {
     var derivedKey = slugifyProviderKey(name);
-    var clash = (Array.isArray(S.providers) ? S.providers : []).some(function(p) { return p && p.key === derivedKey; });
+    var clash = state.providers.some(function(p) { return p && p.key === derivedKey; });
     if (clash) {
-      dialogMsg(_t("名称与已有模型重复，配置键：") + derivedKey +
+      addModelMsg(_t("名称与已有模型重复，配置键：") + derivedKey +
         _t("（同名会被覆盖），请改用其它名称或先删除已有条目"), true);
       return;
     }
   }
 
-  try {
-    if (editing) {
-      var key = state.editingKey;
+
+  if (editingKey && isActiveProvider(editingKey)) {
+    var prev = state.providers.find(function(p) { return p && p.key === editingKey; }) || {};
+    var prevCtx = Number(prev.context_window) || 0;
+    var modelChanged = String(prev.model_id || "") !== modelId;
+    var thresholdShrinks = modelCompactionLimit(ctx, state.settings) < modelCompactionLimit(prevCtx, state.settings);
+    if (modelChanged || thresholdShrinks) {
+      var editCheck = checkCloudModelSwitch(editingKey + "/" + modelId, name, ctx, true);
+      if (!editCheck.ok) {
+        addModelMsg(editCheck.notice, true);
+        return;
+      }
+    }
+  }
+
+  if (editingKey) {
+    try {
       await invoke("update_cloud_provider", {
-        key: key,
+        key: editingKey,
         input: { name: name, base_url: baseUrl, api_key: apiKey, context_window: ctx, model_id: modelId, supports_images: supportsImages, can_reason: true }
       });
-      await refreshProviderState();
-      // 改的正是当前激活的 provider：重新切换一次，让新 model id / 上下文窗口立即应用
-      var active = S.settings.agent_default_provider || "";
-      if (active === key || active.indexOf(key + "/") === 0) {
-        await switchModel(key, name, ctx);
-      }
-      dialogMsg(_t("修改成功"), false);
-      scheduleDialogClose(true);
-      return;
-    }
+      await refreshProviders();
 
+      if (isActiveProvider(editingKey)) {
+        await patchSettings({ agent: { model: currentModelPatch(editingKey, modelId) } });
+        if (state.settings) state.settings.agent_default_provider = editingKey + "/" + modelId;
+      }
+      addModelMsg(_t("修改成功"), false);
+      scheduleDialogClose();
+    } catch (e) {
+      addModelMsg(_t("修改失败: ") + e, true);
+    }
+    return;
+  }
+
+  try {
     var addResp = await invoke("add_cloud_provider", {
       input: { name: name, base_url: baseUrl, api_key: apiKey, context_window: ctx, model_id: modelId, supports_images: supportsImages, can_reason: true }
     });
-    await refreshProviderState();
-    // 有 workspace 时确认 /providers 快照已包含新 key；没连过 Agent 页则只确认配置已落盘
-    var hasRuntime = !!(S.serverInfo && S.serverInfo.workspace_id);
-    var runtimeConfirmed = !hasRuntime || S.serverProviders.some(function(sp) {
-      return sp && sp.id === addResp.key;
-    });
-    if (!runtimeConfirmed && addResp && addResp.key) S.pendingProviderKeys[addResp.key] = true;
-    if (runtimeConfirmed) {
-      dialogMsg(_t("添加成功"), false);
+    if (addResp && addResp.key) {
+      await refreshProviders();
+      addModelMsg(_t("添加成功"), false);
+      scheduleDialogClose();
     } else {
-      dialogMsg(_t("配置已保存到服务端，但当前服务未加载该模型；重启 Agent 后生效"), true);
-      return;
+      addModelMsg(_t("添加失败: 未返回 provider key"), true);
     }
-    scheduleDialogClose(false);
   } catch (e) {
-    dialogMsg((editing ? _t("修改失败: ") : _t("添加失败: ")) + e, true);
+    addModelMsg(_t("添加失败: ") + e, true);
   }
 }
 
-// ===== 数据加载 =====
-async function loadProviders() {
-  notice("");
-  // 本视图可能先于 Agent 页打开：S.settings 尚未由 agent init 填充（初始为 null），
-  // 而删除回退切换/多模态下拉都会读它，这里先补一份
-  if (!S.settings) {
-    try {
-      S.settings = (await invoke("load_settings")) || {};
-    } catch (_) {
-      S.settings = {};
+
+
+let pendingDelete = null;
+
+
+
+
+function askDelete(p) {
+  pendingDelete = p;
+  var text = document.getElementById("cloud-confirm-text");
+  if (text) text.textContent = _t("确定删除云端模型「") + (p.name || p.key) + _t("」？");
+  document.getElementById("cloud-confirm-overlay").classList.add("show");
+}
+
+function closeConfirm() {
+  pendingDelete = null;
+  document.getElementById("cloud-confirm-overlay").classList.remove("show");
+}
+
+async function doDelete() {
+  var p = pendingDelete;
+  pendingDelete = null;
+  document.getElementById("cloud-confirm-overlay").classList.remove("show");
+  if (!p) return;
+  if (isActiveProvider(p.key)) {
+    var check = checkCloudModelSwitch("local", "Local Model", localContextWindow());
+    if (!check.ok) {
+      showToast(check.notice, true);
+      return;
     }
   }
   try {
-    // 本视图可能在 Agent 页初始化之前打开：先确保服务端目标可用
-    try { await invoke("ensure_server_target"); } catch (_) {}
-    S.providers = await invoke("list_cloud_providers");
-    renderList();
-    updateProviderKeyHint();
+    await invoke("delete_cloud_provider", { key: p.key });
+    var deactivated = await deactivateIfActive(p.key);
+    await refreshProviders();
+    if (!deactivated) return;
+    showToast(_t("已删除云端模型: ") + (p.name || p.key), false);
   } catch (e) {
-    S.providers = [];
-    renderList();
-    notice(_t("读取云端模型列表失败: ") + e, "error");
+    showToast(friendlyError(e, { prefix: "删除失败: " }), true);
   }
+}
+
+
+function bindEvents() {
+  document.getElementById("cloud-add-btn").addEventListener("click", openAddDialog);
+  document.getElementById("cloud-model-close").addEventListener("click", closeDialog);
+  document.getElementById("cloud-model-submit").addEventListener("click", submitModel);
+
+  var modelIdInput = document.getElementById("cloud-model-modelid");
+  if (modelIdInput) {
+    modelIdInput.addEventListener("click", function() { openModelIdMenu(false); });
+    modelIdInput.addEventListener("input", function() { renderModelIdMenu(true); });
+    modelIdInput.addEventListener("keydown", onModelIdKeydown);
+  }
+  document.addEventListener("mousedown", onModelIdDocMouseDown);
+  document.addEventListener("scroll", onModelIdViewportChange, true);
+  window.addEventListener("resize", onModelIdViewportChange);
+
+  ["cloud-model-name", "cloud-model-modelid"].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener("input", updateKeyHint);
+  });
+
+  ["cloud-model-baseurl", "cloud-model-apikey"].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener("change", fetchModelIds);
+  });
+  document.getElementById("cloud-confirm-close").addEventListener("click", closeConfirm);
+  document.getElementById("cloud-confirm-cancel").addEventListener("click", closeConfirm);
+  document.getElementById("cloud-confirm-ok").addEventListener("click", doDelete);
 }
 
 export default {
   template,
-  mount(root) {
+
+
+
+
+  mount(root, params) {
     root.innerHTML = template;
+    state.editingKey = null;
+    bindEvents();
+    load();
 
-    var app = document.getElementById("models-app");
-    if (app) app.addEventListener("contextmenu", function(e) { e.preventDefault(); });
-
-    document.getElementById("models-add-btn").addEventListener("click", openAddDialog);
-    document.getElementById("models-close").addEventListener("click", closeDialog);
-    document.getElementById("models-submit").addEventListener("click", submitModel);
-    // 名称/模型ID 输入时同步展示派生出的 providers 键（同名冲突标红，避免静默覆盖）
-    ["models-name", "models-modelid"].forEach(function(id) {
-      var el = document.getElementById(id);
-      if (el) el.addEventListener("input", updateProviderKeyHint);
-    });
-    // baseurl/apikey 变化时拉取 /models 候选列表（datalist）
-    ["models-baseurl", "models-apikey"].forEach(function(id) {
-      var el = document.getElementById(id);
-      if (el) el.addEventListener("change", fetchModelIds);
-    });
-
-    loadProviders();
+    if (params && params.add === "1") openAddDialog();
   },
   unmount() {
-    cancelCloseTimer();
-    closeDialog();
+    state.seq++;
+    state.fetchSeq++;
+    if (state.closeTimer !== null) { clearTimeout(state.closeTimer); state.closeTimer = null; }
+    if (toastTimer !== null) { clearTimeout(toastTimer); toastTimer = null; }
+    document.removeEventListener("mousedown", onModelIdDocMouseDown);
+    document.removeEventListener("scroll", onModelIdViewportChange, true);
+    window.removeEventListener("resize", onModelIdViewportChange);
+    closeModelIdMenu();
   },
 };

@@ -53,9 +53,6 @@ func TestIsReasoningOnlyAssistant(t *testing.T) {
 	}
 }
 
-// A turn canceled while the model is still thinking persists with reasoning as
-// its only part. Sending it would produce a message with neither content nor
-// tool calls, locking the session on strict upstreams.
 func TestNormalizeMessagesForWireDropsReasoningOnlyAssistant(t *testing.T) {
 	t.Parallel()
 
@@ -74,9 +71,6 @@ func TestNormalizeMessagesForWireDropsReasoningOnlyAssistant(t *testing.T) {
 	assertNoBareAssistant(t, got)
 }
 
-// Regression guard for the DeepSeek/Kimi replay contract: a completed turn
-// that carries BOTH reasoning and tool calls must keep its reasoning_content,
-// while a canceled thinking turn in the same conversation is dropped.
 func TestNormalizeMessagesForWireDropsCanceledThinkingTurnOnly(t *testing.T) {
 	t.Parallel()
 
@@ -89,14 +83,12 @@ func TestNormalizeMessagesForWireDropsCanceledThinkingTurnOnly(t *testing.T) {
 		},
 		{Role: llm.RoleTool, ToolCallID: "call_1", RawText: "2026-09-12"},
 		{Role: llm.RoleUser, RawText: "and the weather?"},
-		// Canceled mid-thought.
 		{Role: llm.RoleAssistant, Reasoning: "Thinking about weather…"},
 		{Role: llm.RoleUser, RawText: "are you there?"},
 	}
 
 	got := normalizeMessagesForWire(msgs)
 
-	// user, assistant(tool call), tool, user, user — the canceled turn is gone.
 	require.Len(t, got, 5)
 
 	asst := got[1]
@@ -107,9 +99,6 @@ func TestNormalizeMessagesForWireDropsCanceledThinkingTurnOnly(t *testing.T) {
 	assertNoBareAssistant(t, got)
 }
 
-// Empty assistant turns produced by a degenerate empty-stop response are
-// deliberately kept in the running conversation (the model should still see
-// them as history). Only turns whose sole payload is reasoning are dropped.
 func TestNormalizeMessagesForWireKeepsFullyEmptyAssistantTurn(t *testing.T) {
 	t.Parallel()
 
@@ -125,9 +114,6 @@ func TestNormalizeMessagesForWireKeepsFullyEmptyAssistantTurn(t *testing.T) {
 	assert.Equal(t, llm.RoleAssistant, got[1].Role)
 }
 
-// fantasyMessagesToLLM is the other entry point that builds a request body
-// (the summarizer calls it directly, without normalizeMessagesForWire), so it
-// must drop reasoning-only turns as well.
 func TestFantasyMessagesToLLMDropsReasoningOnlyAssistant(t *testing.T) {
 	t.Parallel()
 
@@ -148,7 +134,6 @@ func TestFantasyMessagesToLLMDropsReasoningOnlyAssistant(t *testing.T) {
 		{Role: fantasy.MessageRoleUser, Content: []fantasy.MessagePart{
 			fantasy.TextPart{Text: "and the weather?"},
 		}},
-		// Canceled while thinking: persisted with reasoning as its only part.
 		{Role: fantasy.MessageRoleAssistant, Content: []fantasy.MessagePart{
 			fantasy.ReasoningPart{Text: "Thinking about weather…"},
 		}},

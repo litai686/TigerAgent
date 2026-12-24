@@ -11,12 +11,8 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/pubsub"
 )
 
-// Translate converts a pub/sub event (domain or proto) into a herdr
-// Event. Returns nil for event types herdr doesn't care about. This
-// is the single translation point for all integration modes.
 func Translate(ev any) Event {
 	switch e := ev.(type) {
-	// Domain types (TUI / local headless).
 	case pubsub.Event[message.Message]:
 		return translateMessage(
 			e.Payload.Role == message.Assistant,
@@ -30,7 +26,6 @@ func Translate(ev any) Event {
 	case pubsub.Event[permission.PermissionNotification]:
 		return PermissionResolved{}
 
-	// Proto types (client/server mode).
 	case pubsub.Event[proto.Message]:
 		return translateMessage(
 			e.Payload.Role == proto.Assistant,
@@ -54,8 +49,6 @@ func Translate(ev any) Event {
 	}
 }
 
-// translateMessage is the shared message-mapping logic for both domain
-// and proto message types.
 func translateMessage(isAssistant bool, sessionID string, isSummary bool) Event {
 	if !isAssistant {
 		return nil
@@ -66,15 +59,10 @@ func translateMessage(isAssistant bool, sessionID string, isSummary bool) Event 
 	return AssistantMessage{SessionID: sessionID}
 }
 
-// permNotificationSubscriber is the subset of the permission service
-// needed by BridgeLocal to subscribe to permission notifications.
 type permNotificationSubscriber interface {
 	SubscribeNotifications(context.Context) <-chan pubsub.Event[permission.PermissionNotification]
 }
 
-// BridgeSources groups the pub/sub sources that BridgeLocal subscribes
-// to. Adding a new event type means adding a field here rather than
-// growing the function signature.
 type BridgeSources struct {
 	PermRequests      pubsub.Subscriber[permission.PermissionRequest]
 	PermNotifications permNotificationSubscriber
@@ -82,18 +70,6 @@ type BridgeSources struct {
 	Messages          pubsub.Subscriber[message.Message]
 }
 
-// BridgeLocal subscribes to local pub/sub brokers and forwards
-// translated events to the client. Used in TUI and local headless
-// modes where the agent runs in-process. Cancelling ctx stops the
-// bridge goroutines.
-//
-// The spawned goroutines are best-effort and may briefly outlive
-// Client.Close(). This is safe: HandleEvent is nil-safe, and the
-// unixSender drops messages on a full buffer rather than blocking.
-//
-// Each goroutine uses a resilient subscription loop that re-subscribes
-// if the channel closes unexpectedly, ensuring the bridge survives
-// transient pub/sub broker resets.
 func BridgeLocal(ctx context.Context, c *Client, src BridgeSources) {
 	if c == nil {
 		return
@@ -112,10 +88,6 @@ func BridgeLocal(ctx context.Context, c *Client, src BridgeSources) {
 	})
 }
 
-// forward reads from a pub/sub channel and forwards translated
-// events to the herdr client. If the channel closes (e.g., due to
-// broker reset), it re-subscribes after a brief delay. Runs until ctx
-// is cancelled.
 func forward[T any](ctx context.Context, c *Client, subscribe func(context.Context) <-chan pubsub.Event[T]) {
 	for {
 		select {
@@ -135,8 +107,6 @@ func forward[T any](ctx context.Context, c *Client, subscribe func(context.Conte
 				return
 			case ev, ok := <-ch:
 				if !ok {
-					// Channel closed — broker may have reset.
-					// Cancel the sub-context and re-subscribe.
 					cancel()
 					time.Sleep(100 * time.Millisecond)
 					break inner

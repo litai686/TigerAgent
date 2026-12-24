@@ -138,7 +138,6 @@ func TestAttachClient_ConsumesHold(t *testing.T) {
 	require.Equal(t, 1, ws.clients[cid].streams)
 	ws.clientsMu.Unlock()
 
-	// Wait past the grace window: a stopped timer must not fire.
 	time.Sleep(150 * time.Millisecond)
 	require.Equal(t, int32(0), shutdowns.Load(), "workspace must not be torn down while attached")
 }
@@ -266,7 +265,6 @@ func TestReleaseHold_NoStreams(t *testing.T) {
 	require.NoError(t, b.releaseHold(ws.ID, cid))
 
 	require.Equal(t, int32(1), shutdowns.Load())
-	// Idempotent.
 	require.NoError(t, b.releaseHold(ws.ID, cid))
 	require.Equal(t, int32(1), shutdowns.Load())
 }
@@ -299,12 +297,12 @@ func TestReleaseHoldThenAttach(t *testing.T) {
 	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/a")
 
 	cid := newClientID(t)
-	require.NoError(t, b.releaseHold(ws.ID, cid)) // no entry yet — no-op.
+	require.NoError(t, b.releaseHold(ws.ID, cid))
 	require.NoError(t, b.AttachClient(ws.ID, cid))
 	ws.clientsMu.Lock()
 	require.Equal(t, 1, ws.clients[cid].streams)
 	ws.clientsMu.Unlock()
-	require.NoError(t, b.releaseHold(ws.ID, cid)) // hold-only no-op (no hold timer).
+	require.NoError(t, b.releaseHold(ws.ID, cid))
 	require.Equal(t, int32(0), shutdowns.Load())
 	b.DetachClient(ws.ID, cid)
 	require.Equal(t, int32(1), shutdowns.Load())
@@ -354,26 +352,20 @@ func TestDeleteWorkspace_RejectsBadClientID(t *testing.T) {
 	require.ErrorIs(t, b.DeleteWorkspace(ws.ID, "not-a-uuid"), ErrInvalidClientID)
 }
 
-// TestHoldExpiry_RaceWithAttach checks that, when the grace timer fires
-// while a concurrent AttachClient call is in flight, the workspace ends
-// up either fully attached or fully torn down — never in a half-state.
 func TestHoldExpiry_RaceWithAttach(t *testing.T) {
 	t.Parallel()
 
 	for i := range 50 {
 		b, _ := newTestBackend(t)
-		// Tighten the grace window further to force the race.
 		b.createGrace = 1 * time.Millisecond
 		ws, shutdowns := insertTestWorkspace(t, b, "/tmp/race")
 
 		cid := newClientID(t)
 		b.registerClient(ws, cid)
-		// Attach concurrently with the very short grace timer.
 		errCh := make(chan error, 1)
 		go func() { errCh <- b.AttachClient(ws.ID, cid) }()
 		<-errCh
 
-		// Wait for any pending timer to settle.
 		time.Sleep(10 * time.Millisecond)
 
 		ws.clientsMu.Lock()
@@ -388,10 +380,6 @@ func TestHoldExpiry_RaceWithAttach(t *testing.T) {
 			gotHoldTimer = cs.holdTimer
 		}
 		ws.clientsMu.Unlock()
-		// Either the workspace was torn down OR the client is
-		// attached with streams==1 and the hold timer cleared.
-		// The state must be consistent: if shutdown, client is
-		// gone; if attached, no teardown and streams==1.
 		if gotShutdown {
 			require.False(t, present, "iter %d: shutdown but client still present", i)
 		} else {
@@ -402,8 +390,6 @@ func TestHoldExpiry_RaceWithAttach(t *testing.T) {
 	}
 }
 
-// TestConcurrentAttachDetach exercises the state machine under
-// parallel attach/detach pressure with the race detector.
 func TestConcurrentAttachDetach(t *testing.T) {
 	t.Parallel()
 
@@ -412,7 +398,7 @@ func TestConcurrentAttachDetach(t *testing.T) {
 
 	cid := newClientID(t)
 	b.registerClient(ws, cid)
-	require.NoError(t, b.AttachClient(ws.ID, cid)) // ensure refcount stays > 0.
+	require.NoError(t, b.AttachClient(ws.ID, cid))
 
 	const n = 50
 	var wg sync.WaitGroup
@@ -433,9 +419,6 @@ func TestConcurrentAttachDetach(t *testing.T) {
 	require.Contains(t, ws.clients, cid)
 }
 
-// TestPathDedupe_FullCreate exercises CreateWorkspace end-to-end
-// (config init, real app.App). Two CreateWorkspace calls at the same
-// path return the same workspace ID and share the clients map.
 func TestPathDedupe_FullCreate(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -468,8 +451,6 @@ func TestPathDedupe_FullCreate(t *testing.T) {
 	wsA.clientsMu.Unlock()
 }
 
-// TestPathDedupe_DifferentPaths_DifferentWorkspaces confirms that two
-// CreateWorkspace calls at distinct paths produce distinct workspaces.
 func TestPathDedupe_DifferentPaths_DifferentWorkspaces(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -492,9 +473,6 @@ func TestPathDedupe_DifferentPaths_DifferentWorkspaces(t *testing.T) {
 	require.NotEqual(t, wsA.ID, wsB.ID)
 }
 
-// TestPathDedupe_FirstWinsKeepsOriginalEnv verifies that the second
-// create at the same path returns the *originating* client's Env in
-// its proto and does not mutate the existing workspace's Debug flags.
 func TestPathDedupe_FirstWinsKeepsOriginalEnv(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -525,8 +503,6 @@ func TestPathDedupe_FirstWinsKeepsOriginalEnv(t *testing.T) {
 	_ = wsA
 }
 
-// TestPathDedupe_Symlink confirms two paths that resolve to the same
-// target share a workspace.
 func TestPathDedupe_Symlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink semantics differ on windows")
@@ -552,8 +528,6 @@ func TestPathDedupe_Symlink(t *testing.T) {
 	require.Equal(t, wsA.ID, wsB.ID)
 }
 
-// TestPathDedupe_NonExistentPath ensures CreateWorkspace tolerates a
-// path that does not yet exist (EvalSymlinks falls back to Abs).
 func TestPathDedupe_NonExistentPath(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -573,9 +547,6 @@ func TestPathDedupe_NonExistentPath(t *testing.T) {
 	require.NotEmpty(t, p.ID)
 }
 
-// TestCreateWorkspace_IdempotentSameClient checks that a duplicate
-// create from the same client at the same path does not produce a
-// second claim.
 func TestCreateWorkspace_IdempotentSameClient(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -600,9 +571,6 @@ func TestCreateWorkspace_IdempotentSameClient(t *testing.T) {
 	ws1.clientsMu.Unlock()
 }
 
-// TestPathDedupe_ParallelCreates ensures two simultaneous CreateWorkspace
-// calls at the same path produce the same workspace and the clients map
-// contains both client IDs.
 func TestPathDedupe_ParallelCreates(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -650,8 +618,6 @@ func TestPathDedupe_ParallelCreates(t *testing.T) {
 	require.Contains(t, ws.clients, cidB)
 }
 
-// TestCreateWorkspace_RejectsBadClientID covers the 400 path from the
-// backend side.
 func TestCreateWorkspace_RejectsBadClientID(t *testing.T) {
 	t.Parallel()
 
@@ -663,13 +629,8 @@ func TestCreateWorkspace_RejectsBadClientID(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidClientID)
 }
 
-// drainBackend tears the backend down at the end of a test by deleting
-// every remaining workspace. Necessary so the test process doesn't
-// leak goroutines or DB handles from the embedded [app.App] instances.
 func drainBackend(t *testing.T, b *Backend) {
 	t.Helper()
-	// Disable detach grace so releaseHold tears down immediately
-	// rather than waiting for a reconnect that will never come.
 	b.SetDetachGrace(0)
 	for _, ws := range b.workspaces.Seq2() {
 		ws.clientsMu.Lock()
@@ -688,8 +649,6 @@ func protoWS(path, dataDir, clientID string) proto.Workspace {
 	return proto.Workspace{Path: path, DataDir: dataDir, ClientID: clientID}
 }
 
-// syncBuffer is a thread-safe buffer that can be safely read and written
-// from multiple goroutines.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -707,9 +666,6 @@ func (sb *syncBuffer) String() string {
 	return sb.buf.String()
 }
 
-// captureDebugLogs installs a buffer-backed slog handler at Debug
-// level for the duration of the test, returning the buffer. The
-// previous default handler is restored via t.Cleanup.
 func captureDebugLogs(t *testing.T) *syncBuffer {
 	t.Helper()
 	var sb syncBuffer
@@ -777,7 +733,7 @@ func TestFirstWinsMismatch_LogsOnFlagDifferences(t *testing.T) {
 			originalDebug := wsA.Cfg.Config().Options.Debug
 
 			argsB := protoWS(cwd, dataDir, uuid.New().String())
-			argsB.Env = []string{"FOO=bar"} // identical by default
+			argsB.Env = []string{"FOO=bar"}
 			tc.mutate(&argsB)
 			_, _, err = b.CreateWorkspace(argsB)
 			require.NoError(t, err)
@@ -787,14 +743,11 @@ func TestFirstWinsMismatch_LogsOnFlagDifferences(t *testing.T) {
 				"Workspace flag mismatch on duplicate create",
 				"expected debug log for mismatching %s", tc.name,
 			)
-			// Existing workspace's Debug must not change.
 			require.Equal(t, originalDebug, wsA.Cfg.Config().Options.Debug, "Debug must be immutable on first-wins")
 		})
 	}
 }
 
-// TestFirstWinsMismatch_NoLogWhenIdentical confirms identical args
-// do not emit the mismatch log line.
 func TestFirstWinsMismatch_NoLogWhenIdentical(t *testing.T) {
 	xdgIsolated(t)
 	cwd := t.TempDir()
@@ -820,10 +773,6 @@ func TestFirstWinsMismatch_NoLogWhenIdentical(t *testing.T) {
 		"identical args must not log a mismatch: %s", buf.String())
 }
 
-// TestRaceTwoClientsAttachOneDetaches exercises the PLAN-required
-// race scenario: two clients attach concurrently, then one detaches.
-// The workspace must remain alive with refcount==1 and the clients
-// map must reflect the remaining client only.
 func TestRaceTwoClientsAttachOneDetaches(t *testing.T) {
 	t.Parallel()
 
@@ -858,33 +807,21 @@ func TestRaceTwoClientsAttachOneDetaches(t *testing.T) {
 	ws.clientsMu.Unlock()
 	require.Equal(t, int32(0), shutdowns.Load(), "workspace must remain alive")
 
-	// Drain.
 	b.DetachClient(ws.ID, cidB)
 	require.Equal(t, int32(1), shutdowns.Load())
 }
 
-// TestExplicitDeleteThenAttach reproduces the PLAN scenario: start
-// with a real hold, releaseHold consumes it, AttachClient from the
-// same clientID creates a fresh entry with streams==1, and calling
-// releaseHold again is a no-op. A second client keeps the workspace
-// alive so AttachClient can still resolve the workspace ID after the
-// first client's hold is released.
 func TestExplicitDeleteThenAttach(t *testing.T) {
 	t.Parallel()
 
-	// Large grace window so timers cannot fire during the test
-	// — we want to exercise the explicit releaseHold path.
 	b, _ := newTestBackend(t)
 	b.createGrace = time.Hour
 	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/delete-then-attach")
 
-	// Anchor client keeps the workspace registered in
-	// b.workspaces across the cid's releaseHold below.
 	anchor := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, anchor))
 
 	cid := newClientID(t)
-	// Real hold via registerClient (mirrors CreateWorkspace).
 	b.registerClient(ws, cid)
 	ws.clientsMu.Lock()
 	require.Contains(t, ws.clients, cid)
@@ -892,17 +829,12 @@ func TestExplicitDeleteThenAttach(t *testing.T) {
 	require.Equal(t, 0, ws.clients[cid].streams)
 	ws.clientsMu.Unlock()
 
-	// releaseHold: consumes the hold and removes the entry
-	// (streams == 0). The anchor client keeps the workspace
-	// alive.
 	require.NoError(t, b.releaseHold(ws.ID, cid))
 	require.Equal(t, int32(0), shutdowns.Load(), "anchor must keep workspace alive")
 	ws.clientsMu.Lock()
 	require.NotContains(t, ws.clients, cid, "entry must be removed by releaseHold")
 	ws.clientsMu.Unlock()
 
-	// AttachClient creates a fresh entry with streams==1 and no
-	// hold timer.
 	require.NoError(t, b.AttachClient(ws.ID, cid))
 	ws.clientsMu.Lock()
 	require.Contains(t, ws.clients, cid, "fresh entry must be created")
@@ -910,8 +842,6 @@ func TestExplicitDeleteThenAttach(t *testing.T) {
 	require.Nil(t, ws.clients[cid].holdTimer, "fresh attach must have no hold timer")
 	ws.clientsMu.Unlock()
 
-	// Calling releaseHold again is a no-op (no hold timer to
-	// stop, streams > 0 so the entry stays).
 	require.NoError(t, b.releaseHold(ws.ID, cid))
 	ws.clientsMu.Lock()
 	require.Contains(t, ws.clients, cid, "releaseHold must not touch a stream-only entry")
@@ -919,40 +849,22 @@ func TestExplicitDeleteThenAttach(t *testing.T) {
 	require.Nil(t, ws.clients[cid].holdTimer)
 	ws.clientsMu.Unlock()
 
-	// Drain.
 	b.DetachClient(ws.ID, cid)
 	b.DetachClient(ws.ID, anchor)
 	require.Equal(t, int32(1), shutdowns.Load())
 }
 
-// TestAttachClient_RacesWithTeardown forces AttachClient to compete
-// with the teardown path triggered by DetachClient. Before the fix,
-// AttachClient could observe a workspace after teardown had already
-// decided to remove it (because AttachClient did not synchronize with
-// Backend.mu), leaving a live stream claim attached to a workspace
-// that was then removed and shut down. With the fix, the outcome must
-// be deterministic: either AttachClient won and the workspace is
-// alive with the client registered, or teardown won and AttachClient
-// returns ErrWorkspaceNotFound — never a half-state where the
-// workspace is gone but ws.clients still contains the new client.
 func TestAttachClient_RacesWithTeardown(t *testing.T) {
 	t.Parallel()
 
 	for i := range 200 {
 		b, _ := newTestBackend(t)
-		// Keep the grace window long so it can't fire during the
-		// test and confuse the bookkeeping.
 		b.createGrace = time.Hour
 		ws, shutdowns := insertTestWorkspace(t, b, "/tmp/race-teardown")
 
-		// Seed: cidA holds the workspace open via a stream. The
-		// imminent DetachClient(cidA) will be the *only* claim
-		// drop, so teardown will run.
 		cidA := newClientID(t)
 		require.NoError(t, b.AttachClient(ws.ID, cidA))
 
-		// cidB attempts to attach concurrently with the detach
-		// that will tear the workspace down.
 		cidB := newClientID(t)
 		start := make(chan struct{})
 		errCh := make(chan error, 1)
@@ -968,8 +880,6 @@ func TestAttachClient_RacesWithTeardown(t *testing.T) {
 		}()
 		close(start)
 
-		// Wait for both goroutines so teardown (including
-		// shutdownFn) has fully run before we read state.
 		attachErr := <-errCh
 		<-detachDone
 
@@ -983,11 +893,6 @@ func TestAttachClient_RacesWithTeardown(t *testing.T) {
 
 		switch {
 		case attachErr == nil:
-			// AttachClient won. The workspace must be alive
-			// (registered) with cidB in its clients map. cidA
-			// may or may not still be there depending on who
-			// took clientsMu first, but the workspace must
-			// not have been torn down.
 			require.True(t, wsStillRegistered,
 				"iter %d: attach succeeded but workspace was removed", i)
 			require.True(t, hasB,
@@ -995,10 +900,6 @@ func TestAttachClient_RacesWithTeardown(t *testing.T) {
 			require.Equal(t, int32(0), shutdownCount,
 				"iter %d: attach succeeded but workspace was shut down", i)
 		case errors.Is(attachErr, ErrWorkspaceNotFound):
-			// Teardown won. The workspace must be removed,
-			// shut down exactly once, and ws.clients must be
-			// empty (no half-state with cidB inserted into a
-			// dead workspace's clients map).
 			require.False(t, wsStillRegistered,
 				"iter %d: ErrWorkspaceNotFound but workspace still registered", i)
 			require.Equal(t, int32(1), shutdownCount,
@@ -1015,10 +916,6 @@ func TestAttachClient_RacesWithTeardown(t *testing.T) {
 	}
 }
 
-// TestSetCurrentSession_BasicAttachAndSwitch verifies the happy path:
-// an attached client can set its current session, a second attached
-// client can target the same session, and one of them can switch to a
-// different session without disturbing the other's record.
 func TestSetCurrentSession_BasicAttachAndSwitch(t *testing.T) {
 	t.Parallel()
 
@@ -1041,36 +938,28 @@ func TestSetCurrentSession_BasicAttachAndSwitch(t *testing.T) {
 	require.Equal(t, "S1", ws.clients[cidB].currentSessionID)
 	ws.clientsMu.Unlock()
 
-	// B switches to S2; counts redistribute.
 	require.NoError(t, b.SetCurrentSession(ws.ID, cidB, "S2"))
 	ws.clientsMu.Lock()
 	require.Equal(t, "S1", ws.clients[cidA].currentSessionID)
 	require.Equal(t, "S2", ws.clients[cidB].currentSessionID)
 	ws.clientsMu.Unlock()
 
-	// A clears its selection.
 	require.NoError(t, b.SetCurrentSession(ws.ID, cidA, ""))
 	ws.clientsMu.Lock()
 	require.Empty(t, ws.clients[cidA].currentSessionID)
 	require.Equal(t, "S2", ws.clients[cidB].currentSessionID)
 	ws.clientsMu.Unlock()
 
-	// Drain to release the workspace.
 	b.DetachClient(ws.ID, cidA)
 	b.DetachClient(ws.ID, cidB)
 }
 
-// TestSetCurrentSession_DetachClearsEntry verifies the implicit
-// cleanup: once a client's [clientState] entry is removed (last
-// stream closed), its currentSessionID is gone with it.
 func TestSetCurrentSession_DetachClearsEntry(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
 	ws, _ := insertTestWorkspace(t, b, "/tmp/current-session-detach")
 
-	// Anchor client so the workspace is not torn down when cid
-	// detaches.
 	anchor := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, anchor))
 
@@ -1085,22 +974,15 @@ func TestSetCurrentSession_DetachClearsEntry(t *testing.T) {
 	ws.clientsMu.Unlock()
 	require.False(t, present, "detach must remove the clientState entry along with its currentSessionID")
 
-	// A follow-up SetCurrentSession on the gone client must be
-	// rejected with ErrClientNotAttached.
 	require.ErrorIs(t, b.SetCurrentSession(ws.ID, cid, "S3"), ErrClientNotAttached)
 
 	b.DetachClient(ws.ID, anchor)
 }
 
-// TestSetCurrentSession_RejectsHoldOnly verifies that a registered
-// client whose only claim is a creation hold (streams == 0) cannot
-// influence presence: SetCurrentSession returns ErrClientNotAttached
-// and the entry's currentSessionID stays empty.
 func TestSetCurrentSession_RejectsHoldOnly(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	// Keep the grace window large so the hold survives the test.
 	b.createGrace = time.Hour
 	ws, _ := insertTestWorkspace(t, b, "/tmp/current-session-hold")
 
@@ -1113,12 +995,9 @@ func TestSetCurrentSession_RejectsHoldOnly(t *testing.T) {
 	require.Empty(t, ws.clients[cid].currentSessionID, "hold-only client must not write a session id")
 	ws.clientsMu.Unlock()
 
-	// Drain.
 	require.NoError(t, b.releaseHold(ws.ID, cid))
 }
 
-// TestSetCurrentSession_UnknownClient verifies that a client with no
-// entry at all is rejected with ErrClientNotAttached.
 func TestSetCurrentSession_UnknownClient(t *testing.T) {
 	t.Parallel()
 
@@ -1128,8 +1007,6 @@ func TestSetCurrentSession_UnknownClient(t *testing.T) {
 	require.ErrorIs(t, b.SetCurrentSession(ws.ID, newClientID(t), "S1"), ErrClientNotAttached)
 }
 
-// TestSetCurrentSession_RejectsBadInputs covers the validation
-// branches: empty/malformed client_id and unknown workspace.
 func TestSetCurrentSession_RejectsBadInputs(t *testing.T) {
 	t.Parallel()
 
@@ -1146,11 +1023,6 @@ func TestSetCurrentSession_RejectsBadInputs(t *testing.T) {
 	)
 }
 
-// TestSetCurrentSession_RaceWithDetach exercises concurrent
-// SetCurrentSession updates from one client racing against detach
-// on a second client. The final state must be self-consistent: any
-// remaining clientState entries reflect a coherent
-// (streams, currentSessionID) pair.
 func TestSetCurrentSession_RaceWithDetach(t *testing.T) {
 	t.Parallel()
 
@@ -1168,9 +1040,6 @@ func TestSetCurrentSession_RaceWithDetach(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := range updates {
-			// Errors are tolerated: once cidA detaches,
-			// further updates against cidA must return
-			// ErrClientNotAttached but never panic.
 			_ = b.SetCurrentSession(ws.ID, cidA, "SA")
 			_ = i
 		}
@@ -1184,7 +1053,6 @@ func TestSetCurrentSession_RaceWithDetach(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		// Single concurrent detach of cidA partway through.
 		b.DetachClient(ws.ID, cidA)
 	}()
 	wg.Wait()
@@ -1196,23 +1064,17 @@ func TestSetCurrentSession_RaceWithDetach(t *testing.T) {
 	require.Equal(t, "SB", ws.clients[cidB].currentSessionID, "remaining client must keep its last set session")
 }
 
-// TestAttachedClients_BasicLifecycle walks one session's count through
-// attach -> set -> second client joins -> switch -> detach. It also
-// confirms hold-only and unselected clients do not contribute.
 func TestAttachedClients_BasicLifecycle(t *testing.T) {
 	t.Parallel()
 
 	b, _ := newTestBackend(t)
-	// Keep the grace window long so the hold-only client survives.
 	b.createGrace = time.Hour
 	ws, _ := insertTestWorkspace(t, b, "/tmp/attached-clients-basic")
 
-	// No clients yet.
 	n, err := b.AttachedClients(ws.ID, "S1")
 	require.NoError(t, err)
 	require.Zero(t, n)
 
-	// Attach A, set to S1. Count for S1 is 1; count for S2 is 0.
 	cidA := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, cidA))
 	require.NoError(t, b.SetCurrentSession(ws.ID, cidA, "S1"))
@@ -1224,7 +1086,6 @@ func TestAttachedClients_BasicLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, n)
 
-	// Attach B, set to S1. Count for S1 is 2.
 	cidB := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, cidB))
 	require.NoError(t, b.SetCurrentSession(ws.ID, cidB, "S1"))
@@ -1232,17 +1093,12 @@ func TestAttachedClients_BasicLifecycle(t *testing.T) {
 	n, _ = b.AttachedClients(ws.ID, "S1")
 	require.Equal(t, 2, n)
 
-	// B switches to S2; counts redistribute.
 	require.NoError(t, b.SetCurrentSession(ws.ID, cidB, "S2"))
 	n, _ = b.AttachedClients(ws.ID, "S1")
 	require.Equal(t, 1, n)
 	n, _ = b.AttachedClients(ws.ID, "S2")
 	require.Equal(t, 1, n)
 
-	// A hold-only client must NOT be counted, even if we were able to
-	// imagine a currentSessionID on it. registerClient leaves
-	// currentSessionID empty by construction, and SetCurrentSession
-	// rejects hold-only writers — so the contract holds two ways.
 	cidHold := newClientID(t)
 	b.registerClient(ws, cidHold)
 	t.Cleanup(func() { _ = b.releaseHold(ws.ID, cidHold) })
@@ -1252,10 +1108,6 @@ func TestAttachedClients_BasicLifecycle(t *testing.T) {
 	require.Equal(t, 0, n,
 		"empty sessionID must not match the hold-only entry (streams==0)")
 
-	// A client with streams > 0 but currentSessionID == "" is NOT
-	// counted toward any non-empty session, and is matched only
-	// against the empty session id (which represents the landing
-	// screen).
 	cidC := newClientID(t)
 	require.NoError(t, b.AttachClient(ws.ID, cidC))
 	n, _ = b.AttachedClients(ws.ID, "S1")
@@ -1263,19 +1115,16 @@ func TestAttachedClients_BasicLifecycle(t *testing.T) {
 	n, _ = b.AttachedClients(ws.ID, "")
 	require.Equal(t, 1, n, "stream-only client with empty currentSessionID matches the empty session id")
 
-	// B detaches: count for S2 drops to 0.
 	b.DetachClient(ws.ID, cidB)
 	n, _ = b.AttachedClients(ws.ID, "S2")
 	require.Zero(t, n)
 	n, _ = b.AttachedClients(ws.ID, "S1")
 	require.Equal(t, 1, n, "A still on S1")
 
-	// Final cleanup.
 	b.DetachClient(ws.ID, cidA)
 	b.DetachClient(ws.ID, cidC)
 }
 
-// TestAttachedClients_UnknownWorkspace verifies the error surface.
 func TestAttachedClients_UnknownWorkspace(t *testing.T) {
 	t.Parallel()
 
@@ -1284,18 +1133,6 @@ func TestAttachedClients_UnknownWorkspace(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceNotFound)
 }
 
-// -- Detach grace --
-//
-// The SSE stream is a client's refcount claim, so a stream that drops
-// without an explicit release must not destroy the workspace before the
-// client's reconnect loop can come back. These cover both outcomes of
-// that window plus the fast path a clean exit still gets.
-
-// TestDetachStream_GraceSurvivesReattach is the core regression: a
-// momentary stream drop followed by a reconnect must leave the workspace
-// exactly where it was. Before the grace, the reconnect came back to a
-// workspace ID the server no longer knew, and every later request 404'd
-// forever because a sibling session kept the server itself alive.
 func TestDetachStream_GraceSurvivesReattach(t *testing.T) {
 	t.Parallel()
 
@@ -1314,7 +1151,6 @@ func TestDetachStream_GraceSurvivesReattach(t *testing.T) {
 	require.NoError(t, err, "the workspace must still be addressable by its original ID")
 	require.Same(t, ws, live)
 
-	// The reconnect lands and converts the grace back into a stream claim.
 	require.NoError(t, b.AttachClient(ws.ID, cid))
 	ws.clientsMu.Lock()
 	cs := ws.clients[cid]
@@ -1324,9 +1160,6 @@ func TestDetachStream_GraceSurvivesReattach(t *testing.T) {
 	require.Equal(t, int32(0), srvShutdowns.Load())
 }
 
-// TestDetachStream_GraceExpiryTearsDown checks the grace is bounded: a
-// client that never comes back must not pin the workspace (and with it
-// the server) indefinitely.
 func TestDetachStream_GraceExpiryTearsDown(t *testing.T) {
 	t.Parallel()
 
@@ -1347,9 +1180,6 @@ func TestDetachStream_GraceExpiryTearsDown(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceNotFound)
 }
 
-// TestDetachStream_ExplicitReleaseSkipsGrace keeps clean exits fast: a
-// client that says goodbye before its stream closes is not coming back,
-// so the grace must not delay the teardown.
 func TestDetachStream_ExplicitReleaseSkipsGrace(t *testing.T) {
 	t.Parallel()
 
@@ -1361,7 +1191,6 @@ func TestDetachStream_ExplicitReleaseSkipsGrace(t *testing.T) {
 	b.registerClient(ws, cid)
 	require.NoError(t, b.AttachClient(ws.ID, cid))
 
-	// The order a quitting client produces: release, then the stream ends.
 	require.NoError(t, b.releaseHold(ws.ID, cid))
 	require.Equal(t, int32(0), wsShutdowns.Load(), "the live stream still holds it")
 	b.DetachClient(ws.ID, cid)
@@ -1370,10 +1199,6 @@ func TestDetachStream_ExplicitReleaseSkipsGrace(t *testing.T) {
 		"an explicitly released client must tear down without waiting out the grace")
 }
 
-// TestRegisterClient_RearmsGraceAndCancelsRelease covers a client that
-// recovers by re-creating the workspace rather than re-attaching: the
-// duplicate create must buy it a fresh attach window and undo an earlier
-// release, and the superseded timer must not be able to kill the new claim.
 func TestRegisterClient_RearmsGraceAndCancelsRelease(t *testing.T) {
 	t.Parallel()
 
@@ -1389,8 +1214,6 @@ func TestRegisterClient_RearmsGraceAndCancelsRelease(t *testing.T) {
 	b.DetachClient(ws.ID, cid)
 	require.Equal(t, int32(1), wsShutdowns.Load())
 
-	// A second workspace, this time reclaimed by a duplicate create while
-	// its short detach grace is running.
 	ws2, ws2Shutdowns := insertTestWorkspace(t, b, "/tmp/rearm-2")
 	b.registerClient(ws2, cid)
 	require.NoError(t, b.AttachClient(ws2.ID, cid))
@@ -1401,17 +1224,11 @@ func TestRegisterClient_RearmsGraceAndCancelsRelease(t *testing.T) {
 	require.False(t, ws2.clients[cid].released)
 	ws2.clientsMu.Unlock()
 
-	//nolint:forbidigo // The superseded 50ms timer has to be given its chance to fire.
 	time.Sleep(200 * time.Millisecond)
 	require.Equal(t, int32(0), ws2Shutdowns.Load(),
 		"the re-armed claim must outlive the timer it replaced")
 }
 
-// -- Client retirement --
-
-// TestRetireClient_ReleasesEveryClaim checks the primitive a quitting
-// client relies on: one call drops its claims everywhere, whether they
-// are held by a stream, a create hold, or a detach grace.
 func TestRetireClient_ReleasesEveryClaim(t *testing.T) {
 	t.Parallel()
 
@@ -1441,15 +1258,10 @@ func TestRetireClient_ReleasesEveryClaim(t *testing.T) {
 	require.Contains(t, shared.clients, other)
 	shared.clientsMu.Unlock()
 
-	// Idempotent: retiring twice is not an error and changes nothing.
 	require.NoError(t, b.RetireClient(cid))
 	require.Equal(t, int32(1), streamedShutdowns.Load())
 }
 
-// TestRetireClient_RefusesLaterCreates is what makes teardown exact
-// without timing guesses. A recovery create whose response the client
-// never saw can still land on the server afterwards; refusing it is the
-// only way to guarantee it cannot leave a workspace nobody can name.
 func TestRetireClient_RefusesLaterCreates(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -1467,11 +1279,6 @@ func TestRetireClient_RefusesLaterCreates(t *testing.T) {
 	require.Zero(t, b.workspaces.Len(), "a refused create must register nothing")
 }
 
-// TestRetireClient_DuringPendingCreate drives the actual ordering the
-// design has to survive: retirement lands while a create is already
-// inside its slow initialization, holding b.mu released. The create must
-// notice at its commit point and discard the workspace it built rather
-// than registering a claim for a client that has already gone.
 func TestRetireClient_DuringPendingCreate(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -1490,11 +1297,6 @@ func TestRetireClient_DuringPendingCreate(t *testing.T) {
 		createErr <- err
 	}()
 
-	// pending is bumped under b.mu before the create releases the lock for
-	// its slow init (config, db, app), and dropped only after the workspace
-	// is registered. Observing pending == 1 therefore means the create is
-	// genuinely mid-flight with b.mu free — the exact window retirement has
-	// to cover. Nothing here fakes the race; the create really is running.
 	require.Eventually(t, func() bool {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -1508,12 +1310,6 @@ func TestRetireClient_DuringPendingCreate(t *testing.T) {
 	require.Zero(t, b.workspaces.Len(), "no workspace may be left behind")
 }
 
-// -- Shutdown as an atomic decision --
-
-// TestShutdownIfIdle_RefusesWhileWorkspaceLive is the guard that keeps a
-// second session alive: an upgrading client asks a mismatched server to
-// stand down, and only the server can answer without racing a session
-// that arrives between the question and the answer.
 func TestShutdownIfIdle_RefusesWhileWorkspaceLive(t *testing.T) {
 	t.Parallel()
 
@@ -1525,16 +1321,11 @@ func TestShutdownIfIdle_RefusesWhileWorkspaceLive(t *testing.T) {
 	require.False(t, b.ShutdownIfIdle(), "a server hosting a workspace must refuse")
 	require.Equal(t, int32(0), shutdowns.Load())
 
-	// Refusing must not latch anything: the server keeps serving.
 	b.mu.Lock()
 	require.False(t, b.closing)
 	b.mu.Unlock()
 }
 
-// TestShutdownIfIdle_RefusesWhileCreatePending closes the subtler half of
-// the same window: a workspace still working through its slow startup is
-// not yet in the workspace map, so a count-based check would call the
-// server idle and kill a session that is being born.
 func TestShutdownIfIdle_RefusesWhileCreatePending(t *testing.T) {
 	t.Parallel()
 
@@ -1547,9 +1338,6 @@ func TestShutdownIfIdle_RefusesWhileCreatePending(t *testing.T) {
 	require.Equal(t, int32(0), shutdowns.Load())
 }
 
-// TestShutdownIfIdle_GrantedAndFinal preserves upgrades: an idle server
-// does stand down, and the decision is final so a create arriving
-// afterwards is refused instead of being initialized on a dying process.
 func TestShutdownIfIdle_GrantedAndFinal(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())

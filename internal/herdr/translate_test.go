@@ -65,8 +65,6 @@ func TestTranslateDomainPermissionNotification(t *testing.T) {
 	assert.Equal(t, PermissionResolved{}, Translate(ev))
 }
 
-// Proto type translation.
-
 func TestTranslateProtoAssistantMessage(t *testing.T) {
 	t.Parallel()
 	ev := pubsub.Event[proto.Message]{
@@ -136,8 +134,6 @@ func TestTranslateProtoSessionIgnored(t *testing.T) {
 	}
 	assert.Nil(t, Translate(ev))
 }
-
-// Unknown types.
 
 func TestTranslateUnknownReturnsNil(t *testing.T) {
 	t.Parallel()

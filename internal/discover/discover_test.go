@@ -51,11 +51,9 @@ func TestDiscoverModels_SkipsExistingModelIDs(t *testing.T) {
 	defer server.Close()
 
 	cfg := Config{
-		ID:      "test",
-		BaseURL: server.URL + "/v1",
-		APIKey:  "test-key",
-		// model-a is already configured by the user, so discovery
-		// must skip it and return only the newly discovered model-b.
+		ID:               "test",
+		BaseURL:          server.URL + "/v1",
+		APIKey:           "test-key",
 		ExistingModelIDs: []string{"model-a"},
 	}
 
@@ -217,11 +215,8 @@ func TestStripV1Suffix(t *testing.T) {
 func TestDeriveLocalDefaultMaxTokens(t *testing.T) {
 	t.Parallel()
 	models := []Model{
-		// Derived: 30% of the discovered window.
 		{ID: "m1", ContextWindow: 128000},
-		// User/API-provided value is preserved.
 		{ID: "m2", ContextWindow: 128000, DefaultMaxTokens: 4096},
-		// No window known: nothing to derive, stays 0 (omit max_tokens).
 		{ID: "m3"},
 	}
 	deriveLocalDefaultMaxTokens(models)

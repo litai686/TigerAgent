@@ -18,11 +18,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/charmbracelet/x/term"
+	"github.com/google/uuid"
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	"github.com/tigerAgent/tigerAgent/internal/event"
 	"github.com/tigerAgent/tigerAgent/internal/lock"
-	"github.com/charmbracelet/x/term"
-	"github.com/google/uuid"
 )
 
 const (
@@ -67,19 +67,6 @@ func SetLevel(v slog.Level, source string) {
 	old := level.Level()
 	level.Set(v)
 	Emit(slog.LevelInfo, "log.level", "log.level.change", "Log level changed", map[string]any{"from": old.String(), "to": v.String(), "source": source}, Trace{})
-}
-
-func SetPayload(enabled bool, source, reason string) {
-	payload.Store(enabled)
-	evt := "log.payload.disabled"
-	if enabled {
-		evt = "log.payload.enabled"
-	}
-	Emit(slog.LevelInfo, "log", evt, "Payload logging changed", map[string]any{"source": source, "reason": reason}, Trace{})
-}
-
-func Setup(logFile string, debug bool, ws ...io.Writer) {
-	SetupWithRole(logFile, "admAgent-server", debug, ws...)
 }
 
 func SetupWithRole(logFile string, role string, debug bool, ws ...io.Writer) {
@@ -156,7 +143,6 @@ type Writer struct {
 	queue   chan record
 	done    chan struct{}
 	flush   chan chan error
-	mu      sync.Mutex
 	lastErr error
 	dropped atomic.Uint64
 	errors  atomic.Uint64
@@ -409,9 +395,6 @@ func appendEventFile(path string, e *Event) error {
 	return f.Close()
 }
 
-// installCrashOutput keeps fatal runtime output on stderr. Writing it into
-// admAgent.jsonl would append raw multi-line crash text and corrupt the JSONL,
-// so the desktop sidecar captures stderr as sensitive raw.line records instead.
 func installCrashOutput(_ string) {
 	if err := debug.SetCrashOutput(os.Stderr, debug.CrashOptions{}); err != nil {
 		fmt.Fprintf(os.Stderr, "log crash output unavailable: %v\n", err)

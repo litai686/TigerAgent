@@ -34,7 +34,6 @@ type Browser struct {
 	closed      bool
 }
 
-// Status is the JSON-friendly state returned by action=status.
 type Status struct {
 	Executable string `json:"executable"`
 	Version    string `json:"version,omitempty"`
@@ -141,12 +140,10 @@ func newBrowser(store *config.ConfigStore, sessionID string, profileDir string, 
 	}, nil
 }
 
-// Page returns the browser's single page.
 func (b *Browser) Page() *Page {
 	return b.page
 }
 
-// Status reads the browser version and current page title.
 func (b *Browser) Status(ctx context.Context) Status {
 	status := Status{
 		Executable: b.executable,
@@ -162,7 +159,6 @@ func (b *Browser) Status(ctx context.Context) Status {
 	return status
 }
 
-// Close stops the page and the browser process. It is safe to call twice.
 func (b *Browser) Close() error {
 	b.mu.Lock()
 	if b.closed {
@@ -203,9 +199,6 @@ func connectBrowser(controlURL string, exited <-chan error) (*rod.Browser, error
 		if exited != nil {
 			select {
 			case err := <-exited:
-				// Chromium may exit the launcher process after spawning the
-				// real browser. Only a non-zero exit is fatal; on a clean exit
-				// keep polling for the debug port opened by the child.
 				if err != nil {
 					return nil, fmt.Errorf("browser process exited before the debug port opened: %w", err)
 				}
@@ -234,11 +227,6 @@ func connectBrowser(controlURL string, exited <-chan error) (*rod.Browser, error
 	}
 }
 
-// connectRod bounds one Connect attempt without attaching the deadline to the
-// browser. rod derives its event bus from the browser ctx, so a connect-time
-// timeout kept on the instance silently stops console/network events and
-// makes page mouse/keyboard helpers fail with "browser action timed out" as
-// soon as it expires.
 func connectRod(rb *rod.Browser, timeout time.Duration) error {
 	done := make(chan error, 1)
 	go func() { done <- rb.Connect() }()
@@ -289,7 +277,6 @@ func cleanupProfile(dir string, ephemeral bool) {
 	if !ephemeral || dir == "" {
 		return
 	}
-	// Chromium can hold profile files for a moment after the process exits.
 	for range 5 {
 		if err := os.RemoveAll(dir); err == nil {
 			return

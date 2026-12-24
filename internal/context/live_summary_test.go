@@ -36,8 +36,6 @@ func TestLiveSummaryExcludedFromQueryRecall(t *testing.T) {
 	}
 }
 
-// TestLiveSummaryClearedReenablesRecall verifies the map cleanup: clearing the
-// summary (or deleting the session) restores normal recall.
 func TestLiveSummaryClearedReenablesRecall(t *testing.T) {
 	m := NewManager()
 	text := "the archived sentence about the frobnicate cache invalidation path"
@@ -49,10 +47,6 @@ func TestLiveSummaryClearedReenablesRecall(t *testing.T) {
 	require.NotEmpty(t, m.Recall("s", "frobnicate cache invalidation", 5))
 }
 
-// TestCompactWithoutIndexKeepsTurnNumbersUnique verifies the plain Compact path
-// (no session view) still claims #N numbers: a repeated Compact over a new slice
-// must not reuse an index that already points at another entry, or expand:[N]
-// would silently resolve to the wrong one.
 func TestCompactWithoutIndexKeepsTurnNumbersUnique(t *testing.T) {
 	m := NewManager()
 	m.Compact("s", []message.Message{textMsg("a1", message.User, "first slice message")})
@@ -67,9 +61,6 @@ func TestCompactWithoutIndexKeepsTurnNumbersUnique(t *testing.T) {
 	}
 }
 
-// TestMergeFactsUsesWholeWorkingContext pins F5: facts are extracted from every
-// message the caller passes, so an edit held in the kept tail (not yet in the
-// compress range) still reaches the [Session Facts] block.
 func TestMergeFactsUsesWholeWorkingContext(t *testing.T) {
 	m := NewManager()
 	m.MergeFacts("s", []message.Message{

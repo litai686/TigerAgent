@@ -75,7 +75,6 @@ func TestSanitizeToolInput(t *testing.T) {
 			got, flagged := sanitizeToolInput("write", "call-1", tc.input)
 			require.Equal(t, tc.want, got)
 			require.Equal(t, tc.wantFlag, flagged)
-			// Whatever we return must be valid JSON so the tool never chokes.
 			require.True(t, json.Valid([]byte(got)), "returned value %q must be valid JSON", got)
 		})
 	}

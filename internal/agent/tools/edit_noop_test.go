@@ -10,10 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestEditToolRejectsIdenticalStrings covers the call where the model copies
-// the same text into old_string and new_string. The matcher would resolve the
-// anchor and then find nothing to write, so the call must be rejected up front
-// with a message that sends the model to view/grep instead of retrying.
 func TestEditToolRejectsIdenticalStrings(t *testing.T) {
 	t.Parallel()
 
@@ -36,10 +32,6 @@ func TestEditToolRejectsIdenticalStrings(t *testing.T) {
 	require.Equal(t, "x := 1\n", string(got), "a no-op edit must not touch the file")
 }
 
-// TestEditToolReportsAlreadyAppliedNoop covers the retry case: old_string
-// drifted from the file (a typo here), the tolerant matcher resolves it onto
-// text that already equals new_string, and the tool must report that the file
-// already holds the intended text instead of blaming the matching.
 func TestEditToolReportsAlreadyAppliedNoop(t *testing.T) {
 	t.Parallel()
 

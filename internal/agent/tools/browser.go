@@ -13,13 +13,11 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 )
 
-// BrowserToolName is the contract string shared with config.SetupAgents.
 const BrowserToolName = config.BrowserToolName
 
 //go:embed browser.md.tpl
 var browserDescription string
 
-// BrowserParams is the single action-based browser tool input.
 type BrowserParams struct {
 	Action     string `json:"action" description:"Action to perform"`
 	URL        string `json:"url,omitempty" description:"URL for start or navigate"`
@@ -36,7 +34,6 @@ type BrowserParams struct {
 	RequestID  string `json:"request_id,omitempty" description:"Network request ID to read the response body"`
 }
 
-// NewBrowserTool builds the browser tool with the process-wide manager.
 func NewBrowserTool(
 	cfg *config.ConfigStore,
 	permissions permission.Service,
@@ -125,9 +122,6 @@ func newBrowserTool(
 				return fantasy.NewTextResponse("browser closed"), nil
 			}
 
-			// Validate before lazily starting a browser: a rejected action or URL
-			// must not spawn a process (or evict another session's browser via
-			// the LRU cap) just to fail afterwards.
 			switch action {
 			case "navigate":
 				if err := browserpkg.ValidateURL(cfg.Config().Browser, params.URL); err != nil {
@@ -307,8 +301,6 @@ func browserErrorResponse(err error) fantasy.ToolResponse {
 	return fantasy.NewTextErrorResponse(err.Error())
 }
 
-// maxActionTimeoutMS caps timeout_ms so a model typo cannot pin a tool call
-// for minutes; the agent loop only cancels tools at its own 10 minute limit.
 const maxActionTimeoutMS = 180000
 
 func durationMS(ms int) time.Duration {

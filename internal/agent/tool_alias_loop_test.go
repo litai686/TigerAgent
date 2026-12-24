@@ -80,8 +80,6 @@ func finishWithText(h llm.Handlers, text string) error {
 	return nil
 }
 
-// requestTexts returns every plain-text body the model was sent, which is where
-// the loop's nudges show up.
 func requestTexts(req llm.Request) []string {
 	texts := make([]string, 0, len(req.Messages))
 	for _, msg := range req.Messages {
@@ -92,8 +90,6 @@ func requestTexts(req llm.Request) []string {
 	return texts
 }
 
-// sentText returns every text body the model was sent across all agent steps,
-// joined for substring assertions.
 func (m *toolScriptModel) sentText() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -104,14 +100,6 @@ func (m *toolScriptModel) sentText() string {
 	return strings.Join(bodies, "\n")
 }
 
-// TestAliasedToolFailuresAreCountedOnTheRealTool drives the real agent loop with
-// a model that keeps asking for "read_file" while the session only offers the
-// canonical "view" tool. Two things must hold:
-//
-//   - the aliased name still executes the canonical tool (the alias is a
-//     convenience for the model, not a failure), and
-//   - the tool-failure breaker reports the tool that actually failed, because it
-//     is the only name the model can see in its catalogue.
 func TestAliasedToolFailuresAreCountedOnTheRealTool(t *testing.T) {
 	t.Parallel()
 

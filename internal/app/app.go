@@ -1,5 +1,3 @@
-// Package app wires together services, coordinates agents, and manages
-// application lifecycle.
 package app
 
 import (
@@ -93,14 +91,9 @@ func (a *App) DeleteSessionCascade(ctx context.Context, sessionID string) error 
 		a.AgentCoordinator.PurgeUndoData(sessionID)
 	}
 	agent.CleanupSessionAttachments(dataDir, sessionID)
-	// Coverage of reads is memory-only; drop it with the session instead of
-	// letting it age out of the tracker's bounded map.
 	if a.FileTracker != nil {
 		a.FileTracker.ForgetSession(sessionID)
 	}
-	// Background servers/watchers belong to the session that started them;
-	// leaving them alive would keep holding running-job slots after the
-	// session is gone.
 	if killed := shell.GetBackgroundShellManager().KillSessionOwned(ctx, a.shellOwnerID, sessionID); killed > 0 {
 		slog.Debug("Killed background jobs for deleted session",
 			"session", sessionID, "jobs", killed)
@@ -108,28 +101,16 @@ func (a *App) DeleteSessionCascade(ctx context.Context, sessionID string) error 
 	return a.Sessions.Delete(ctx, sessionID)
 }
 
-// Options tune how an App is assembled.
 type Options struct {
-	// DeferAgentInit leaves AgentCoordinator nil. Server mode uses it so
-	// workspace creation stays cheap and the agent is built once, by the
-	// caller's explicit init RPC, instead of being built here and rebuilt
-	// right after (the desktop calls /agent/init on first visit).
 	DeferAgentInit bool
 }
 
-// Option mutates Options.
 type Option func(*Options)
 
-// WithDeferredAgentInit leaves agent construction to a later explicit
-// InitCoderAgent call.
 func WithDeferredAgentInit() Option {
 	return func(o *Options) { o.DeferAgentInit = true }
 }
 
-// New initializes a new application instance. skillsMgr carries the
-// per-workspace skill discovery results computed by the caller; the
-// caller is responsible for constructing it (typically via
-// skills.NewManager + skills.DiscoverFromConfig).
 func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager, opts ...Option) (*App, error) {
 	var options Options
 	for _, opt := range opts {
@@ -137,7 +118,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	}
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
-	messages := message.NewService(q)
+	messages := message.NewService(q, message.WithDB(conn))
 	files := history.NewService(q, conn)
 	cfg := store.Config()
 	var allowedTools []string
@@ -190,8 +171,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		Messages:          app.Messages,
 	})
 
-	// Release the shared database connection on shutdown. The pool
-	// closes the underlying *sql.DB when the last reference is released.
 	dataDir := cfg.Options.DataDirectory
 	app.cleanupFuncs = append(
 		app.cleanupFuncs,
@@ -217,45 +196,30 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	return app, nil
 }
 
-// Config returns the pure-data configuration.
 func (app *App) Config() *config.Config {
 	return app.config.Config()
 }
 
-// Store returns the config store.
 func (app *App) Store() *config.ConfigStore {
 	return app.config
 }
 
-// Events returns a per-caller subscription channel for application events.
-// Each caller receives its own channel; all callers receive every event.
 func (app *App) Events(ctx context.Context) <-chan pubsub.Event[tea.Msg] {
 	return app.events.Subscribe(ctx)
 }
 
-// SendEvent publishes a message to all event subscribers.
 func (app *App) SendEvent(msg tea.Msg) {
 	app.events.Publish(pubsub.UpdatedEvent, msg)
 }
 
-// AgentNotifications returns the broker for agent notification events.
 func (app *App) AgentNotifications() *pubsub.Broker[notify.Notification] {
 	return app.agentNotifications
 }
 
-// RunCompletions returns the broker for the authoritative per-run
-// terminal RunComplete events. The dispatcher (backend.runAgent) uses
-// it to emit a reliable terminal event when a run fails before the
-// coordinator could publish one of its own.
 func (app *App) RunCompletions() *pubsub.Broker[notify.RunComplete] {
 	return app.runCompletions
 }
 
-// ReportCurrentSession tells herdr which session the user is now
-// viewing so it can persist a resumable reference for the pane. Safe
-// to call when not running inside a herdr pane; the underlying client
-// is nil-safe. Call this whenever the active session changes (load,
-// new, or select).
 func (app *App) ReportCurrentSession(sessionID string) {
 	app.herdrClient.SetSessionID(sessionID)
 }
@@ -315,13 +279,6 @@ func setupSubscriber[T any](
 	})
 }
 
-// setupSubscriberMustDeliver is the bounded-blocking fan-in variant of
-// setupSubscriber: it re-publishes upstream events onto the shared
-// app.events broker using PublishMustDeliver instead of Publish. Use
-// this for terminal events that subscribers cannot tolerate losing —
-// notably RunComplete, which is the authoritative end-of-run signal
-// for non-interactive clients. A lossy fan-in here can drop the only terminal
-// event and hang non-interactive clients waiting on it.
 func setupSubscriberMustDeliver[T any](
 	ctx context.Context,
 	wg *sync.WaitGroup,
@@ -372,9 +329,6 @@ func (app *App) InitCoderAgent(ctx context.Context) error {
 		slog.Error("Failed to create coder agent", "err", err)
 		return err
 	}
-	// Release the previous coordinator's rail3.db handle before swapping it
-	// out: overwriting the field without Close leaked one SQLite connection
-	// (and its file lock on Windows) per rebuild.
 	old := app.AgentCoordinator
 	app.AgentCoordinator = coordinator
 	if old != nil {
@@ -383,7 +337,6 @@ func (app *App) InitCoderAgent(ctx context.Context) error {
 	return nil
 }
 
-// Subscribe sends events to the TUI as tea.Msgs.
 func (app *App) Subscribe(program *tea.Program) {
 	defer log.RecoverPanic("app.Subscribe", func() {
 		slog.Info("TUI subscription panic: attempting graceful shutdown")

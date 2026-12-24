@@ -27,7 +27,6 @@ func (f *fakeMessages) ListUserMessages(_ context.Context, _ string) ([]message.
 	return f.users, nil
 }
 
-// runGit runs a git command in dir with author identity pinned.
 func runGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -48,8 +47,6 @@ func newGitRepo(t *testing.T) string {
 	runGit(t, dir, "init", "-q")
 	runGit(t, dir, "config", "user.email", "test@test")
 	runGit(t, dir, "config", "user.name", "test")
-	// Disable line-ending translation so the test can compare exact bytes
-	// regardless of the host's global core.autocrlf setting.
 	runGit(t, dir, "config", "core.autocrlf", "false")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("original\n"), 0o644))
 	runGit(t, dir, "add", "-A")
@@ -81,7 +78,6 @@ func TestSnapshotRestoreRoundTrip(t *testing.T) {
 	msgs := &fakeMessages{users: []message.Message{{ID: anchor, CreatedAt: time.Now().Unix()}}}
 	s := NewSnapshotter(workingDir, indexDir, msgs, 0)
 
-	// First mutation triggers a snapshot.
 	ctx := tools.WithSessionID(context.Background(), sessionID)
 	s.MaybeSnapshot(ctx)
 
@@ -90,17 +86,14 @@ func TestSnapshotRestoreRoundTrip(t *testing.T) {
 	require.NotNil(t, rec)
 	require.Equal(t, anchor, rec.Anchor)
 
-	// A second call in the same turn must not create a second checkpoint.
 	s.MaybeSnapshot(ctx)
 	recs, err := s.Latest(sessionID)
 	require.NoError(t, err)
 	require.NotNil(t, recs)
 
-	// Mutate the working tree: edit a tracked file and create a new one.
 	require.NoError(t, os.WriteFile(filepath.Join(workingDir, "keep.txt"), []byte("changed\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(workingDir, "new.txt"), []byte("new\n"), 0o644))
 
-	// Undo restores the tree.
 	require.NoError(t, s.Restore(context.Background(), sessionID, anchor))
 
 	got, err := os.ReadFile(filepath.Join(workingDir, "keep.txt"))
@@ -110,7 +103,6 @@ func TestSnapshotRestoreRoundTrip(t *testing.T) {
 	_, err = os.Stat(filepath.Join(workingDir, "new.txt"))
 	require.True(t, os.IsNotExist(err), "file created during the turn should be removed")
 
-	// The checkpoint is consumed.
 	s.Remove(sessionID, anchor)
 	rec, err = s.Latest(sessionID)
 	require.NoError(t, err)
@@ -123,15 +115,11 @@ func TestUnbornHeadSnapshot(t *testing.T) {
 		t.Skip("git not available")
 	}
 
-	// A freshly `git init`'d repository with NO commits (unborn HEAD) is a
-	// common real-world case. Undo must still capture a checkpoint and
-	// revert file changes even though there is no HEAD to rewind to.
 	workingDir := t.TempDir()
 	runGit(t, workingDir, "init", "-q")
 	runGit(t, workingDir, "config", "user.email", "test@test")
 	runGit(t, workingDir, "config", "user.name", "test")
 	runGit(t, workingDir, "config", "core.autocrlf", "false")
-	// Intentionally no initial commit.
 
 	indexDir := t.TempDir()
 	sessionID := "sess-unborn"
@@ -147,7 +135,6 @@ func TestUnbornHeadSnapshot(t *testing.T) {
 	require.NotNil(t, rec, "checkpoint should be created even on an unborn HEAD")
 	require.Equal(t, "", rec.PreHead, "unborn HEAD has no preHead to rewind to")
 
-	// Mutate the working tree: create a new file during the turn.
 	require.NoError(t, os.WriteFile(filepath.Join(workingDir, "new.txt"), []byte("new\n"), 0o644))
 
 	require.NoError(t, s.Restore(context.Background(), sessionID, anchor))
@@ -162,7 +149,6 @@ func TestSanitize(t *testing.T) {
 	require.Equal(t, "session", sanitize(""))
 }
 
-// gitOut runs a git command in dir and returns its stdout.
 func gitOut(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -172,8 +158,6 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// gitErrOut runs a git command in dir and returns its stderr, ignoring the exit
-// status (used to capture the "broken ref" warning).
 func gitErrOut(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	var stderr bytes.Buffer
@@ -184,8 +168,6 @@ func gitErrOut(t *testing.T, dir string, args ...string) string {
 	return stderr.String()
 }
 
-// writeRefFile writes a loose ref file verbatim (bypassing git), so a test can
-// place a value git would never write itself.
 func writeRefFile(t *testing.T, repo, ref, value string) string {
 	t.Helper()
 	p := filepath.Join(repo, ".git", filepath.FromSlash(ref))
@@ -194,11 +176,6 @@ func writeRefFile(t *testing.T, repo, ref, value string) string {
 	return p
 }
 
-// TestCleanupBrokenRefsRemovesUnreadableRef reproduces the failure users hit
-// after an abrupt kill left a zero-filled ref behind: git reports the ref as
-// broken and every `git fetch` / `git pull` in the repository fails with
-// "did not send all necessary objects". The startup sweep must remove it while
-// leaving healthy refs (and their session directory) untouched.
 func TestCleanupBrokenRefsRemovesUnreadableRef(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -212,7 +189,6 @@ func TestCleanupBrokenRefsRemovesUnreadableRef(t *testing.T) {
 	goodRef := RefNamespace + "/session-1/anchor-2"
 	good := writeRefFile(t, dir, goodRef, head+"\n")
 
-	// Fixture check: git does report the broken ref, which is what breaks fetch.
 	require.Contains(t, gitErrOut(t, dir, "for-each-ref", RefNamespace), "broken ref")
 
 	_ = NewSnapshotter(dir, t.TempDir(), &fakeMessages{}, 0)
@@ -224,9 +200,6 @@ func TestCleanupBrokenRefsRemovesUnreadableRef(t *testing.T) {
 		"no broken ref may remain: git fetch/pull fails while one exists")
 }
 
-// TestDropBrokenRefRemovesLooseFile covers the per-ref repair run right after a
-// snapshot ref is written: git refuses `update-ref -d` on a broken ref, so the
-// loose file has to be deleted directly.
 func TestDropBrokenRefRemovesLooseFile(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -254,11 +227,6 @@ func updateRefErr(t *testing.T, dir, ref, sha string) error {
 	return cmd.Run()
 }
 
-// TestCleanupBrokenRefsRemovesDanglingRef covers the other half of the repair: a
-// ref holding a well-formed object id whose object is gone (pruned object,
-// half-copied .git, interrupted repack). git reports it as a bad object and
-// aborts fetch/pull the same way. Note the check cannot be `rev-parse --verify`,
-// which exits 0 for exactly this case.
 func TestCleanupBrokenRefsRemovesDanglingRef(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -273,8 +241,6 @@ func TestCleanupBrokenRefsRemovesDanglingRef(t *testing.T) {
 	goodRef := RefNamespace + "/session-3/anchor-2"
 	good := writeRefFile(t, dir, goodRef, head+"\n")
 
-	// Fixture check: git aborts on the dangling ref, while `rev-parse --verify`
-	// happily reports it as valid — the reason the repair must not use it.
 	require.Contains(t, gitErrOut(t, dir, "for-each-ref", RefNamespace), "missing object")
 	require.Equal(t, missing, strings.TrimSpace(gitOut(t, dir, "rev-parse", "--verify", danglingRef)))
 
@@ -286,10 +252,6 @@ func TestCleanupBrokenRefsRemovesDanglingRef(t *testing.T) {
 	require.Empty(t, gitErrOut(t, dir, "for-each-ref", RefNamespace))
 }
 
-// TestCleanupStaleLocksRemovesOnlyOldLocks: a lock left behind by a crashed git
-// write blocks every later write to that ref ("Unable to create '...lock': File
-// exists"), so the sweep has to drop it — but only once it is old enough that no
-// live git process can still own it.
 func TestCleanupStaleLocksRemovesOnlyOldLocks(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -308,7 +270,6 @@ func TestCleanupStaleLocksRemovesOnlyOldLocks(t *testing.T) {
 	writeRefFile(t, dir, freshRef, head+"\n")
 	freshLock := writeRefFile(t, dir, freshRef+".lock", head+"\n")
 
-	// Fixture check: the stale lock makes that ref unwritable.
 	require.Error(t, updateRefErr(t, dir, oldRef, head))
 
 	_ = NewSnapshotter(dir, t.TempDir(), &fakeMessages{}, 0)

@@ -52,8 +52,6 @@ func TestResolveToolAlias(t *testing.T) {
 	t.Run("alias keeps the mutating classification of its target", func(t *testing.T) {
 		t.Parallel()
 
-		// The loop classifies work by the tool that actually ran, so a model
-		// saying "shell" must still count as having mutated the workspace.
 		_, canonical := resolveToolAlias(aliasCatalogue(tools.BashToolName), "shell")
 		require.True(t, isMutatingToolName(canonical))
 	})
@@ -69,8 +67,6 @@ func TestResolveToolAlias(t *testing.T) {
 	t.Run("no alias when the target is not in the catalogue", func(t *testing.T) {
 		t.Parallel()
 
-		// A restricted catalogue drops the mutating tools; an alias
-		// must not become a way back in, and an unknown name stays unknown.
 		tool, canonical := resolveToolAlias(aliasCatalogue(tools.TodosToolName), "read_file")
 		require.Nil(t, tool)
 		require.Empty(t, canonical)

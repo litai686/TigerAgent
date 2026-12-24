@@ -29,14 +29,12 @@ func TestModelInfoAcceptsUnifiedAndLegacyKeys(t *testing.T) {
 	require.Equal(t, int64(8192), unified.DefaultMaxTokens)
 	require.Equal(t, int64(16384), unified.MaxOutputTokens)
 
-	// The unified key wins when a file carries both.
 	var both ModelInfo
 	require.NoError(t, json.Unmarshal([]byte(
 		`{"id":"m","ctx_size":200000,"context_window":1,"output_tokens":10,"default_max_tokens":1}`), &both))
 	require.Equal(t, int64(200000), both.ContextWindow)
 	require.Equal(t, int64(10), both.DefaultMaxTokens)
 
-	// Marshalling writes the unified names only.
 	out, err := json.Marshal(ModelInfo{ID: "m", ContextWindow: 128000, DefaultMaxTokens: 4096})
 	require.NoError(t, err)
 	require.Contains(t, string(out), `"ctx_size":128000`)

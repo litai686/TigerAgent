@@ -1,8 +1,3 @@
-// Package vision implements server-side image recognition: reading an image
-// file, downscaling it, and sending it to a configured multimodal model to
-// obtain a concise text description. It is the "vision bridge" that lets a
-// text-only main model "see" image attachments; the agent loop calls Describe
-// directly at attachment ingest time (no subcommand involved).
 package vision
 
 import (
@@ -23,39 +18,28 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	"github.com/tigerAgent/tigerAgent/internal/llm"
 
-	// 注册图片解码器：标准库 png/jpeg/gif + x/image 的 webp/bmp
 	_ "golang.org/x/image/bmp"
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
 
-// 常量限制
 const (
-	// MaxImageBytes 单图上限（20MB，与 read_attachment_file 上限一致）。
-	MaxImageBytes = 20 * 1024 * 1024
-	// maxEdge 降采样后最大边长（防小上下文多模态模型超限并提速）。
-	maxEdge = 2048
-	// maxOutputBytes 描述文本输出上限（防超过 bash 工具 stdout 上限）。
-	maxOutputBytes = 32 * 1024
-	// requestTimeout B 模型单次调用超时。
-	requestTimeout = 120 * time.Second
-	// backendPoolWait config.Load 后等待一次远程刷新（短超时，失败用 fallback 池）。
+	MaxImageBytes   = 20 * 1024 * 1024
+	maxEdge         = 2048
+	maxOutputBytes  = 32 * 1024
+	requestTimeout  = 120 * time.Second
 	backendPoolWait = 2 * time.Second
 )
 
-// ErrNotImage 表示文件不是受支持的图片。
 var ErrNotImage = errors.New("not an image")
 
-// ErrImageTooLarge 表示图片超过大小上限。
 var ErrImageTooLarge = errors.New("image too large")
 
-// 固定 prompt 模板（B 模型）：只输出简洁纯文本描述，不加 markdown/对话/反问。
 const (
 	systemPrompt = "只输出简洁纯文本图片描述，不加 markdown/对话/反问。"
 	userTemplate = "[提示: %s]\n描述图片内容"
 )
 
-// supportedMimes 受支持的图片 MIME（嗅探结果白名单）。
 var supportedMimes = map[string]bool{
 	"image/png":  true,
 	"image/jpeg": true,
@@ -128,7 +112,6 @@ func Describe(ctx context.Context, cfg *config.ConfigStore, imagePath, hint stri
 	}
 
 	text := strings.TrimSpace(out.String())
-	// 7) 主动截断到 32KB，保证不超过 bash 工具 stdout 上限
 	if len(text) > maxOutputBytes {
 		text = text[:maxOutputBytes] + "\n...[内容截断]"
 	}
@@ -138,8 +121,6 @@ func Describe(ctx context.Context, cfg *config.ConfigStore, imagePath, hint stri
 	return text, nil
 }
 
-// downscale 解码图片，若最大边超过 maxEdge 则等比降采样（双线性插值），再按原格式
-// 重新编码。GIF 取首帧；WebP/BMP 解码走 x/image，无标准库编码器则统一转 PNG。
 func downscale(data []byte, mime string) ([]byte, string, error) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -150,7 +131,6 @@ func downscale(data []byte, mime string) ([]byte, string, error) {
 	if w <= 0 || h <= 0 {
 		return nil, "", fmt.Errorf("图片尺寸无效: %dx%d", w, h)
 	}
-	// 等比缩放
 	scale := 1.0
 	if w > maxEdge || h > maxEdge {
 		scale = float64(maxEdge) / float64(max(w, h))
@@ -177,10 +157,9 @@ func downscale(data []byte, mime string) ([]byte, string, error) {
 		err = gif.Encode(&buf, scaled, nil)
 		encMime = "image/gif"
 	case "image/webp", "image/bmp":
-		// 无标准库编码器：统一转 PNG（解码器来自 x/image，编码走标准库）
 		err = png.Encode(&buf, scaled)
 		encMime = "image/png"
-	default: // image/jpeg
+	default:
 		err = jpeg.Encode(&buf, scaled, &jpeg.Options{Quality: 85})
 		encMime = "image/jpeg"
 	}
@@ -195,14 +174,6 @@ func resizeImage(img image.Image, tw, th int) image.Image {
 	dst := image.NewRGBA(image.Rect(0, 0, tw, th))
 	xdraw.BiLinear.Scale(dst, dst.Bounds(), img, img.Bounds(), xdraw.Over, nil)
 	return dst
-}
-
-// DownscaleImage 解码图片，若最大边超过 maxEdge 则等比降采样（双线性插值），再按原格式
-// 重新编码。供 view 工具读取超大图片时复用（多模态主模型直读场景），保证发给模型的
-// 图片不超过 2048px、不触发小上下文模型的超限；WebP/BMP 无标准库编码器则统一转 PNG。
-// 返回 (编码后字节, MIME)。
-func DownscaleImage(data []byte, mime string) ([]byte, string, error) {
-	return downscale(data, mime)
 }
 
 // resolveModel 解析多模态模型：
@@ -244,7 +215,6 @@ func resolveModel(ctx context.Context, cfg *config.ConfigStore) (string, string,
 	return baseURL, apiKey, model, nil
 }
 
-// classifyCallError 把 B 模型调用错误分类成模型可转述的文案（错误矩阵 #9）。
 func classifyCallError(err error) error {
 	var llmErr *llm.Error
 	if errors.As(err, &llmErr) {

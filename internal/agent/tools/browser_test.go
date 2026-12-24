@@ -38,14 +38,12 @@ func TestBrowserToolLazyStarts(t *testing.T) {
 	tool := newBrowserTool(fake, store, nil, t.TempDir(), false, nil)
 	ctx := WithSessionID(context.Background(), "test-session")
 
-	// status must not launch a browser; it reports the stale session instead.
 	response, err := tool.Run(ctx, fantasy.ToolCall{Input: `{"action":"status"}`})
 	require.NoError(t, err)
 	require.True(t, response.IsError)
 	require.Contains(t, response.Content, "browser_error: not_started")
 	require.Zero(t, fake.getCalls)
 
-	// Every other action relaunches the process-local browser on demand.
 	response, err = tool.Run(ctx, fantasy.ToolCall{Input: `{"action":"snapshot"}`})
 	require.NoError(t, err)
 	require.True(t, response.IsError)
@@ -63,15 +61,12 @@ func TestBrowserToolRejectsBeforeLaunching(t *testing.T) {
 	tool := newBrowserTool(fake, store, nil, t.TempDir(), false, nil)
 	ctx := WithSessionID(context.Background(), "test-session")
 
-	// An unknown action must be rejected without spawning a browser.
 	response, err := tool.Run(ctx, fantasy.ToolCall{Input: `{"action":"not-an-action"}`})
 	require.NoError(t, err)
 	require.True(t, response.IsError)
 	require.Contains(t, response.Content, "browser_error: invalid_action")
 	require.Zero(t, fake.getCalls)
 
-	// A navigation target outside browser.allowed_hosts must be rejected
-	// before the lazy start, not after a browser process already exists.
 	response, err = tool.Run(ctx, fantasy.ToolCall{Input: `{"action":"navigate","url":"https://example.com"}`})
 	require.NoError(t, err)
 	require.True(t, response.IsError)

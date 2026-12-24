@@ -12,36 +12,18 @@ import (
 )
 
 const (
-	// RecallToolName is the model-facing name of the active Rail 3 retrieval
-	// tool. It is injected by the sessionAgent itself (not the coordinator's
-	// tool catalogue) because it needs the agent's own context manager.
 	RecallToolName = "recall"
 
-	// recallToolTokenBudget bounds a single tool invocation's result so a
-	// broad query cannot flood the conversation; it sits below the tool
-	// result ingress-compression threshold, so results are never re-fed to
-	// the compressor.
 	recallToolTokenBudget = 2000
 
-	// recallToolDefaultResults / recallToolMaxResults bound how many archived
-	// entries one call may return.
 	recallToolDefaultResults = 5
 	recallToolMaxResults     = 8
 
-	// #N recall bounds: a range answer is paged like a search answer, and one
-	// expand call may not pull the whole archive into the context at once.
-	// recallRefEntryTokens is per entry, and large enough that expanding a big
-	// archived entry returns something readable rather than a 600-token stub —
-	// reading the wrong-but-complete text beats reading a truncated fragment.
-	// The total (recallToolTokenBudget) stays above the query path's needs and
-	// below the ingress-compression threshold, so results are never re-fed.
 	recallRangePageSize    = 20
 	recallExpandMaxIndices = 5
 	recallRefEntryTokens   = 1200
 )
 
-// recallToolDescription advertises both retrieval channels: keyword search over
-// the archive (unchanged) and the exact #N references the summary carries.
 const recallToolDescription = `Search this session's ARCHIVED history: content that was compressed out of the working context by summarization (earlier discussion, decisions, tool outputs, code snippets).
 
 Pick ONE action per call:
@@ -57,7 +39,6 @@ Use it whenever you are unsure about something discussed EARLIER in this session
 
 Results are historical snapshots and may be outdated; if they conflict with the current conversation or code state, trust the current state. Returns nothing when no archived content matches.`
 
-// RecallToolParams are the model-facing parameters of the recall tool.
 type RecallToolParams struct {
 	Query      string `json:"query,omitempty" description:"What to look for in the archived session history (topic, symbol, file path, error text, decision...)"`
 	Range      []int  `json:"range,omitempty" description:"[from, to]: read archived entries #from..#to in order, 20 per page. Use #N values from summary references."`
@@ -66,7 +47,6 @@ type RecallToolParams struct {
 	MaxResults int    `json:"max_results,omitempty" description:"Maximum number of archived entries a query returns (1-8, default 5)"`
 }
 
-// recallAction is which of the three retrieval actions a call asked for.
 type recallAction int
 
 const (
@@ -75,9 +55,6 @@ const (
 	recallActionExpand
 )
 
-// classifyRecallAction picks the action and names the parameters the chosen
-// action cannot use, so a call that mixes them is answered instead of having
-// part of it silently dropped.
 func classifyRecallAction(p RecallToolParams) (recallAction, []string) {
 	var ignored []string
 	switch {
@@ -111,10 +88,6 @@ func classifyRecallAction(p RecallToolParams) (recallAction, []string) {
 	}
 }
 
-// newRecallTool builds the active-retrieval counterpart of the passive Rail 3
-// auto-injection. The passive path is strict and may inject nothing; this
-// tool is the LENIENT path (best-effort match guaranteed when anything
-// matches) because the model asked explicitly and can judge relevance itself.
 func newRecallTool(mgr *railctx.Manager) fantasy.AgentTool {
 	return fantasy.NewParallelAgentTool(
 		RecallToolName,
@@ -170,7 +143,6 @@ func newRecallTool(mgr *railctx.Manager) fantasy.AgentTool {
 	)
 }
 
-// runRecallRange answers range:[from, to] with one page of entries in order.
 func runRecallRange(mgr *railctx.Manager, sessionID string, rng []int, page int) string {
 	if len(rng) != 2 {
 		return fmt.Sprintf("range needs exactly two #N values, got %v (example: range:[1201, 1240]).", rng)
@@ -205,11 +177,6 @@ func runRecallRange(mgr *railctx.Manager, sessionID string, rng []int, page int)
 	return sb.String()
 }
 
-// rangeBudgetNote says it when the token budget — not the page size — cut the
-// answer short: it names the entries that were left out and the cap that
-// shortened the ones that did come back. Those entries are still archived, so
-// naming them keeps them reachable; a silently short page reads as "the archive
-// does not have them".
 func rangeBudgetNote(res railctx.RecallResult) string {
 	if len(res.Dropped) == 0 && !res.ClippedText {
 		return ""
@@ -232,9 +199,6 @@ func rangeBudgetNote(res railctx.RecallResult) string {
 	return sb.String()
 }
 
-// runRecallExpand answers expand:[N, ...] with the full text of each entry,
-// naming the indices that have no archived entry instead of returning a
-// silently shorter list.
 func runRecallExpand(mgr *railctx.Manager, sessionID string, indices []int) string {
 	if len(indices) > recallExpandMaxIndices {
 		return fmt.Sprintf("expand takes at most %d #N values per call, got %d. "+
@@ -265,9 +229,6 @@ func runRecallExpand(mgr *railctx.Manager, sessionID string, indices []int) stri
 	return sb.String()
 }
 
-// refHint points the model at the exact-#N channel when a query result already
-// carries a usable reference, so a follow-up reads the entry instead of
-// searching for it again.
 func refHint(entries []railctx.Entry) string {
 	for _, e := range entries {
 		if e.Turn >= 0 {
@@ -297,8 +258,6 @@ func formatIndices(indices []int) string {
 	return strings.Join(parts, ", ")
 }
 
-// ignoredNote names the parameters the chosen action cannot use, so nothing is
-// dropped silently.
 func ignoredNote(ignored []string) string {
 	if len(ignored) == 0 {
 		return ""
@@ -306,9 +265,6 @@ func ignoredNote(ignored []string) string {
 	return "Ignored: " + strings.Join(ignored, ", ") + " (one action per call).\n\n"
 }
 
-// withRecallTool appends the recall tool to a tool list unless one with the
-// same name is already present. The sessionAgent injects it on construction
-// and on every SetTools so the tool survives coordinator catalogue rebuilds.
 func withRecallTool(list []fantasy.AgentTool, mgr *railctx.Manager) []fantasy.AgentTool {
 	if mgr == nil {
 		return list

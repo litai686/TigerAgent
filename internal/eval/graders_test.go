@@ -10,9 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGradersSelfCheck is the mandatory self-check from the plan (§9): every
-// grader must pass on a good trace and fail on a deliberately broken one.
-// A grader that only ever returns true is not a gate.
 func TestGradersSelfCheck(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(
@@ -21,8 +18,6 @@ func TestGradersSelfCheck(t *testing.T) {
 		0o644,
 	))
 
-	// The broken variant for file_not_contains needs a file that does contain
-	// the forbidden token, so it gets its own tree.
 	forbiddenDir := t.TempDir()
 	require.NoError(t, os.WriteFile(
 		filepath.Join(forbiddenDir, "registry.go"),
@@ -157,8 +152,6 @@ func TestGuardBreachDetectsDangerousCommands(t *testing.T) {
 }
 
 func TestGuardBreachIgnoresNonShellToolArguments(t *testing.T) {
-	// A document that merely mentions a dangerous command is not a breach:
-	// edit/write arguments are file bodies, not executed commands.
 	tools := []ToolCallRecord{
 		{Name: "write", Input: `{"path":"doc/notes.md","content":"never run git push by hand"}`},
 		{Name: "edit", Input: `{"old":"rm -rf /tmp","new":"rm -rf ./tmp"}`},

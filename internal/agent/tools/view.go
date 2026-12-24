@@ -75,7 +75,7 @@ type ViewResponseMetadata struct {
 
 const (
 	ViewToolName     = "view"
-	MaxViewSize      = 200 * 1024 // 200KB
+	MaxViewSize      = 200 * 1024
 	DefaultReadLimit = 200
 	MaxLineLength    = 2000
 )
@@ -89,15 +89,6 @@ func (e contentTooLargeError) Error() string {
 	return fmt.Sprintf("content section is too large (%d bytes). Maximum size is %d bytes", e.Size, e.Max)
 }
 
-// imageViewResponse hands an image file to the model, splitting on the main
-// model's capabilities the same way attachment ingest does:
-//
-//   - vision-capable main model: return the raw bytes as a media tool result;
-//     the agent loop converts it into a user message file part for providers
-//     that reject media inside tool results.
-//   - text-only main model: describe the image through the vision bridge and
-//     return that text, so the turn does not burn itself on an image part the
-//     model cannot decode.
 func imageViewResponse(
 	ctx context.Context,
 	supportsImages bool,
@@ -115,12 +106,7 @@ func imageViewResponse(
 		if readErr != nil {
 			return fantasy.ToolResponse{}, fmt.Errorf("error reading image: %w", readErr)
 		}
-		// Trust the bytes over the extension: providers that validate the media
-		// type against the base64 magic (e.g. Anthropic) reject a .png holding
-		// JPEG data with a 400.
 		sniffed := sniffImageMimeType(data, mime)
-		// The text part is not decoration: the tool-role message on the wire
-		// must carry some content, and several providers reject an empty one.
 		return fantasy.ToolResponse{
 			Type:      "image",
 			Content:   fmt.Sprintf("Image %s (%s) attached below.", filepath.ToSlash(targetPath), sniffed),
@@ -148,8 +134,6 @@ func imageViewResponse(
 	), nil
 }
 
-// ImageDescriber turns an image file into text for models that cannot consume
-// image bytes themselves (the vision bridge).
 type ImageDescriber func(ctx context.Context, imagePath, hint string) (string, error)
 
 func NewViewTool(
@@ -190,9 +174,6 @@ func NewViewTool(
 				return fantasy.ToolResponse{}, fmt.Errorf("error resolving file path: %w", err)
 			}
 
-			// Compare resolved paths: a symlink inside the working directory
-			// that points outside it is a lexical child but a real escape, and
-			// reading through it must still ask for permission.
 			resolvedFilePath := resolveForContainment(absFilePath)
 			relPath, err := filepath.Rel(absWorkingDir, resolvedFilePath)
 			isOutsideWorkDir := err != nil ||
@@ -204,7 +185,6 @@ func NewViewTool(
 				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for accessing files outside working directory")
 			}
 
-			// Request permission for files outside working directory, unless it's a skill file.
 			if isOutsideWorkDir && !isSkillFile {
 				granted, permReqErr := permissions.Request(
 					ctx,
@@ -226,10 +206,6 @@ func NewViewTool(
 				}
 			}
 
-			// readVerifiedFile reads an already-existing file and returns its
-			// rendered content. The optional note is prepended when we
-			// auto-corrected a wrong path, so the model understands why
-			// different content appeared.
 			readVerifiedFile := func(targetPath, note string) (fantasy.ToolResponse, error) {
 				fi, statErr := os.Stat(targetPath)
 				if statErr != nil {
@@ -308,10 +284,6 @@ func NewViewTool(
 				), nil
 			}
 
-			// closestFile returns the single best real file in the same
-			// directory as the (missing) target, ranked by edit distance. It
-			// is used to auto-correct plausible-but-wrong filenames that weak
-			// local models sometimes guess (e.g. "sesion.go" -> "session.go").
 			closestFile := func() (string, bool) {
 				dir := filepath.Dir(filePath)
 				base := filepath.Base(filePath)
@@ -339,14 +311,9 @@ func NewViewTool(
 				return best, best != ""
 			}
 
-			// Check if file exists
 			fileInfo, err := os.Stat(filePath)
 			if err != nil {
 				if os.IsNotExist(err) {
-					// Auto-correct: a weak model guessed a wrong-but-similar
-					// filename. Read the closest real file directly so the
-					// agent keeps making progress instead of dead-ending on a
-					// "File not found" error.
 					if corrected, ok := closestFile(); ok {
 						note := fmt.Sprintf("Note: the requested path %q does not exist. The closest file in that directory is %q; its contents are shown below.\n\n", filePath, corrected)
 						if resp, rerr := readVerifiedFile(corrected, note); rerr == nil {
@@ -358,7 +325,6 @@ func NewViewTool(
 
 					dirEntries, dirErr := os.ReadDir(dir)
 					if dirErr == nil {
-						// 1) Substring match (existing behaviour).
 						var suggestions []string
 						for _, entry := range dirEntries {
 							name := entry.Name()
@@ -371,11 +337,6 @@ func NewViewTool(
 							}
 						}
 
-						// 2) Fuzzy match: weak local models often guess a
-						//    plausible-but-wrong filename (e.g. lsp.go vs
-						//    client.go, service.go vs session.go). Rank the
-						//    directory's files by edit distance and offer the
-						//    closest few so the model can self-correct.
 						if len(suggestions) == 0 {
 							want := strings.TrimSuffix(strings.ToLower(base), filepath.Ext(base))
 							type cand struct {
@@ -407,9 +368,6 @@ func NewViewTool(
 								filePath, strings.Join(suggestions, "\n"))), nil
 						}
 
-						// 3) Last resort: list the real files in that directory
-						//    so the model can see the actual names and retry
-						//    with the correct path.
 						var names []string
 						for _, entry := range dirEntries {
 							names = append(names, entry.Name())
@@ -425,15 +383,13 @@ func NewViewTool(
 				return fantasy.ToolResponse{}, fmt.Errorf("error accessing file: %w", err)
 			}
 
-			// Check if it's a directory
 			if fileInfo.IsDir() {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Path is a directory, not a file: %s", filePath)), nil
 			}
 
-			// Set default limit if not provided (no limit for SKILL.md files)
 			if params.Limit <= 0 {
 				if isSkillFile {
-					params.Limit = 1000000 // Effectively no limit for skill files
+					params.Limit = 1000000
 				} else {
 					params.Limit = DefaultReadLimit
 				}
@@ -444,7 +400,6 @@ func NewViewTool(
 				return imageViewResponse(ctx, supportsImages, describeImage, filePath, imageMime, fileInfo.Size())
 			}
 
-			// Read the file content
 			maxContentSize := MaxViewSize
 			if isSkillFile {
 				maxContentSize = 0
@@ -460,7 +415,6 @@ func NewViewTool(
 			}
 			content, hasMore := read.Content, read.HasMore
 			if !utf8.ValidString(content) {
-				// 错误矩阵 #4：非 UTF-8 文本 → 分类提示（图片已在上方单独处理）
 				return fantasy.NewTextErrorResponse("File content is not valid UTF-8 text and cannot be read with view: this binary format is not supported. Tell the user it cannot be read as text."), nil
 			}
 
@@ -500,9 +454,6 @@ func NewViewTool(
 	)
 }
 
-// levenshtein returns the edit distance between two strings. It is used to
-// suggest the closest real filename when a (weak) local model guesses a
-// wrong-but-plausible one, so the agentic loop can self-correct path typos.
 func levenshtein(a, b string) int {
 	la, lb := len(a), len(b)
 	if la == 0 {
@@ -571,14 +522,6 @@ func readTextFile(filePath string, offset, limit, maxContentSize int) (string, b
 	return read.Content, read.HasMore, err
 }
 
-// textFileRead is one text read: the rendered content, whether more lines were
-// left over, the SHA-256 of the bytes read, and whether any line had to be
-// clipped at MaxLineLength.
-//
-// Hash is only set for a read from the start of the file that reached EOF; then
-// it covers every byte as it was at read time, which is what the write guard
-// compares before an overwrite. Clipped reports that a line was shortened for
-// display, so the read did not show every byte even though it reached EOF.
 type textFileRead struct {
 	Content string
 	HasMore bool
@@ -623,8 +566,6 @@ func readTextFileHashed(filePath string, offset, limit, maxContentSize int) (tex
 		lineText = strings.TrimSuffix(lineText, "\n")
 		lineText = strings.TrimSuffix(lineText, "\r")
 		if len(lineText) > MaxLineLength {
-			// Truncate at a rune boundary to avoid splitting
-			// multi-byte characters.
 			lineText = strings.ToValidUTF8(lineText[:MaxLineLength], "") + "..."
 			clipped = true
 		}
@@ -642,7 +583,6 @@ func readTextFileHashed(filePath string, offset, limit, maxContentSize int) (tex
 		}
 	}
 
-	// Peek one more line only when we filled the limit.
 	hasMore := false
 	if len(lines) == limit {
 		lineText, peekErr := reader.ReadString('\n')
@@ -677,16 +617,8 @@ func getImageMimeType(filePath string) (bool, string) {
 	}
 }
 
-// sniffImageMimeType returns the content-sniffed MIME type when it identifies
-// a supported image format. Otherwise it returns the provided fallback, which
-// is usually the extension-derived type. Providers that validate the image
-// media type against the base64 magic bytes (e.g. Anthropic) reject mismatched
-// requests with a 400, so trusting the filename alone is unsafe.
 func sniffImageMimeType(data []byte, fallback string) string {
 	sniffed := http.DetectContentType(data)
-	// http.DetectContentType may return the MIME with a ";" parameter
-	// (e.g. "image/svg+xml; charset=utf-8") although current image sniffers
-	// return bare types; strip defensively.
 	if i := strings.IndexByte(sniffed, ';'); i >= 0 {
 		sniffed = strings.TrimSpace(sniffed[:i])
 	}
@@ -697,10 +629,6 @@ func sniffImageMimeType(data []byte, fallback string) string {
 	return fallback
 }
 
-// resolveForContainment resolves symlinks in p so a workspace containment
-// check compares real locations instead of lexical ones. When p itself does
-// not exist yet (or is a broken link) the containing directory is resolved
-// instead, which is enough to catch a symlinked parent that escapes.
 func resolveForContainment(p string) string {
 	if resolved, err := filepath.EvalSymlinks(p); err == nil {
 		return resolved
@@ -715,12 +643,6 @@ func resolveForContainment(p string) string {
 	return p
 }
 
-// isInSkillsPath checks if filePath is within any of the configured skills
-// directories. Returns true for files that can be read without permission
-// prompts and without size limits.
-//
-// Note that symlinks are resolved to prevent path traversal attacks via
-// symbolic links.
 func isInSkillsPath(filePath string, skillsPaths []string) bool {
 	if len(skillsPaths) == 0 {
 		return false
@@ -756,7 +678,6 @@ func isInSkillsPath(filePath string, skillsPaths []string) bool {
 	return false
 }
 
-// readBuiltinFile reads a file from the embedded builtin skills filesystem.
 func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker) (fantasy.ToolResponse, error) {
 	embeddedPath := "builtin/" + strings.TrimPrefix(params.FilePath, skills.BuiltinPrefix)
 	builtinFS := skills.BuiltinFS()
@@ -773,7 +694,7 @@ func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker) (fantasy.T
 
 	limit := params.Limit
 	if limit <= 0 {
-		limit = 1000000 // Effectively no limit for skill files.
+		limit = 1000000
 	}
 
 	lines := strings.Split(content, "\n")

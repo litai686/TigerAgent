@@ -66,7 +66,7 @@ func wrapEvent(ev any) *pubsub.Payload {
 	case pubsub.Event[session.Session]:
 		return envelope(pubsub.PayloadTypeSession, pubsub.Event[proto.Session]{
 			Type:    e.Type,
-			Payload: sessionToProto(e.Payload),
+			Payload: proto.SessionToProto(e.Payload),
 		})
 	case pubsub.Event[history.File]:
 		return envelope(pubsub.PayloadTypeFile, pubsub.Event[proto.File]{
@@ -119,7 +119,6 @@ func wrapEvent(ev any) *pubsub.Payload {
 	}
 }
 
-// envelope marshals the inner event and wraps it in a pubsub.Payload.
 func envelope(payloadType pubsub.PayloadType, inner any) *pubsub.Payload {
 	raw, err := json.Marshal(inner)
 	if err != nil {
@@ -147,34 +146,6 @@ func mcpEventTypeToProto(t mcp.EventType) proto.MCPEventType {
 	}
 }
 
-func sessionToProto(s session.Session) proto.Session {
-	return proto.Session{
-		ID:               s.ID,
-		ParentSessionID:  s.ParentSessionID,
-		Title:            s.Title,
-		SummaryMessageID: s.SummaryMessageID,
-		MessageCount:     s.MessageCount,
-		PromptTokens:     s.PromptTokens,
-		CompletionTokens: s.CompletionTokens,
-		ContextTokens:    s.ContextTokens,
-		Cost:             s.Cost,
-		Todos:            todosToProto(s.Todos),
-		CreatedAt:        s.CreatedAt,
-		UpdatedAt:        s.UpdatedAt,
-	}
-}
-
-// isSessionBusy reports whether the given workspace has an in-flight
-// agent run for sessionID. It tolerates a nil workspace (treating it as
-// "not busy") so REST handlers can pass GetWorkspace's result through
-// unconditionally — the workspace lookup error is already surfaced by
-// the prior ListSessions/GetSession call when relevant.
-//
-// It uses IsSessionActive (not IsSessionBusy) so a run that has been
-// accepted but is still in the dispatch window (coordinator.run's
-// readyWg.Wait/UpdateModels, before activeRequests is registered) is
-// reported as busy. Otherwise a client that reconnects during that
-// window sees is_busy=false and wrongly concludes the run has finished.
 func isSessionBusy(ws *backend.Workspace, sessionID string) bool {
 	if ws == nil || ws.App == nil || ws.AgentCoordinator == nil {
 		return false
@@ -182,68 +153,11 @@ func isSessionBusy(ws *backend.Workspace, sessionID string) bool {
 	return ws.AgentCoordinator.IsSessionActive(sessionID)
 }
 
-// attachedClients returns the number of clients currently viewing
-// sessionID in ws. Hold-only clients (streams == 0) do not contribute.
-// A nil workspace is treated as zero so handlers can pass GetWorkspace's
-// result through without an extra guard.
 func attachedClients(ws *backend.Workspace, sessionID string) int {
 	if ws == nil {
 		return 0
 	}
 	return ws.AttachedClientsForSession(sessionID)
-}
-
-// sessionFromProto converts a request body into the session row it updates.
-// It exists because proto.Session is the wire shape (snake_case json tags)
-// while session.Session carries no json tags at all: decoding the body
-// straight into session.Session silently drops every multi-word field
-// (prompt_tokens, summary_message_id, todos, …) and the following save
-// writes those zeros back to the database.
-func sessionFromProto(p proto.Session) session.Session {
-	return session.Session{
-		ID:               p.ID,
-		ParentSessionID:  p.ParentSessionID,
-		Title:            p.Title,
-		MessageCount:     p.MessageCount,
-		PromptTokens:     p.PromptTokens,
-		CompletionTokens: p.CompletionTokens,
-		ContextTokens:    p.ContextTokens,
-		SummaryMessageID: p.SummaryMessageID,
-		Cost:             p.Cost,
-		Todos:            todosFromProto(p.Todos),
-		CreatedAt:        p.CreatedAt,
-		UpdatedAt:        p.UpdatedAt,
-	}
-}
-
-func todosFromProto(todos []proto.Todo) []session.Todo {
-	if len(todos) == 0 {
-		return nil
-	}
-	out := make([]session.Todo, len(todos))
-	for i, t := range todos {
-		out[i] = session.Todo{
-			Content:    t.Content,
-			Status:     session.TodoStatus(t.Status),
-			ActiveForm: t.ActiveForm,
-		}
-	}
-	return out
-}
-
-func todosToProto(todos []session.Todo) []proto.Todo {
-	if len(todos) == 0 {
-		return nil
-	}
-	out := make([]proto.Todo, len(todos))
-	for i, t := range todos {
-		out[i] = proto.Todo{
-			Content:    t.Content,
-			Status:     string(t.Status),
-			ActiveForm: t.ActiveForm,
-		}
-	}
-	return out
 }
 
 func fileToProto(f history.File) proto.File {
@@ -315,8 +229,6 @@ func messageToProto(m message.Message) proto.Message {
 				ExitCode: v.ExitCode,
 			})
 		case message.DecisionContent:
-			// 决策轮的结构化结果（P2）：必须随消息下发，否则前端拿不到 part、
-			// 只能看到"未返回有效决策结果"的兜底提示。
 			out := proto.DecisionContent{
 				Kind:     v.Kind,
 				Mode:     v.Mode,
@@ -343,8 +255,6 @@ func messageToProto(m message.Message) proto.Message {
 	return msg
 }
 
-// skillsEventToProto converts a skills.Event into its wire form. Errors
-// are flattened to strings because error does not round-trip over JSON.
 func skillsEventToProto(e skills.Event) proto.SkillsEvent {
 	if len(e.States) == 0 {
 		return proto.SkillsEvent{}

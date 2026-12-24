@@ -17,25 +17,21 @@
       in {
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
-            # Go toolchain
             go_1_26
 
-            # Development tools
-            gopls # Go language server
-            golangci-lint # Linter
-            gofumpt # Formatter (stricter than gofmt)
-            go-task # Task runner
-            delve # Go debugger
+            gopls
+            golangci-lint
+            gofumpt
+            go-task
+            delve
 
-            # Additional tools
-            git # Version control
-            gh # GitHub CLI
-            svu # Semantic version utility
-            sqlc # SQL code generator
+            git
+            gh
+            svu
+            sqlc
           ];
 
           shellHook = ''
-            # Set Go environment variables
             export CGO_ENABLED=0
           '';
         };

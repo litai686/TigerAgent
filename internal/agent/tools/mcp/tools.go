@@ -17,7 +17,6 @@ import (
 
 type Tool = mcp.Tool
 
-// ToolResult represents the result of running an MCP tool.
 type ToolResult struct {
 	Type      string
 	Content   string
@@ -27,12 +26,10 @@ type ToolResult struct {
 
 var allTools = csync.NewMap[string, []*Tool]()
 
-// Tools returns all available MCP tools.
 func Tools() iter.Seq2[string, []*Tool] {
 	return allTools.Seq2()
 }
 
-// RunTool runs an MCP tool with the given input parameters.
 func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string, input string) (ToolResult, error) {
 	var args map[string]any
 	if err := json.Unmarshal([]byte(input), &args); err != nil {
@@ -82,8 +79,6 @@ func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string
 
 	textContent := strings.Join(textParts, "\n")
 
-	// We need to make sure the data is base64
-	// when using something like docker + playwright the data was not returned correctly.
 	if imageData != nil {
 		return ToolResult{
 			Type:      "image",
@@ -108,8 +103,6 @@ func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string
 	}, nil
 }
 
-// RefreshTools gets the updated list of tools from the MCP and updates the
-// global state.
 func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
 	session, ok := sessions.Get(name)
 	if !ok {
@@ -131,9 +124,6 @@ func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
 }
 
 func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
-	// Always call ListTools to get the actual available tools.
-	// The InitializeResult Capabilities.Tools field may be an empty object {},
-	// which is valid per MCP spec, but we still need to call ListTools to discover tools.
 	result, err := session.ListTools(ctx, &mcp.ListToolsParams{})
 	if err != nil {
 		return nil, err
@@ -154,8 +144,6 @@ func updateTools(cfg *config.ConfigStore, name string, tools []*Tool) int {
 	return len(tools)
 }
 
-// filterTools filters tools based on enabled_tools (allow list) and
-// disabled_tools (deny list) from the MCP config.
 func filterTools(mcpCfg config.MCPConfig, tools []*Tool) []*Tool {
 	if len(mcpCfg.EnabledTools) > 0 {
 		filtered := make([]*Tool, 0, len(mcpCfg.EnabledTools))
@@ -180,17 +168,6 @@ func filterTools(mcpCfg config.MCPConfig, tools []*Tool) []*Tool {
 	return tools
 }
 
-// ensureRawBytes normalizes MCP media data into raw binary bytes.
-//
-// The MCP Go SDK's json.Unmarshal normally base64-decodes
-// ImageContent.Data into raw bytes automatically. However, some MCP
-// transports (notably Docker over stdio) can deliver data in
-// unexpected formats. This function handles both cases:
-//
-//   - If data looks like a valid base64 string (ASCII-only, decodable)
-//     it is decoded and the raw bytes are returned.
-//   - If data is already raw binary (contains bytes > 127) it is
-//     returned as-is.
 func ensureRawBytes(data []byte) []byte {
 	if len(data) == 0 {
 		return data
@@ -201,7 +178,6 @@ func ensureRawBytes(data []byte) []byte {
 		return decoded
 	}
 
-	// Already raw binary — return unchanged.
 	return data
 }
 

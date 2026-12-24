@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"runtime"
 	"strings"
@@ -110,9 +109,6 @@ func intValue(v any) int {
 func NewTurn() string    { return "t_" + uuid.NewString() }
 func NewRequest() string { return "r_" + uuid.NewString() }
 func NewConn() string    { return "c_" + uuid.NewString() }
-func Detached(ctx context.Context) context.Context {
-	return context.WithoutCancel(WithTrace(context.Background(), TraceFromContext(ctx)))
-}
 
 type Error struct {
 	Code      string `json:"code"`
@@ -343,11 +339,6 @@ func sourcePath(pc uintptr) string {
 	f, _ := fs.Next()
 	return fmt.Sprintf("%s:%d", f.File, f.Line)
 }
-
-func (e *Event) Set(key string, value any) { e.Attrs[key] = value }
-func (e *Event) Error(err Error)           { e.Attrs["err"] = err }
-func (e *Event) Duration(start time.Time)  { e.Attrs["dur_ms"] = time.Since(start).Milliseconds() }
-func (e *Event) Clone() *Event             { c := *e; c.Attrs = maps.Clone(e.Attrs); return &c }
 
 func levelInfo() slog.Level { return slog.LevelInfo }
 

@@ -5,9 +5,6 @@ import (
 	"fmt"
 )
 
-// Error kinds are rendered by the browser tool as stable contract tokens:
-//
-//	browser_error: <kind>: <message>. Next: <next>
 const (
 	ErrNotStarted        = "not_started"
 	ErrStaleRef          = "stale_ref"
@@ -21,8 +18,6 @@ const (
 	ErrPageClosed        = "page_closed"
 )
 
-// Error is a browser failure with a machine-readable kind and a suggested
-// next action for the model.
 type Error struct {
 	Kind    string
 	Message string
@@ -40,14 +35,10 @@ func newError(kind, message, next string) *Error {
 	return &Error{Kind: kind, Message: message, Next: next}
 }
 
-// NewNotStarted reports that the session has no browser right now. The state is
-// process-local, so this also happens after an idle reap or a server restart.
 func NewNotStarted() *Error {
 	return newError(ErrNotStarted, "no browser is running for this session (it was closed, idle-reaped, or the server restarted)", "call action=start first")
 }
 
-// NewElementNotFound reports a selector that matched nothing after the
-// lookup window; unlike a timeout it will not match by waiting longer.
 func NewElementNotFound(selector string) *Error {
 	if len(selector) > 160 {
 		selector = selector[:160] + "…"
@@ -55,12 +46,10 @@ func NewElementNotFound(selector string) *Error {
 	return newError(ErrElementNotFound, fmt.Sprintf("no element matched selector %q", selector), "call action=snapshot again, or wait for the element with action=wait")
 }
 
-// NewInvalidAction reports an unknown or incomplete action.
 func NewInvalidAction(action string) *Error {
 	return newError(ErrInvalidAction, "unknown action "+action, "use start/status/navigate/snapshot/click/type/press/scroll/wait/screenshot/evaluate/console/network/close")
 }
 
-// AsError extracts a browser Error from err.
 func AsError(err error) (*Error, bool) {
 	var be *Error
 	if errors.As(err, &be) {

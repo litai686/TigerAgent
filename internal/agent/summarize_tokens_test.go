@@ -25,8 +25,8 @@ func TestEstimatePostSummarizePromptTokensIgnoresSummarizeInput(t *testing.T) {
 		systemPromptPrefix: csync.NewValue(promptPrefix),
 	}
 
-	postHistoryTokens := int64(6000) // roughly the post-compression history seen in the wild
-	schemaTok := int64(0)            // no tool catalogue wired in this unit test
+	postHistoryTokens := int64(6000)
+	schemaTok := int64(0)
 
 	got := a.estimatePostSummarizePromptTokens("s", postHistoryTokens, schemaTok)
 
@@ -36,10 +36,6 @@ func TestEstimatePostSummarizePromptTokensIgnoresSummarizeInput(t *testing.T) {
 		approxTokenCount(promptPrefix)
 	require.Equal(t, want, got, "estimate must equal post-history plus fixed system/prefix/schema overhead")
 
-	// The estimate must stay well below the guard threshold for a 64k context
-	// window (cw * 0.70 = 65536 * 0.70 ~= 45875). The old formula could yield
-	// ~50k+ here (summarize re-ingestion input), which is exactly what kept the
-	// guard permanently triggered. Assert the new value leaves ample headroom.
 	require.Less(t, got, int64(45875),
 		"post-summarize estimate must not carry the summarize call's own huge input")
 }

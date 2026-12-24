@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 
@@ -24,7 +25,6 @@ const (
 	TodoStatusCompleted  TodoStatus = "completed"
 )
 
-// HashID returns the XXH3 hash of a session ID (UUID) as a hex string.
 func HashID(id string) string {
 	h := xxh3.New()
 	h.WriteString(id)
@@ -37,7 +37,6 @@ type Todo struct {
 	ActiveForm string     `json:"active_form"`
 }
 
-// HasIncompleteTodos returns true if there are any non-completed todos.
 func HasIncompleteTodos(todos []Todo) bool {
 	for _, todo := range todos {
 		if todo.Status != TodoStatusCompleted {
@@ -47,7 +46,6 @@ func HasIncompleteTodos(todos []Todo) bool {
 	return false
 }
 
-// CountIncompleteTodos returns how many todos are still pending or in progress.
 func CountIncompleteTodos(todos []Todo) int {
 	count := 0
 	for _, todo := range todos {
@@ -58,6 +56,22 @@ func CountIncompleteTodos(todos []Todo) int {
 	return count
 }
 
+func TodosProgressSignature(todos []Todo) string {
+	if len(todos) == 0 {
+		return ""
+	}
+	parts := make([]string, len(todos))
+	for i, todo := range todos {
+		parts[i] = fmt.Sprintf("%d:%s:%s", len(todo.Content), todo.Content, todo.Status)
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "\x1f")
+}
+
+func TodosProgressEqual(a, b []Todo) bool {
+	return TodosProgressSignature(a) == TodosProgressSignature(b)
+}
+
 type Session struct {
 	ID               string
 	ParentSessionID  string
@@ -65,12 +79,6 @@ type Session struct {
 	MessageCount     int64
 	PromptTokens     int64
 	CompletionTokens int64
-	// ContextTokens is the size of the context sent in the most recent
-	// request (the last main-loop step), i.e. the current context window
-	// usage. It is a runtime-only signal kept in memory (like
-	// EstimatedUsage) and is what the TUI displays as "current context".
-	// The cumulative PromptTokens/CompletionTokens fields remain the
-	// session-wide running totals used for cost and stats.
 	ContextTokens    int64
 	EstimatedUsage   bool
 	SummaryMessageID string
@@ -88,28 +96,15 @@ type Service interface {
 	Get(ctx context.Context, id string) (Session, error)
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
-	// ListPage returns one page of sessions ordered by updated_at DESC,
-	// same filtering as List (top-level sessions only). limit <= 0 or
-	// offset < 0 is rejected by callers; an empty page means the end.
 	ListPage(ctx context.Context, limit, offset int) ([]Session, error)
 	Save(ctx context.Context, session Session) (Session, error)
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
-	// SetContextTokens records the current request's context size for a
-	// session so it survives DB round-trips (it is not a persisted column).
 	SetContextTokens(id string, tokens int64)
-	// UpdateRuntimeUsage publishes the current request's context size,
-	// cumulative cost, and estimated flag for the TUI without persisting
-	// the cost to the database (the final turn write remains
-	// UpdateTitleAndUsage).
 	UpdateRuntimeUsage(ctx context.Context, id string, contextTokens int64, cost float64, estimated bool)
 	Rename(ctx context.Context, id string, title string) error
 	Delete(ctx context.Context, id string) error
-	// DeleteReadFilesFrom removes only the read_files rows written at or after
-	// sinceUnix, so a rollback forgets just the files the undone turn touched
-	// and keeps the ones its surviving messages still show the agent.
 	DeleteReadFilesFrom(ctx context.Context, sessionID string, sinceUnix int64) error
 
-	// Agent tool session management
 	CreateAgentToolSessionID(messageID, toolCallID string) string
 	ParseAgentToolSessionID(sessionID string) (messageID string, toolCallID string, ok bool)
 	IsAgentToolSession(sessionID string) bool
@@ -120,15 +115,9 @@ type service struct {
 	db *sql.DB
 	q  *db.Queries
 
-	// Estimated usage stays in memory so fetch-modify-save paths (e.g.,
-	// updating todos or parent-session cost) do not rebuild a session from
-	// SQLite and incorrectly clear the UI "~" marker.
 	estimatedUsageMu sync.RWMutex
 	estimatedUsage   map[string]bool
 
-	// ContextTokens (current request context size) is likewise kept in
-	// memory so it survives fetch-modify-save round-trips without a schema
-	// migration. See the ContextTokens field on Session for semantics.
 	contextTokensMu sync.RWMutex
 	contextTokens   map[string]int64
 }
@@ -180,7 +169,7 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
 	}
-	defer tx.Rollback() //nolint:errcheck
+	defer tx.Rollback()
 
 	qtx := s.q.WithTx(tx)
 
@@ -212,10 +201,6 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// DeleteReadFilesFrom removes the read_files rows written at or after sinceUnix
-// (a Unix timestamp in seconds, matching the read_at column). It is what a
-// rollback calls: the undone turn's reads are forgotten while the reads its
-// surviving messages still show the agent stay valid.
 func (s *service) DeleteReadFilesFrom(ctx context.Context, sessionID string, sinceUnix int64) error {
 	if err := s.q.DeleteSessionReadFilesFrom(ctx, db.DeleteSessionReadFilesFromParams{
 		SessionID: sessionID,
@@ -254,7 +239,6 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 		return Session{}, err
 	}
 
-	// Preserve the runtime-only context size across the DB round-trip.
 	ctxTokens := session.ContextTokens
 
 	dbSession, err := s.q.UpdateSession(ctx, db.UpdateSessionParams{
@@ -285,8 +269,6 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	return session, nil
 }
 
-// UpdateTitleAndUsage updates only the title and usage fields atomically.
-// This is safer than fetching, modifying, and saving the entire session.
 func (s *service) UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error {
 	if err := s.q.UpdateSessionTitleAndUsage(ctx, db.UpdateSessionTitleAndUsageParams{
 		ID:               sessionID,
@@ -301,8 +283,6 @@ func (s *service) UpdateTitleAndUsage(ctx context.Context, sessionID, title stri
 	return nil
 }
 
-// Rename updates only the title of a session without touching updated_at or
-// usage fields.
 func (s *service) Rename(ctx context.Context, id string, title string) error {
 	if err := s.q.RenameSession(ctx, db.RenameSessionParams{
 		ID:    id,
@@ -345,8 +325,6 @@ func (s *service) ListPage(ctx context.Context, limit, offset int) ([]Session, e
 	return sessions, nil
 }
 
-// publishSessionUpdate re-fetches a session and publishes an UpdatedEvent so
-// that UI subscribers reflect title or usage changes.
 func (s *service) publishSessionUpdate(ctx context.Context, sessionID string) {
 	session, err := s.Get(ctx, sessionID)
 	if err != nil {
@@ -378,18 +356,12 @@ func (s *service) clearEstimatedUsageState(sessionID string) {
 	s.estimatedUsageMu.Unlock()
 }
 
-// SetContextTokens records the current request's context size for a session.
-// It is the runtime-only counterpart to the persisted cumulative
-// PromptTokens, kept in memory so fetch-modify-save paths do not wipe it.
 func (s *service) SetContextTokens(id string, tokens int64) {
 	s.contextTokensMu.Lock()
 	s.contextTokens[id] = tokens
 	s.contextTokensMu.Unlock()
 }
 
-// UpdateRuntimeUsage publishes the current request's context size,
-// cumulative cost, and estimated flag for the TUI without persisting the
-// cost to the database (the final turn write remains UpdateTitleAndUsage).
 func (s *service) UpdateRuntimeUsage(ctx context.Context, id string, contextTokens int64, cost float64, estimated bool) {
 	s.SetContextTokens(id, contextTokens)
 	s.setEstimatedUsageState(id, estimated)
@@ -468,12 +440,10 @@ func NewService(q *db.Queries, conn *sql.DB) Service {
 	}
 }
 
-// CreateAgentToolSessionID creates a session ID for agent tool sessions using the format "messageID$$toolCallID"
 func (s *service) CreateAgentToolSessionID(messageID, toolCallID string) string {
 	return fmt.Sprintf("%s$$%s", messageID, toolCallID)
 }
 
-// ParseAgentToolSessionID parses an agent tool session ID into its components
 func (s *service) ParseAgentToolSessionID(sessionID string) (messageID string, toolCallID string, ok bool) {
 	parts := strings.Split(sessionID, "$$")
 	if len(parts) != 2 {
@@ -482,7 +452,6 @@ func (s *service) ParseAgentToolSessionID(sessionID string) (messageID string, t
 	return parts[0], parts[1], true
 }
 
-// IsAgentToolSession checks if a session ID follows the agent tool session format
 func (s *service) IsAgentToolSession(sessionID string) bool {
 	_, _, ok := s.ParseAgentToolSessionID(sessionID)
 	return ok

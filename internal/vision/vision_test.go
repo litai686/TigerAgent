@@ -15,7 +15,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/llm"
 )
 
-// writeTestPNG 生成一个 w x h 的 PNG 测试图。
 func writeTestPNG(t *testing.T, path string, w, h int) {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -52,7 +51,6 @@ func TestDescribe_NotImage(t *testing.T) {
 func TestDescribe_TooLarge(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "big.png")
-	// 构造 >20MB 的假图片文件（不合法内容也可，大小检查在解码前）
 	f, err := os.Create(p)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +73,6 @@ func TestDescribe_MissingFile(t *testing.T) {
 }
 
 func TestDownscale_NoScaleSmallImage(t *testing.T) {
-	// 小图（≤2048）不缩放
 	dir := t.TempDir()
 	p := filepath.Join(dir, "small.png")
 	writeTestPNG(t, p, 100, 80)
@@ -87,7 +84,6 @@ func TestDownscale_NoScaleSmallImage(t *testing.T) {
 	if mime != "image/png" {
 		t.Errorf("mime = %q, want image/png", mime)
 	}
-	// 编码后仍是合法 PNG（解码成功）
 	if _, derr := pngDecode(out); derr != nil {
 		t.Errorf("downscaled output not a valid PNG: %v", derr)
 	}
@@ -110,15 +106,12 @@ func TestDownscale_ScaledDown(t *testing.T) {
 	if b.Dx() > maxEdge || b.Dy() > maxEdge {
 		t.Fatalf("downscaled image still too large: %dx%d", b.Dx(), b.Dy())
 	}
-	// 等比：4096x100 → 2048x50
 	if b.Dx() != 2048 || b.Dy() != 50 {
 		t.Fatalf("aspect ratio broken: got %dx%d, want 2048x50", b.Dx(), b.Dy())
 	}
 }
 
 func TestDownscale_WebPToPNG(t *testing.T) {
-	// WebP 解码（x/image）→ 转 PNG：没有现成编码器，用 JPEG 编码路径代替验证 switch
-	// 分支正确性：webp/bmp 走 PNG 编码
 	dir := t.TempDir()
 	p := filepath.Join(dir, "w.jpg")
 	writeTestJPEG(t, p, 50, 50)
@@ -145,7 +138,6 @@ func TestResolveModel_DefaultBuiltin(t *testing.T) {
 }
 
 func TestResolveModel_ConfiguredProvider(t *testing.T) {
-	// 构造内存 config：自定义 provider + agent_vision_model 指向它
 	store := newTestStoreWithVisionModel(t, "myvision", "http://127.0.0.1:9999/v1", "sk-test")
 	baseURL, apiKey, modelID, err := resolveModel(context.Background(), store)
 	if err != nil {
@@ -164,7 +156,6 @@ func TestResolveModel_ConfiguredProvider(t *testing.T) {
 
 func TestResolveModel_MissingProvider(t *testing.T) {
 	store := newTestStoreWithVisionModel(t, "ghost", "http://x/v1", "k")
-	// 覆盖 provider 名：不存在 → 配置缺失错误
 	store.Config().AgentVisionModel.Provider = "nope"
 	_, _, _, err := resolveModel(context.Background(), store)
 	if err == nil || !strings.Contains(err.Error(), "多模态模型不可用") {
@@ -192,8 +183,6 @@ func TestClassifyCallError(t *testing.T) {
 	}
 }
 
-// --- test helpers ---
-
 func pngDecode(b []byte) (image.Image, error) {
 	return png.Decode(strings.NewReader(string(b)))
 }
@@ -218,7 +207,6 @@ func newTestStoreWithVisionModel(t *testing.T, modelID, baseURL, apiKey string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 直接用内存 mutate：写 provider + agent_vision_model
 	store.SetConfigField(config.ScopeGlobal, "providers.myprov.base_url", baseURL)
 	store.SetConfigField(config.ScopeGlobal, "providers.myprov.api_key", apiKey)
 	store.SetConfigField(config.ScopeGlobal, "providers.myprov.models", []map[string]any{

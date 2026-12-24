@@ -20,7 +20,6 @@ func TestAtomicWriteFile(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `{"key":"value"}`, string(data))
 
-	// No temp files should linger.
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)

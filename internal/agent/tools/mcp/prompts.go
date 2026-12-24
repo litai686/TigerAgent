@@ -14,12 +14,10 @@ type Prompt = mcp.Prompt
 
 var allPrompts = csync.NewMap[string, []*Prompt]()
 
-// Prompts returns all available MCP prompts.
 func Prompts() iter.Seq2[string, []*Prompt] {
 	return allPrompts.Seq2()
 }
 
-// GetPromptMessages retrieves the content of an MCP prompt with the given arguments.
 func GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName, promptName string, args map[string]string) ([]string, error) {
 	c, err := getOrRenewClient(ctx, cfg, clientName)
 	if err != nil {
@@ -45,8 +43,6 @@ func GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName,
 	return messages, nil
 }
 
-// RefreshPrompts gets the updated list of prompts from the MCP and updates the
-// global state.
 func RefreshPrompts(ctx context.Context, name string) {
 	session, ok := sessions.Get(name)
 	if !ok {
@@ -78,7 +74,6 @@ func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {
 	return result.Prompts, nil
 }
 
-// updatePrompts updates the global mcpPrompts and mcpClient2Prompts maps
 func updatePrompts(mcpName string, prompts []*Prompt) {
 	if len(prompts) == 0 {
 		allPrompts.Del(mcpName)

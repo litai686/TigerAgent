@@ -25,12 +25,10 @@ type File struct {
 	UpdatedAt int64
 }
 
-// Service manages file versions and history for sessions.
 type Service interface {
 	pubsub.Subscriber[File]
 	Create(ctx context.Context, sessionID, path, content string) (File, error)
 
-	// CreateVersion creates a new version of a file.
 	CreateVersion(ctx context.Context, sessionID, path, content string) (File, error)
 
 	Get(ctx context.Context, id string) (File, error)
@@ -59,46 +57,35 @@ func (s *service) Create(ctx context.Context, sessionID, path, content string) (
 	return s.createWithVersion(ctx, sessionID, path, content, InitialVersion)
 }
 
-// CreateVersion creates a new version of a file with auto-incremented version
-// number. If no previous versions exist for the path, it creates the initial
-// version. The provided content is stored as the new version.
 func (s *service) CreateVersion(ctx context.Context, sessionID, path, content string) (File, error) {
-	// Get the latest version for this path
 	files, err := s.q.ListFilesByPath(ctx, path)
 	if err != nil {
 		return File{}, err
 	}
 
 	if len(files) == 0 {
-		// No previous versions, create initial
 		return s.Create(ctx, sessionID, path, content)
 	}
 
-	// Get the latest version
-	latestFile := files[0] // Files are ordered by version DESC, created_at DESC
+	latestFile := files[0]
 	nextVersion := latestFile.Version + 1
 
 	return s.createWithVersion(ctx, sessionID, path, content, nextVersion)
 }
 
 func (s *service) createWithVersion(ctx context.Context, sessionID, path, content string, version int64) (File, error) {
-	// Maximum number of retries for transaction conflicts
 	const maxRetries = 3
 	var file File
 	var err error
 
-	// Retry loop for transaction conflicts
 	for attempt := range maxRetries {
-		// Start a transaction
 		tx, txErr := s.db.BeginTx(ctx, nil)
 		if txErr != nil {
 			return File{}, fmt.Errorf("failed to begin transaction: %w", txErr)
 		}
 
-		// Create a new queries instance with the transaction
 		qtx := s.q.WithTx(tx)
 
-		// Try to create the file within the transaction
 		dbFile, txErr := qtx.CreateFile(ctx, db.CreateFileParams{
 			ID:        uuid.New().String(),
 			SessionID: sessionID,
@@ -107,13 +94,10 @@ func (s *service) createWithVersion(ctx context.Context, sessionID, path, conten
 			Version:   version,
 		})
 		if txErr != nil {
-			// Rollback the transaction
 			tx.Rollback()
 
-			// Check if this is a uniqueness constraint violation
 			if strings.Contains(txErr.Error(), "UNIQUE constraint failed") {
 				if attempt < maxRetries-1 {
-					// If we have retries left, increment version and try again
 					version++
 					continue
 				}
@@ -121,7 +105,6 @@ func (s *service) createWithVersion(ctx context.Context, sessionID, path, conten
 			return File{}, txErr
 		}
 
-		// Commit the transaction
 		if txErr = tx.Commit(); txErr != nil {
 			return File{}, fmt.Errorf("failed to commit transaction: %w", txErr)
 		}

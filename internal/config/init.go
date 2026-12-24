@@ -111,7 +111,6 @@ func ProjectNeedsInitialization(store *ConfigStore) (bool, error) {
 		return false, nil
 	}
 
-	// If the working directory has no non-ignored files, skip initialization step
 	empty, err := dirHasNoVisibleFiles(store.WorkingDir())
 	if err != nil {
 		return false, fmt.Errorf("failed to check if directory is empty: %w", err)
@@ -129,7 +128,6 @@ func contextPathsExist(dir string) (bool, error) {
 		return false, err
 	}
 
-	// Create a slice of lowercase filenames for lookup with slices.Contains
 	var files []string
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -137,9 +135,7 @@ func contextPathsExist(dir string) (bool, error) {
 		}
 	}
 
-	// Check if any of the default context paths exist in the directory
 	for _, path := range defaultContextPaths {
-		// Extract just the filename from the path
 		_, filename := filepath.Split(path)
 		filename = strings.ToLower(filename)
 
@@ -151,7 +147,6 @@ func contextPathsExist(dir string) (bool, error) {
 	return false, nil
 }
 
-// dirHasNoVisibleFiles returns true if the directory has no files/dirs after applying ignore rules.
 func dirHasNoVisibleFiles(dir string) (bool, error) {
 	files, _, err := fsext.ListDirectory(dir, nil, 1, 1)
 	if err != nil {
@@ -250,15 +245,4 @@ func CreateInitializedProjectDir(dir string) error {
 		return err
 	}
 	return markDataDirInitialized(dataDir)
-}
-
-func HasInitialDataConfig(store *ConfigStore) bool {
-	if store == nil {
-		return false
-	}
-	cfgPath := GlobalConfigData()
-	if _, err := os.Stat(cfgPath); err != nil {
-		return false
-	}
-	return store.Config().IsConfigured()
 }

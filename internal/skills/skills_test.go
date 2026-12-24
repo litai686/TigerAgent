@@ -107,7 +107,6 @@ Instructions here.
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Write content to temp file.
 			dir := t.TempDir()
 			path := filepath.Join(dir, "SKILL.md")
 			require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o644))
@@ -219,7 +218,6 @@ func TestDiscover(t *testing.T) {
 
 	tmpDir := t.TempDir()
 
-	// Create valid skill 1.
 	skill1Dir := filepath.Join(tmpDir, "skill-one")
 	require.NoError(t, os.MkdirAll(skill1Dir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(skill1Dir, "SKILL.md"), []byte(`---
@@ -229,7 +227,6 @@ description: First test skill.
 # Skill One
 `), 0o644))
 
-	// Create valid skill 2 in nested directory.
 	skill2Dir := filepath.Join(tmpDir, "nested", "skill-two")
 	require.NoError(t, os.MkdirAll(skill2Dir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(skill2Dir, "SKILL.md"), []byte(`---
@@ -239,7 +236,6 @@ description: Second test skill.
 # Skill Two
 `), 0o644))
 
-	// Create invalid skill (won't be included).
 	invalidDir := filepath.Join(tmpDir, "invalid-dir")
 	require.NoError(t, os.MkdirAll(invalidDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(invalidDir, "SKILL.md"), []byte(`---
@@ -309,7 +305,7 @@ func TestToPromptXML(t *testing.T) {
 	require.Contains(t, xml, "<available_skills>")
 	require.Contains(t, xml, "<name>pdf-processing</name>")
 	require.Contains(t, xml, "<description>Extracts text from PDFs.</description>")
-	require.Contains(t, xml, "&amp;") // XML escaping
+	require.Contains(t, xml, "&amp;")
 }
 
 func TestToPromptXMLDisableModelInvocation(t *testing.T) {
@@ -460,10 +456,6 @@ func TestDiscoverBuiltin(t *testing.T) {
 	}
 	require.True(t, foundGitCommit, "git-commit builtin skill not found")
 
-	// 回归：vision-bridge 已删除（主模型支持图片时 base64 内联；纯文本主模型由
-	// 服务端直调多模态模型识别、描述注入 <system_info>，不再需要 skill，且
-	// vision 子命令已不存在）。
-	// 若有人恢复该 skill，此测试报警——它的描述会诱导主模型执行不存在的命令。
 	for _, s := range discovered {
 		if s.Name == "vision-bridge" {
 			t.Errorf("vision-bridge skill must not exist (deleted; see attachment_ingest.go)")

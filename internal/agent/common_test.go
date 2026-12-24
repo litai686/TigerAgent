@@ -25,7 +25,6 @@ import (
 	_ "github.com/joho/godotenv/autoload"
 )
 
-// fakeEnv is an environment for testing.
 type fakeEnv struct {
 	workingDir  string
 	sessions    session.Service
@@ -63,7 +62,7 @@ func testEnv(t *testing.T) fakeEnv {
 
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
-	messages := message.NewService(q)
+	messages := message.NewService(q, message.WithDB(conn))
 
 	permissions := permission.NewPermissionService(workingDir, true, []string{})
 	history := history.NewService(q, conn)
@@ -85,10 +84,6 @@ func testEnv(t *testing.T) fakeEnv {
 	}
 }
 
-// testSessionAgent wires a scripted model (an llm.ModelRunner fake or a real
-// *llm.Client) directly as Model.Client, so the same native agent loop used in
-// production is exercised in tests without a fantasy.LanguageModel adapter.
-
 func testSessionAgent(env fakeEnv, large, small llm.ModelRunner, systemPrompt string, tools ...fantasy.AgentTool) SessionAgent {
 	_ = small
 	model := Model{
@@ -98,11 +93,6 @@ func testSessionAgent(env fakeEnv, large, small llm.ModelRunner, systemPrompt st
 			DefaultMaxTokens: 10000,
 		},
 	}
-	// Narrative-stop retry is a recovery mechanism for local/small models that
-	// "narrate and stop" instead of acting on a task. The test mocks here
-	// return a plain text-only stop, which would trip the retry and pollute
-	// cancel/queue/run-complete semantics tests with extra assistant turns, so
-	// disable it for every agent built on testSessionAgent.
 	agent := NewSessionAgent(SessionAgentOptions{
 		Model:                     model,
 		SystemPrompt:              systemPrompt,
@@ -156,7 +146,6 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small llm.ModelRunner) (Ses
 		return nil, err
 	}
 
-	// Get the model name for the bash tool
 	modelName := modelID
 	if model := cfg.Config().GetModel(provider, modelID); model != nil {
 		modelName = model.Name
@@ -179,8 +168,6 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small llm.ModelRunner) (Ses
 	return testSessionAgent(env, large, small, systemPrompt, allTools...), nil
 }
 
-// createSimpleGoProject creates a simple Go project structure in the given directory.
-// It creates a go.mod file and a main.go file with a basic hello world program.
 func createSimpleGoProject(t *testing.T, dir string) {
 	goMod := `module example.com/testproject
 

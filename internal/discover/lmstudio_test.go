@@ -18,8 +18,6 @@ func TestLmstudioEnricher(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			require.Equal(t, "/api/v1/models", r.URL.Path)
 			w.Header().Set("Content-Type", "application/json")
-			// Raw JSON matching LM Studio's real /api/v1/models wire
-			// format: array under "models", not "data".
 			_, _ = w.Write([]byte(`{
 				"models": [
 					{

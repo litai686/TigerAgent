@@ -1,18 +1,7 @@
 package proto
 
-// Session represents a session in the proto layer.
-//
-// IsBusy is computed on read (it is not persisted with the session) and
-// reflects whether an agent run is currently in flight for this session.
-// It is populated by REST handlers in internal/server/proto.go from the
-// workspace's AgentCoordinator. The Session SSE event path does not set
-// it, since SSE consumers can compute presence from other agent signals.
-//
-// AttachedClients counts the number of clients currently viewing this
-// session — i.e. entries in the workspace's clients map whose
-// currentSessionID equals this session's ID and which have at least one
-// live SSE stream. Hold-only clients (streams == 0) do not contribute.
-// Like IsBusy, it is computed on read by REST handlers.
+import "github.com/tigerAgent/tigerAgent/internal/session"
+
 type Session struct {
 	ID               string  `json:"id"`
 	ParentSessionID  string  `json:"parent_session_id"`
@@ -30,9 +19,72 @@ type Session struct {
 	AttachedClients  int     `json:"attached_clients"`
 }
 
-// Todo represents a single todo entry on a session in the proto layer.
 type Todo struct {
 	Content    string `json:"content"`
 	Status     string `json:"status"`
 	ActiveForm string `json:"active_form"`
+}
+
+func SessionToProto(s session.Session) Session {
+	return Session{
+		ID:               s.ID,
+		ParentSessionID:  s.ParentSessionID,
+		Title:            s.Title,
+		SummaryMessageID: s.SummaryMessageID,
+		MessageCount:     s.MessageCount,
+		PromptTokens:     s.PromptTokens,
+		CompletionTokens: s.CompletionTokens,
+		ContextTokens:    s.ContextTokens,
+		Cost:             s.Cost,
+		Todos:            TodosToProto(s.Todos),
+		CreatedAt:        s.CreatedAt,
+		UpdatedAt:        s.UpdatedAt,
+	}
+}
+
+func SessionFromProto(p Session) session.Session {
+	return session.Session{
+		ID:               p.ID,
+		ParentSessionID:  p.ParentSessionID,
+		Title:            p.Title,
+		MessageCount:     p.MessageCount,
+		PromptTokens:     p.PromptTokens,
+		CompletionTokens: p.CompletionTokens,
+		ContextTokens:    p.ContextTokens,
+		SummaryMessageID: p.SummaryMessageID,
+		Cost:             p.Cost,
+		Todos:            TodosFromProto(p.Todos),
+		CreatedAt:        p.CreatedAt,
+		UpdatedAt:        p.UpdatedAt,
+	}
+}
+
+func TodosToProto(todos []session.Todo) []Todo {
+	if len(todos) == 0 {
+		return nil
+	}
+	out := make([]Todo, len(todos))
+	for i, t := range todos {
+		out[i] = Todo{
+			Content:    t.Content,
+			Status:     string(t.Status),
+			ActiveForm: t.ActiveForm,
+		}
+	}
+	return out
+}
+
+func TodosFromProto(todos []Todo) []session.Todo {
+	if len(todos) == 0 {
+		return nil
+	}
+	out := make([]session.Todo, len(todos))
+	for i, t := range todos {
+		out[i] = session.Todo{
+			Content:    t.Content,
+			Status:     session.TodoStatus(t.Status),
+			ActiveForm: t.ActiveForm,
+		}
+	}
+	return out
 }

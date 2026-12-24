@@ -66,9 +66,6 @@ func writeHTML(w http.ResponseWriter, body string) {
 	_, _ = w.Write([]byte(body))
 }
 
-// stubBing points all search endpoints at a local server and returns a
-// searcher with pacing disabled so tests stay fast. Tests using it must not
-// run in parallel: the endpoint variables are package-level.
 func stubBing(t *testing.T, html, rss http.HandlerFunc) *bingSearcher {
 	t.Helper()
 
@@ -177,8 +174,6 @@ func TestBingSearcherCooldownSkipsHTML(t *testing.T) {
 		writeHTML(w, bingChallengePage())
 	}, func(w http.ResponseWriter, r *http.Request) {
 		if rssHits.Add(1) == 1 {
-			// The first RSS attempt is blocked too, pushing both
-			// endpoints into the failure path.
 			writeHTML(w, bingChallengePage())
 			return
 		}
@@ -189,8 +184,6 @@ func TestBingSearcherCooldownSkipsHTML(t *testing.T) {
 	require.ErrorIs(t, err, errBingBlocked)
 	require.EqualValues(t, 1, htmlHits.Load())
 
-	// While cooling down, the HTML endpoint must be skipped entirely and the
-	// RSS fallback serves the results.
 	results, err := searcher.search(context.Background(), "second-query", 10)
 	require.NoError(t, err)
 	require.Len(t, results, 2)
@@ -234,13 +227,11 @@ func TestSearchCacheExpiryAndEviction(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, got, 1)
 
-	// Expired entries are misses.
 	expired := newSearchCache(-time.Second, 2)
 	expired.put("b", []SearchResult{{Position: 2}})
 	_, ok = expired.get("b")
 	require.False(t, ok)
 
-	// Oldest entries are evicted once the cap is exceeded.
 	cache.put("b", []SearchResult{{Position: 2}})
 	cache.put("c", []SearchResult{{Position: 3}})
 	_, ok = cache.get("a")
@@ -268,7 +259,6 @@ func TestRetryAfterSeconds(t *testing.T) {
 	require.Equal(t, 3*time.Second, retryAfterSeconds(&http.Response{Header: http.Header{"Retry-After": []string{"3"}}}))
 	require.Zero(t, retryAfterSeconds(&http.Response{Header: http.Header{"Retry-After": []string{"soon"}}}))
 
-	// HTTP-date form: parsed relative to now.
 	future := time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat)
 	got := retryAfterSeconds(&http.Response{Header: http.Header{"Retry-After": []string{future}}})
 	require.Greater(t, got, time.Minute)
@@ -277,8 +267,6 @@ func TestRetryAfterSeconds(t *testing.T) {
 	require.Zero(t, retryAfterSeconds(&http.Response{Header: http.Header{}}))
 }
 
-// TestBingSearcherApplyHeaders pins the browser identity to one profile and
-// keeps Sec-Fetch-Site consistent with the Referer header.
 func TestBingSearcherApplyHeaders(t *testing.T) {
 	searcher := newBingSearcher(nil)
 	searcher.profile = browserProfiles[0]
@@ -292,7 +280,6 @@ func TestBingSearcherApplyHeaders(t *testing.T) {
 	require.Equal(t, browserProfiles[0].secCHPlatform, searchReq.Header.Get("Sec-CH-UA-Platform"))
 	require.Equal(t, "same-origin", searchReq.Header.Get("Sec-Fetch-Site"))
 	require.Equal(t, bingHomeURL, searchReq.Header.Get("Referer"))
-	// Compression is negotiated by the transport, not pinned to identity.
 	require.Empty(t, searchReq.Header.Get("Accept-Encoding"))
 
 	homeReq, err := http.NewRequest(http.MethodGet, bingHomeURL, nil)
@@ -302,10 +289,6 @@ func TestBingSearcherApplyHeaders(t *testing.T) {
 	require.Empty(t, homeReq.Header.Get("Referer"))
 }
 
-// TestBingSearcherLive exercises the real Bing endpoints. It is opt-in
-// because it depends on the network and on Bing's mood:
-//
-//	ADM_LIVE_SEARCH=1 go test ./internal/agent/tools/ -run TestBingSearcherLive -v
 func TestBingSearcherLive(t *testing.T) {
 	if os.Getenv("ADM_LIVE_SEARCH") != "1" {
 		t.Skip("set ADM_LIVE_SEARCH=1 to run the live search test")

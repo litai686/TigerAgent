@@ -1,6 +1,3 @@
-// Package backend provides transport-agnostic operations for managing
-// workspaces, sessions, agents, permissions, and events. It is consumed
-// by protocol-specific layers such as HTTP (server) and ACP.
 package backend
 
 import (
@@ -121,7 +118,13 @@ type Backend struct {
 	// to an empty workspace map, or a workspace that is being born could
 	// be killed by an idle shutdown it has not yet appeared in.
 	pending int
-	mu      sync.Mutex
+	// leases holds clientID -> lease expiry. A desktop client keeps a
+	// short lease alive so the server stays resident (and /v1/settings is
+	// always available) even when no workspace is open. The idle-shutdown
+	// check requires an empty lease table as well.
+	leases           map[string]time.Time
+	leaseCleanupOnce sync.Once
+	mu               sync.Mutex
 
 	cfg         *config.ConfigStore
 	ctx         context.Context
@@ -171,8 +174,6 @@ type clientState struct {
 	released         bool
 }
 
-// Workspace represents a running [app.App] workspace with its
-// associated resources and state.
 type Workspace struct {
 	*app.App
 	ID     string
@@ -181,48 +182,23 @@ type Workspace struct {
 	Env    []string
 	Skills *skills.Manager
 
-	// resolvedPath is the path used as the dedup key in
-	// Backend.pathIndex. It is filepath.EvalSymlinks(filepath.Abs(Path))
-	// with fallback to the cleaned absolute path.
 	resolvedPath string
 
-	// ctx is the workspace-scoped run context. It is derived from
-	// the backend context in CreateWorkspace and lives for the
-	// lifetime of the workspace; cancel tears it down. Agent runs
-	// dispatched on behalf of this workspace are bound to ctx so
-	// their lifetime is owned by the workspace, not by any single
-	// client's HTTP request.
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// runMu guards closing and gates dispatch of new agent runs.
-	// closing is set by Shutdown so no new runs are accepted once
-	// teardown has begun. runWG tracks dispatched agent goroutines
-	// so Shutdown can wait for them to return before app cleanup.
 	runMu   sync.Mutex
 	closing bool
 	runWG   sync.WaitGroup
 
-	// agentInitMu serialises InitAgent. The desktop fires /agent/init on
-	// page mount and again from the send retry path, so two concurrent
-	// builds are possible; both would open rail3.db and spawn sub-agents.
 	agentInitMu sync.Mutex
 
-	// clientsMu guards clients. It is held only briefly (no IO).
 	clientsMu sync.Mutex
-	// clients tracks each client's claim on this workspace. Refcount
-	// is a derived value: len(clients).
-	clients map[string]*clientState
+	clients   map[string]*clientState
 
-	// shutdownFn is the function invoked by [Backend.teardown] to
-	// release the workspace's underlying resources. It defaults to the
-	// embedded [app.App.Shutdown]; tests may override it to avoid
-	// driving a full [app.App] through shutdown.
 	shutdownFn func()
 }
 
-// invokeShutdown calls the workspace shutdown hook if set, falling
-// back to the workspace [Workspace.Shutdown] wrapper when not.
 func (w *Workspace) invokeShutdown() {
 	if w.shutdownFn != nil {
 		w.shutdownFn()
@@ -273,6 +249,7 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 		workspaces:     csync.NewMap[string, *Workspace](),
 		pathIndex:      make(map[string]string),
 		retired:        make(map[string]struct{}),
+		leases:         make(map[string]time.Time),
 		cfg:            cfg,
 		ctx:            ctx,
 		shutdownFn:     shutdownFn,
@@ -335,7 +312,6 @@ func boolFromEnv(name string, def bool) bool {
 	return def
 }
 
-// GetWorkspace retrieves a workspace by ID.
 func (b *Backend) GetWorkspace(id string) (*Workspace, error) {
 	ws, ok := b.workspaces.Get(id)
 	if !ok {
@@ -344,7 +320,6 @@ func (b *Backend) GetWorkspace(id string) (*Workspace, error) {
 	return ws, nil
 }
 
-// ListWorkspaces returns all running workspaces.
 func (b *Backend) ListWorkspaces() []proto.Workspace {
 	workspaces := []proto.Workspace{}
 	for _, ws := range b.workspaces.Seq2() {
@@ -353,20 +328,10 @@ func (b *Backend) ListWorkspaces() []proto.Workspace {
 	return workspaces
 }
 
-// CreateWorkspace initializes a new workspace from the given
-// parameters, or returns an existing workspace if one already exists at
-// the same resolved path (first-wins semantics).
-//
-// args.ClientID must be a valid UUID identifying the calling client;
-// the resulting workspace registers a creation hold on behalf of that
-// client which is released either by the first SSE attach (which
-// converts it into a stream claim) or by the grace window expiring.
 func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Workspace, error) {
 	if args.Path == "" {
 		return nil, proto.Workspace{}, ErrPathRequired
 	}
-	// Workspace creation is on the desktop's "switch working directory"
-	// critical path; the timing logs make its slow phases visible.
 	createStart := time.Now()
 	clientID, err := validateClientID(args.ClientID)
 	if err != nil {
@@ -385,47 +350,20 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	}
 	if existingID, ok := b.pathIndex[key]; ok {
 		if ws, found := b.workspaces.Get(existingID); found {
-			// Hold b.mu while registering: teardown also
-			// acquires b.mu before tearing the workspace
-			// down, so this guarantees the workspace we
-			// return cannot be torn out from under us
-			// between lookup and registerClient. Lock order
-			// here is b.mu -> ws.clientsMu.
 			logFirstWinsMismatch(ws, args)
 			b.registerClient(ws, clientID)
 			b.mu.Unlock()
 			return ws, workspaceToProto(ws), nil
 		}
-		// pathIndex referenced a workspace that has since been
-		// removed; clean the stale entry and fall through.
 		delete(b.pathIndex, key)
 	}
-	// Commit to the slow creation path. Mark this create as pending
-	// while mu is still held so a teardown that runs during the
-	// unlocked init below cannot observe an empty backend and shut the
-	// server down. The deferred decrement runs after the workspace has
-	// been registered (or the create has failed), keeping the invariant
-	// that pending only drops once the workspace is visible in the map.
 	b.pending++
 	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()
 		b.pending--
-		// If this create ended up registering nothing (it failed, or
-		// deduped onto an existing workspace that has since gone) and
-		// it was holding the last teardown back, the server may now be
-		// idle with no pending work. Shut it down here so a failed
-		// create racing the last teardown does not leak an empty
-		// server that a plain teardown already declined to reap.
-		shutdownNow := b.shutdownFn != nil && b.autoExitOnIdle && b.workspaces.Len() == 0 && b.pending == 0
-		if shutdownNow {
-			b.closing = true
-		}
 		b.mu.Unlock()
-		if shutdownNow {
-			slog.Info("No workspaces remain after create settled, shutting down server...")
-			b.shutdownFn()
-		}
+		b.maybeShutdownIfNoWorkspacesAndNoLeases()
 	}()
 
 	id := uuid.New().String()
@@ -443,10 +381,6 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		return nil, proto.Workspace{}, fmt.Errorf("failed to connect to database: %w", err)
 	}
 
-	// Discover skills once per workspace, before app.New. The backend
-	// hosts multiple workspaces concurrently, so the manager is
-	// constructed WITHOUT WithGlobalMirror to prevent last-writer-wins
-	// cross-talk between workspaces.
 	discoveryCfg := skillsDiscoveryConfig(cfg)
 	allSkills, activeSkills, skillStates := skills.DiscoverFromConfig(discoveryCfg)
 	skillsMgr := skills.NewManager(
@@ -476,10 +410,6 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	}
 
 	b.mu.Lock()
-	// Re-check admission: the client may have retired while the slow
-	// init above ran with b.mu released, and registering a claim for a
-	// client that has already announced its exit would strand the
-	// workspace.
 	if err := b.admitLocked(clientID); err != nil {
 		b.mu.Unlock()
 		if ws.Cfg != nil {
@@ -488,13 +418,8 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		ws.invokeShutdown()
 		return nil, proto.Workspace{}, err
 	}
-	// Re-check the index under the lock: a concurrent caller may have
-	// won the race between the initial unlock and here.
 	if existingID, ok := b.pathIndex[key]; ok {
 		if existing, found := b.workspaces.Get(existingID); found {
-			// Register under b.mu so teardown cannot run
-			// between lookup and registerClient. Lock order
-			// is b.mu -> ws.clientsMu.
 			logFirstWinsMismatch(existing, args)
 			b.registerClient(existing, clientID)
 			b.mu.Unlock()
@@ -505,9 +430,6 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	}
 	b.workspaces.Set(id, ws)
 	b.pathIndex[key] = id
-	// Register the originating client's hold while still holding
-	// b.mu so the workspace is observable with its claim from the
-	// moment it appears in the index.
 	b.registerClient(ws, clientID)
 	b.mu.Unlock()
 
@@ -525,8 +447,6 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	return ws, workspaceToProto(ws), nil
 }
 
-// skillsDiscoveryConfig adapts a *config.ConfigStore to the
-// skills.DiscoveryConfig that DiscoverFromConfig consumes.
 func skillsDiscoveryConfig(cfg *config.ConfigStore) skills.DiscoveryConfig {
 	opts := cfg.Config().Options
 	var paths, disabled []string
@@ -546,8 +466,6 @@ func skillsDiscoveryConfig(cfg *config.ConfigStore) skills.DiscoveryConfig {
 	}
 }
 
-// skillStatesToProto converts internal skill discovery states into the
-// wire format.
 func skillStatesToProto(states []*skills.SkillState) []proto.SkillState {
 	if len(states) == 0 {
 		return nil
@@ -567,17 +485,6 @@ func skillStatesToProto(states []*skills.SkillState) []proto.SkillState {
 	return out
 }
 
-// AttachClient registers a new SSE stream for the given client on the
-// workspace. The stream's deferred cleanup must call DetachClient with
-// the same arguments to release the claim.
-//
-// The lookup and the clients-map mutation are performed under
-// [Backend.mu] so that AttachClient cannot race with [Backend.teardown]:
-// teardown also holds [Backend.mu] while removing the workspace from
-// b.workspaces, so once AttachClient observes the workspace and takes
-// ws.clientsMu (under b.mu), no concurrent teardown can succeed without
-// re-checking the (now non-empty) clients map. Lock order is the
-// canonical b.mu -> ws.clientsMu.
 func (b *Backend) AttachClient(workspaceID, clientID string) error {
 	if _, err := validateClientID(clientID); err != nil {
 		return err
@@ -594,9 +501,6 @@ func (b *Backend) AttachClient(workspaceID, clientID string) error {
 	defer ws.clientsMu.Unlock()
 	cs, ok := ws.clients[clientID]
 	if !ok {
-		// Defensive: SSE attach without a prior CreateWorkspace by
-		// this client still installs a stream claim so the stream
-		// stays alive for its duration.
 		ws.clients[clientID] = &clientState{streams: 1}
 		return nil
 	}
@@ -608,12 +512,6 @@ func (b *Backend) AttachClient(workspaceID, clientID string) error {
 	return nil
 }
 
-// DetachClient releases one SSE stream's hold on the workspace. When the
-// client has no streams left and no pending creation hold, its claim
-// either enters the detach grace — giving a reconnecting client time to
-// re-attach — or, if the grace is disabled or the client already released
-// its claim, is removed, tearing the workspace down once the refcount
-// hits zero.
 func (b *Backend) DetachClient(workspaceID, clientID string) {
 	ws, ok := b.workspaces.Get(workspaceID)
 	if !ok {
@@ -622,29 +520,16 @@ func (b *Backend) DetachClient(workspaceID, clientID string) {
 	b.detachStream(ws, clientID)
 }
 
-// admitLocked reports whether clientID may still take a claim on this
-// server. It must be called with b.mu held, which is what makes the
-// answer atomic with respect to the shutdown latch and to RetireClient.
 func (b *Backend) admitLocked(clientID string) error {
-	if b.closing {
-		return ErrServerShuttingDown
-	}
 	if _, ok := b.retired[clientID]; ok {
 		return ErrClientRetired
+	}
+	if b.closing {
+		return ErrServerShuttingDown
 	}
 	return nil
 }
 
-// RetireClient records that a client has exited and releases every claim it
-// holds, across every workspace. It is the authoritative "this client is
-// gone" signal, and the reason a client never has to guess whether a create
-// whose response it lost left a workspace behind: either the create landed
-// first and this call releases its claim, or it arrives later and is
-// refused, registering nothing.
-//
-// Idempotent. Lock order is the canonical b.mu -> ws.clientsMu; teardowns
-// for workspaces the client was last on run after b.mu is released and
-// re-check under both locks.
 func (b *Backend) RetireClient(clientID string) error {
 	if _, err := validateClientID(clientID); err != nil {
 		return err
@@ -655,6 +540,7 @@ func (b *Backend) RetireClient(clientID string) error {
 		b.retired = make(map[string]struct{})
 	}
 	b.retired[clientID] = struct{}{}
+	delete(b.leases, clientID)
 	var orphaned []*Workspace
 	for _, ws := range b.workspaces.Seq2() {
 		ws.clientsMu.Lock()
@@ -674,12 +560,10 @@ func (b *Backend) RetireClient(clientID string) error {
 	for _, ws := range orphaned {
 		b.teardown(ws)
 	}
+	b.maybeShutdownIfNoWorkspacesAndNoLeases()
 	return nil
 }
 
-// releaseHold releases the creation hold for a client, if any. Active
-// stream claims are unaffected. Idempotent: returns nil if the
-// workspace or the client's hold no longer exist.
 func (b *Backend) releaseHold(workspaceID, clientID string) error {
 	if _, err := validateClientID(clientID); err != nil {
 		return err
@@ -692,22 +576,12 @@ func (b *Backend) releaseHold(workspaceID, clientID string) error {
 	return nil
 }
 
-// registerClient installs (idempotently) the given client's claim on
-// the workspace and starts a grace timer if the entry is fresh.
-//
-// A duplicate create from a client whose claim is timer-held (waiting to
-// attach, or waiting out the detach grace) re-arms it for a full create
-// grace and supersedes any earlier explicit release: the client is coming
-// back. The re-arm installs a fresh clientState rather than resetting the
-// old timer, so an already-fired timer racing this call fails expireHold's
-// identity check instead of killing the new claim.
 func (b *Backend) registerClient(ws *Workspace, clientID string) {
 	ws.clientsMu.Lock()
 	defer ws.clientsMu.Unlock()
 	if old, ok := ws.clients[clientID]; ok {
 		old.released = false
 		if old.holdTimer == nil {
-			// Live streams hold the claim; nothing to re-arm.
 			return
 		}
 		old.holdTimer.Stop()
@@ -717,8 +591,6 @@ func (b *Backend) registerClient(ws *Workspace, clientID string) {
 	ws.clients[clientID] = b.newHeldClient(ws, clientID, "", b.createGrace)
 }
 
-// newHeldClient builds a clientState whose claim is held only by a timer
-// that releases it after grace. Callers must hold ws.clientsMu.
 func (b *Backend) newHeldClient(ws *Workspace, clientID, sessionID string, grace time.Duration) *clientState {
 	cs := &clientState{currentSessionID: sessionID}
 	cs.holdTimer = time.AfterFunc(grace, func() {
@@ -727,9 +599,6 @@ func (b *Backend) newHeldClient(ws *Workspace, clientID, sessionID string, grace
 	return cs
 }
 
-// expireHold is the body of the grace timer. It runs in its own
-// goroutine and races against AttachClient/releaseHold; the timer
-// stays valid only while the entry's holdTimer still points at it.
 func (b *Backend) expireHold(ws *Workspace, clientID string, timer *clientState) {
 	ws.clientsMu.Lock()
 	cs, ok := ws.clients[clientID]
@@ -762,9 +631,6 @@ func (b *Backend) releaseHoldLocked(ws *Workspace, clientID string) {
 		delete(ws.clients, clientID)
 		teardown = len(ws.clients) == 0
 	} else {
-		// The client gave up its claim while streams are still open, which
-		// is what a clean exit looks like. Remember it so the final detach
-		// skips the reconnect grace.
 		cs.released = true
 	}
 	ws.clientsMu.Unlock()
@@ -790,10 +656,6 @@ func (b *Backend) detachStream(ws *Workspace, clientID string) {
 	teardown := false
 	if cs.streams == 0 && cs.holdTimer == nil {
 		if grace > 0 && !cs.released {
-			// The stream dropped without the client releasing its claim, so
-			// treat it as an interruption rather than an exit: hold the
-			// workspace under a timer long enough for the client's
-			// reconnect to re-attach (AttachClient stops the timer).
 			cs.holdTimer = time.AfterFunc(grace, func() {
 				b.expireHold(ws, clientID, cs)
 			})
@@ -835,13 +697,6 @@ func (b *Backend) teardown(ws *Workspace) {
 		delete(b.pathIndex, ws.resolvedPath)
 	}
 	b.workspaces.Del(ws.ID)
-	// A create still working through its slow init is not yet in the
-	// workspace map, so an empty map alone must not shut the server
-	// down: the create's deferred pending-- re-checks idleness and
-	// reaps the server once it settles.
-	remaining := b.workspaces.Len()
-	idle := remaining == 0 && b.pending == 0
-	autoExit := b.autoExitOnIdle
 	b.mu.Unlock()
 
 	if ws.Cfg != nil {
@@ -849,44 +704,13 @@ func (b *Backend) teardown(ws *Workspace) {
 	}
 	ws.invokeShutdown()
 
-	if !idle {
-		return
-	}
-	if !autoExit {
-		slog.Info("Last workspace removed, server keeps running (idle auto-exit disabled)")
-		return
-	}
-	if b.shutdownFn == nil {
-		slog.Info("Last workspace removed, server keeps running (no shutdown callback)")
-		return
-	}
-	b.mu.Lock()
-	b.closing = true
-	b.mu.Unlock()
-	slog.Info("Last workspace removed, shutting down server...")
-	browser.Default().CloseAll()
-	b.shutdownFn()
+	b.maybeShutdownIfNoWorkspacesAndNoLeases()
 }
 
-// DeleteWorkspace is the public entry point used by the HTTP DELETE
-// handler. It releases the named client's creation hold; live streams
-// from the same client remain attached and continue holding the
-// workspace open until their own deferred DetachClient runs.
 func (b *Backend) DeleteWorkspace(id, clientID string) error {
 	return b.releaseHold(id, clientID)
 }
 
-// SetCurrentSession records which session the given client is
-// currently viewing within the workspace. Passing an empty sessionID
-// clears the client's current-session entry (e.g. the client has
-// returned to the landing screen).
-//
-// The client must be actually attached — i.e. its [clientState] entry
-// must exist and have at least one live stream. A bare creation hold
-// (streams == 0) is rejected with [ErrClientNotAttached]. This
-// guards against zombie writes from a client that has detached and
-// against ghost presence from a hold-only client that never opened an
-// SSE stream.
 func (b *Backend) SetCurrentSession(workspaceID, clientID, sessionID string) error {
 	if _, err := validateClientID(clientID); err != nil {
 		return err
@@ -899,21 +723,12 @@ func (b *Backend) SetCurrentSession(workspaceID, clientID, sessionID string) err
 	defer ws.clientsMu.Unlock()
 	cs, ok := ws.clients[clientID]
 	if !ok || cs.streams == 0 {
-		// No entry, or hold-only (no live stream): refuse the
-		// write. The presence record this is meant to feed
-		// should only reflect clients that can actually observe
-		// session events.
 		return ErrClientNotAttached
 	}
 	cs.currentSessionID = sessionID
 	return nil
 }
 
-// AttachedClients returns the number of clients currently viewing
-// sessionID in the given workspace. Only clients with at least one live
-// SSE stream (streams > 0) AND a matching currentSessionID are counted;
-// pure creation holds do not contribute. Returns [ErrWorkspaceNotFound]
-// if the workspace is unknown.
 func (b *Backend) AttachedClients(workspaceID, sessionID string) (int, error) {
 	ws, ok := b.workspaces.Get(workspaceID)
 	if !ok {
@@ -922,11 +737,6 @@ func (b *Backend) AttachedClients(workspaceID, sessionID string) (int, error) {
 	return ws.AttachedClientsForSession(sessionID), nil
 }
 
-// AttachedClientsForSession returns the number of clients in this
-// workspace whose currentSessionID equals sessionID and which have at
-// least one live SSE stream. Hold-only clients (streams == 0) do not
-// contribute. Acquires the workspace's [clientsMu] briefly; the
-// returned count is a point-in-time snapshot.
 func (w *Workspace) AttachedClientsForSession(sessionID string) int {
 	w.clientsMu.Lock()
 	defer w.clientsMu.Unlock()
@@ -939,7 +749,6 @@ func (w *Workspace) AttachedClientsForSession(sessionID string) int {
 	return n
 }
 
-// GetWorkspaceProto returns the proto representation of a workspace.
 func (b *Backend) GetWorkspaceProto(id string) (proto.Workspace, error) {
 	ws, err := b.GetWorkspace(id)
 	if err != nil {
@@ -948,7 +757,6 @@ func (b *Backend) GetWorkspaceProto(id string) (proto.Workspace, error) {
 	return workspaceToProto(ws), nil
 }
 
-// VersionInfo returns server version information.
 func (b *Backend) VersionInfo() proto.VersionInfo {
 	return proto.VersionInfo{
 		Version:   version.Version,
@@ -993,15 +801,6 @@ func (b *Backend) Shutdown() {
 	}
 }
 
-// ShutdownIfIdle shuts the server down only when it is hosting no
-// workspaces, reporting false when it declined because work is live.
-//
-// This is the only shutdown a client may request. A client asks in order to
-// replace a version-mismatched server, and it cannot check idleness itself
-// without a second round trip a new session can slip into. Deciding here,
-// under the lock creates and teardowns take, closes that window: the answer
-// is atomic, and granting it latches the decision so creates arriving
-// afterwards are refused.
 func (b *Backend) ActiveTurns() int {
 	active := 0
 	for _, ws := range b.workspaces.Seq2() {
@@ -1033,10 +832,6 @@ func (b *Backend) ShutdownIfIdle() bool {
 	return true
 }
 
-// resolveWorkspaceKey returns a stable canonical form of path suitable
-// for use as a dedup key. It applies filepath.Abs, then attempts
-// filepath.EvalSymlinks; because EvalSymlinks errors on non-existent
-// paths, it falls back to the cleaned absolute path in that case.
 func resolveWorkspaceKey(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -1048,8 +843,6 @@ func resolveWorkspaceKey(path string) (string, error) {
 	return abs, nil
 }
 
-// validateClientID returns the trimmed UUID string or an error if the
-// input is empty or not a valid UUID.
 func validateClientID(id string) (string, error) {
 	if id == "" {
 		return "", ErrInvalidClientID
@@ -1085,15 +878,6 @@ func workspaceToProto(ws *Workspace) proto.Workspace {
 	return out
 }
 
-// logFirstWinsMismatch emits a debug line whenever a second
-// CreateWorkspace at the same resolved path arrives with flags that
-// differ from the originating workspace. The existing workspace wins;
-// the incoming flags are silently ignored.
-//
-// The comparison is done against the incoming args as the caller sent
-// them — including empty/zero values — rather than after defaulting.
-// This means that, for example, a second caller who omits DataDir
-// while the first set one will still log the mismatch.
 func logFirstWinsMismatch(existing *Workspace, args proto.Workspace) {
 	existingCfg := existing.Cfg.Config()
 	if existingCfg.Options.Debug == args.Debug &&
@@ -1114,8 +898,6 @@ func logFirstWinsMismatch(existing *Workspace, args proto.Workspace) {
 	)
 }
 
-// stringSlicesEqual reports whether a and b contain the same strings
-// in the same order. nil and empty are treated as equal.
 func stringSlicesEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

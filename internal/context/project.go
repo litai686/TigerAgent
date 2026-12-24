@@ -8,18 +8,6 @@ import (
 	"sync"
 )
 
-// ProjectStore is the cross-session project memory tier ("Rail 0.5"): durable
-// constraints and decisions that must survive not only in-session compression
-// but SESSION BOUNDARIES. Session-level anchors (Rail 0) die with their
-// session; on a large project split across many sessions, that loses exactly
-// the low-frequency / high-stakes knowledge ("never touch module X", "we
-// chose approach Y because Z") a later session most needs. Every compaction
-// syncs its durable anchors here, and every turn of every session injects the
-// rendered block, so a decision made in session 1 still constrains session 40.
-//
-// Persistence is a single JSON file (project_memory.json) in the workspace
-// data directory, written atomically (temp + rename). A nil *ProjectStore is
-// valid and inert, so in-memory managers need no branching.
 type ProjectStore struct {
 	mu    sync.Mutex
 	path  string
@@ -52,24 +40,15 @@ func NewProjectStore(dir string) *ProjectStore {
 		store: NewAnchorStore(),
 	}
 	if data, err := os.ReadFile(p.path); err == nil {
-		// A corrupt file is treated as empty rather than fatal: project
-		// memory is an enhancement, never a startup blocker.
 		_ = p.store.FromJSON(data)
 	}
 	return p
 }
 
-// projectDurable reports whether an anchor kind is worth keeping across
-// sessions. Constraints and decisions are; goals, facts and open states are
-// session-scoped (goals change per task, facts/paths go stale quickly and
-// would flood the budget with noise).
 func projectDurable(k Kind) bool {
 	return k == KindConstraint || k == KindDecision
 }
 
-// Sync merges the durable subset of anchors into the project memory, trims to
-// budget, and persists the result atomically. Nil-safe. Callers treat errors
-// as best-effort: a failed persist must never break a summarization step.
 func (p *ProjectStore) Sync(anchors []Anchor) error {
 	if p == nil {
 		return nil
@@ -161,11 +140,8 @@ func (p *ProjectStore) persistLocked() error {
 	return nil
 }
 
-// projectMemoryHeader labels the injected block; distinct from anchorHeader
-// so ParseAnchorsFromText (session-level resume) never re-ingests it.
 const projectMemoryHeader = "## Project Memory (cross-session, durable)"
 
-// Render returns the injectable project-memory block, or "" when empty.
 func (p *ProjectStore) Render() string {
 	if p == nil {
 		return ""
@@ -186,7 +162,6 @@ func (p *ProjectStore) Render() string {
 	return sb.String()
 }
 
-// Len returns the number of stored project anchors. Nil-safe.
 func (p *ProjectStore) Len() int {
 	if p == nil {
 		return 0
@@ -196,8 +171,6 @@ func (p *ProjectStore) Len() int {
 	return p.store.Len()
 }
 
-// sortedForRender orders anchors kind-then-key, matching renderAnchors so the
-// block is byte-stable across runs (prompt-cache friendly).
 func sortedForRender(all []Anchor) []Anchor {
 	out := make([]Anchor, len(all))
 	copy(out, all)

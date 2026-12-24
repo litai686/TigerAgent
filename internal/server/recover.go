@@ -8,11 +8,6 @@ import (
 	admlog "github.com/tigerAgent/tigerAgent/internal/log"
 )
 
-// recoverHandler wraps the next handler in a panic-recovery middleware.
-// If a handler panics, the panic is logged with a stack trace and a 500
-// JSON error is written to the client (when no response has been started
-// yet). Without this, a panicking handler closes the connection silently
-// and surfaces as an opaque EOF on the client side.
 func (s *Server) recoverHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rrw := &recoverResponseWriter{ResponseWriter: w}
@@ -21,8 +16,6 @@ func (s *Server) recoverHandler(next http.Handler) http.Handler {
 			if rec == nil {
 				return
 			}
-			// http.ErrAbortHandler is the documented way to abort a
-			// handler without logging; preserve that contract.
 			if rec == http.ErrAbortHandler {
 				panic(rec)
 			}
@@ -35,8 +28,6 @@ func (s *Server) recoverHandler(next http.Handler) http.Handler {
 	})
 }
 
-// recoverResponseWriter tracks whether the response has been started so
-// the recovery middleware knows if it can still write a 500 error.
 type recoverResponseWriter struct {
 	http.ResponseWriter
 	wroteHeader bool

@@ -7,16 +7,6 @@ import (
 	"path/filepath"
 )
 
-// defaultLocalConfigJSON is the default model selection written to the global
-// config file on first launch when no config exists yet. It points at the
-// built-in pool provider; no local OpenAI-compatible server is assumed.
-const defaultLocalConfigJSON = `{
-  "model": {
-    "provider": "tigerAgent",
-    "model": "adm-models"
-  }
-}`
-
 // EnsureDefaultConfig writes the default built-in-model configuration to the global
 // config path (see GlobalConfig) the first time tigerAgent launches, i.e. when no
 // config file exists there yet. It is safe to call on every launch: it is a
@@ -34,7 +24,16 @@ func EnsureDefaultConfig() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(defaultLocalConfigJSON), 0o644); err != nil {
+	data, err := encodeConfigRoot(map[string]any{
+		"model": map[string]any{
+			"provider": "tigerAgent",
+			"model":    builtinVisionModel,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to encode default config: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("failed to write default config %s: %w", path, err)
 	}
 	slog.Info("Created default built-in-model config", "path", path)

@@ -7,8 +7,6 @@ import (
 	"syscall"
 )
 
-// Owner retrieves the user ID of the owner of the file or directory at the
-// specified path.
 func Owner(path string) (int, error) {
 	info, err := os.Stat(path)
 	if err != nil {

@@ -163,9 +163,6 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Build a server-side request with the tool's concrete
-			// params type, marshal to JSON (the wire path), then
-			// decode back through proto.PermissionRequest.
 			outbound := proto.PermissionRequest{
 				ID:         "perm-1",
 				SessionID:  "sess-1",

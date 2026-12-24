@@ -10,21 +10,15 @@ func init() {
 	RegisterEnricher("llamacpp", &llamacppEnricher{})
 }
 
-// llamacppModelsResponse mirrors the response from llama-server's
-// GET /v1/models endpoint. Unlike the standard OpenAI listing,
-// llama-server embeds a meta block with model architecture details.
 type llamacppModelsResponse struct {
 	Data []llamacppModelEntry `json:"data"`
 }
 
-// llamacppModelEntry is a single entry from /v1/models.
 type llamacppModelEntry struct {
 	ID   string       `json:"id"`
 	Meta llamacppMeta `json:"meta"`
 }
 
-// llamacppMeta holds per-model architecture metadata exposed by
-// llama-server in the /v1/models response.
 type llamacppMeta struct {
 	NCtx      int64 `json:"n_ctx"`
 	NCtxTrain int64 `json:"n_ctx_train"`
@@ -32,10 +26,6 @@ type llamacppMeta struct {
 	Size      int64 `json:"size"`
 }
 
-// llamacppEnricher fetches model metadata from llama-server's
-// /v1/models endpoint and populates context window on discovered
-// models. It prefers n_ctx (the configured runtime context) and
-// falls back to n_ctx_train (the model's trained maximum).
 type llamacppEnricher struct{}
 
 func (e *llamacppEnricher) EnrichModels(ctx context.Context, cfg Config, resolver Resolver, models []Model) ([]Model, error) {
@@ -54,7 +44,6 @@ func (e *llamacppEnricher) EnrichModels(ctx context.Context, cfg Config, resolve
 		return models, nil
 	}
 
-	// Index by ID for O(1) lookup.
 	metaByID := make(map[string]llamacppMeta, len(modelsResp.Data))
 	for _, m := range modelsResp.Data {
 		metaByID[m.ID] = m.Meta
@@ -66,8 +55,6 @@ func (e *llamacppEnricher) EnrichModels(ctx context.Context, cfg Config, resolve
 			continue
 		}
 
-		// Context window: prefer configured n_ctx, fall back to
-		// the model's trained maximum.
 		if models[i].ContextWindow == 0 {
 			if meta.NCtx > 0 {
 				models[i].ContextWindow = meta.NCtx

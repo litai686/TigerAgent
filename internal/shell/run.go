@@ -92,20 +92,13 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 	return runner.Run(ctx, line)
 }
 
-// CaptureResult holds the combined output and exit code from a
-// captured shell execution.
 type CaptureResult struct {
 	Output   string
 	ExitCode int
 }
 
-// PersistFunc is a callback that persists a shell command result.
-// Used by RunAndPersist to decouple execution from storage.
 type PersistFunc func(command, output string, exitCode int) error
 
-// RunAndPersist executes a shell command via PTY and optionally
-// persists the result through the provided callback. This unifies
-// the run-and-save pattern used by both AppWorkspace and Backend.
 func RunAndPersist(ctx context.Context, opts RunOptions, persist PersistFunc) (CaptureResult, error) {
 	result, err := RunAndCapturePTY(ctx, opts)
 	if err != nil {
@@ -121,9 +114,6 @@ func RunAndPersist(ctx context.Context, opts RunOptions, persist PersistFunc) (C
 	return result, nil
 }
 
-// RunAndCapture executes a shell command and returns its combined
-// stdout/stderr output along with the exit code. It inherits the
-// current process environment when opts.Env is nil.
 func RunAndCapture(ctx context.Context, opts RunOptions) (CaptureResult, error) {
 	if opts.Env == nil {
 		opts.Env = os.Environ()
@@ -154,24 +144,12 @@ func RunAndCapture(ctx context.Context, opts RunOptions) (CaptureResult, error) 
 	}, nil
 }
 
-// ptyColorEnvVars force color output for programs running inside a
-// PTY. These are only applied in RunAndCapturePTY, not in the plain
-// Run/RunAndCapture paths where ANSI codes would be noise.
 var ptyColorEnvVars = []string{
 	"COLORTERM=truecolor",
 	"CLICOLOR_FORCE=1",
 	"FORCE_COLOR=1",
 }
 
-// RunAndCapturePTY executes a shell command through the mvdan.cc/sh
-// interpreter with color-forcing environment variables set. Programs
-// that respect FORCE_COLOR or CLICOLOR_FORCE (git, cargo, npm, eza,
-// bat, ripgrep, etc.) will emit ANSI color sequences even without a
-// real PTY. This approach is fully cross-platform — no /bin/sh or
-// unix PTY required.
-//
-// The name is preserved for API compatibility; the PTY path has been
-// replaced by the portable interpreter + env-var approach.
 func RunAndCapturePTY(ctx context.Context, opts RunOptions) (CaptureResult, error) {
 	if opts.Env == nil {
 		opts.Env = os.Environ()
@@ -231,11 +209,7 @@ var nonInteractiveEnvVars = []string{
 	"PAGER=cat",
 }
 
-// withNonInteractiveEnv returns env with nonInteractiveEnvVars forced in,
-// replacing any existing values for those keys. The returned slice is a
-// new allocation safe to use concurrently with the input.
 func withNonInteractiveEnv(env []string) []string {
-	// Build a set of override keys for fast lookup.
 	overrideKeys := make(map[string]bool, len(nonInteractiveEnvVars))
 	for _, kv := range nonInteractiveEnvVars {
 		if key, _, ok := strings.Cut(kv, "="); ok {
@@ -243,7 +217,6 @@ func withNonInteractiveEnv(env []string) []string {
 		}
 	}
 
-	// Copy env, filtering out any keys we will override.
 	result := make([]string, 0, len(env)+len(nonInteractiveEnvVars))
 	for _, e := range env {
 		if key, _, ok := strings.Cut(e, "="); ok && overrideKeys[key] {
@@ -255,21 +228,12 @@ func withNonInteractiveEnv(env []string) []string {
 	return append(result, nonInteractiveEnvVars...)
 }
 
-// herdrEnvVars are the environment variables herdr injects into panes
-// so agents can report state over its Unix socket API. Subprocesses
-// must not inherit these: a child process that calls herdr.Init()
-// would attach to the parent's pane and, on exit, release its agent
-// authority — making the status vanish. Stripping them here closes
-// that gap for every command the bash tool runs.
 var herdrEnvVars = []string{
 	"HERDR_ENV",
 	"HERDR_SOCKET_PATH",
 	"HERDR_PANE_ID",
 }
 
-// withoutHerdrEnv returns env with all HERDR_* variables removed.
-// The returned slice is a new allocation safe to use concurrently
-// with the input.
 func withoutHerdrEnv(env []string) []string {
 	strip := make(map[string]bool, len(herdrEnvVars))
 	for _, k := range herdrEnvVars {
@@ -287,23 +251,49 @@ func withoutHerdrEnv(env []string) []string {
 
 // standardHandlers returns the exec-handler middleware chain used by both
 // [Run] and [Shell]. Order matters:
-//  1. builtins first (so tigerAgent's in-process jq wins over any PATH binary);
-//  2. script dispatch (shebang / binary / shell-source for path-prefixed
+//  1. panic recovery (outermost) so a handler panic in any goroutine becomes
+//     a command error instead of killing the process;
+//  2. builtins first (so tigerAgent's in-process jq wins over any PATH binary);
+//  3. script dispatch (shebang / binary / shell-source for path-prefixed
 //     argv[0], no-op for bare commands) — runs before the block list so
 //     that deny rules see the already-resolved argv of anything the
 //     script exec's rather than the outer path-prefixed wrapper;
-//  3. block list;
-//  4. optional Go coreutils (only when useGoCoreUtils is on).
+//  4. block list;
+//  5. optional Go coreutils (only when useGoCoreUtils is on); find is handled
+//     in-process to support -maxdepth/-mindepth and xargs gets its argv
+//     normalized first because u-root's flag parser mishandles attached -n
+//     values.
 func standardHandlers(blockFuncs []BlockFunc) []func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	handlers := []func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc{
+		recoverHandler(),
 		builtinHandler(),
 		scriptDispatchHandler(blockFuncs),
 		blockHandler(blockFuncs),
 	}
 	if useGoCoreUtils {
-		handlers = append(handlers, coreutils.ExecHandler)
+		handlers = append(handlers, findHandler(), xargsHandler(), coreutils.ExecHandler)
 	}
 	return handlers
+}
+
+// recoverHandler turns a panic raised inside the exec handler chain into a
+// normal command error. The interpreter runs each side of a pipeline in its
+// own goroutine, and recover only works in the goroutine that panicked, so
+// the deferred recovers in [Run] and [Shell.execCommon] cannot see a panic
+// from a pipeline stage. Without this guard one bad handler (e.g. an
+// in-process coreutil bug) terminates the whole tigerAgent process and drops
+// every active session.
+func recoverHandler() func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
+	return func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
+		return func(ctx context.Context, args []string) (err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("command execution panic: %v", r)
+				}
+			}()
+			return next(ctx, args)
+		}
+	}
 }
 
 // builtinHandler returns middleware that dispatches recognized tigerAgent
@@ -325,9 +315,6 @@ func builtinHandler() func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	}
 }
 
-// blockHandler returns middleware that rejects commands matched by any of
-// the provided [BlockFunc]s before they reach the underlying exec path.
-// A nil or empty blockFuncs slice is a no-op.
 func blockHandler(blockFuncs []BlockFunc) func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	return func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		return func(ctx context.Context, args []string) error {

@@ -19,7 +19,7 @@ import (
 
 const (
 	FetchToolName = "fetch"
-	MaxFetchSize  = 100 * 1024 // 100KB
+	MaxFetchSize  = 100 * 1024
 )
 
 //go:embed fetch.md.tpl
@@ -91,10 +91,8 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				return NewPermissionDeniedResponse(), nil
 			}
 
-			// maxFetchTimeoutSeconds is the maximum allowed timeout for fetch requests (2 minutes)
 			const maxFetchTimeoutSeconds = 120
 
-			// Handle timeout with context
 			requestCtx := ctx
 			if params.Timeout > 0 {
 				if params.Timeout > maxFetchTimeoutSeconds {
@@ -157,7 +155,6 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				content = "```\n" + content + "\n```"
 
 			case "html":
-				// return only the body of the HTML document
 				if strings.Contains(contentType, "text/html") {
 					doc, err := goquery.NewDocumentFromReader(strings.NewReader(content))
 					if err != nil {
@@ -173,7 +170,6 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 					content = "<html>\n<body>\n" + body + "\n</body>\n</html>"
 				}
 			}
-			// truncate content if it exceeds max read size
 			if int64(len(content)) >= MaxFetchSize {
 				content = content[:MaxFetchSize]
 				content += fmt.Sprintf("\n\n[Content truncated to %d bytes]", MaxFetchSize)

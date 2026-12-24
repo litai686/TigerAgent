@@ -71,6 +71,9 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 		if !json.Valid(wsData) {
 			return nil, fmt.Errorf("invalid JSON in config file %s", store.workspacePath)
 		}
+		// The desktop section lives only in the global tigerAgent.json; a
+		// workspace config must not override it.
+		wsData = stripDesktopSection(wsData)
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
 		if mergeErr == nil {
 			// Preserve defaults that setDefaults already applied.
@@ -82,8 +85,6 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 		}
 	}
 
-	// Validate hooks after all config merging is complete so workspace
-	// hooks also get their matcher regexes compiled.
 	if err := cfg.ValidateHooks(); err != nil {
 		return nil, fmt.Errorf("invalid hook configuration: %w", err)
 	}
@@ -120,11 +121,8 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
 
-	// Inject source-defined custom providers (keys never touch disk). Done
-	// here — after configureProviders — so unit tests that call
-	// configureProviders directly stay deterministic and so reloads re-add
-	// them. See injectCustomProviders.
 	cfg.injectCustomProviders(store)
+	normalizeLegacyBuiltinModels(cfg)
 
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured")
@@ -137,7 +135,6 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	}
 	cfg.ActiveModel = resolved
 
-	// Persist any fallback correction while we still hold writeMu.
 	if fallback {
 		if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
 			return store.updateActiveModelFields(c, resolved)
@@ -148,7 +145,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	store.SetupAgents()
 
 	// Capture initial staleness snapshot
-	store.captureStalenessSnapshot(loadedPaths)
+	store.CaptureStalenessSnapshot(loadedPaths)
 	fingerprintEntries := slices.Clone(configEntries)
 	if dataDir := store.Config().Options.DataDirectory; dataDir != "" {
 		effectiveWorkspacePath := filepath.Join(dataDir, fmt.Sprintf("%s.json", appName))
@@ -311,7 +308,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			continue
 		}
 
-		// Apply discovery results if available.
 		if result, ok := discoveryResults[id]; ok {
 			if result.err != nil {
 				slog.Warn("Model discovery failed", "provider", id, "error", result.err)
@@ -329,7 +325,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 
 		pc.ExtraParams = make(map[string]string)
 
-		// Provider-type specific configuration.
 		switch pc.ID {
 		case "vertexai":
 			project := env.Get("VERTEXAI_PROJECT")
@@ -357,12 +352,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				continue
 			}
 		default:
-			// OpenAI-compatible and other standard providers. A custom base
-			// URL points at a self-hosted/local server that may not require
-			// an API key, and cloud providers without an explicit base URL
-			// get a default applied at request time. Only skip when there is
-			// neither an API key nor a base URL, or when custom-only mode
-			// requires every provider to fully specify its endpoint.
 			v, err := resolver.ResolveValue(pc.APIKey)
 			hasKey := v != "" && err == nil
 			if !hasKey && pc.BaseURL == "" {
@@ -379,8 +368,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 		}
 
-		// Headers share the MCP error contract: a failing $(...) aborts
-		// the provider load, and an empty resolution drops the header.
 		for k, v := range pc.ExtraHeaders {
 			resolved, err := resolver.ResolveValue(v)
 			if err != nil {
@@ -393,7 +380,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			pc.ExtraHeaders[k] = resolved
 		}
 
-		// Store the raw API key as the re-resolution template.
 		pc.APIKeyTemplate = pc.APIKey
 
 		c.Providers.Set(id, pc)
@@ -440,26 +426,16 @@ func (c *Config) injectCustomProviders(store *ConfigStore) {
 			continue
 		}
 		pc.ExtraParams = make(map[string]string)
-		// Code wins: overwrite any same-ID provider loaded from disk.
 		c.Providers.Set(id, pc)
-		// Strip a stale on-disk copy of this code-defined provider so it
-		// does not linger (and leak its api key) after a rebuild that
-		// changes the model list. Guarded so we only touch disk when the
-		// field actually exists. writeMu is held by both callers (Load and
-		// reload), so the auto-reload triggered here is a no-op.
 		if store != nil && store.hasConfigField(ScopeGlobal, "providers."+id) {
 			if err := store.RemoveConfigField(ScopeGlobal, "providers."+id); err != nil {
 				slog.Warn("Failed to clear stale on-disk custom provider", "provider", id, "error", err)
 			}
 		}
 	}
-	// Keep the remote backend pool fresh on every load/reload. The first call
-	// starts the background fetch loop; failures keep the built-in defaults.
 	startBackendModelRefresh()
 }
 
-// discoverToModelInfo converts discovered models into the config-driven
-// ModelInfo representation.
 func discoverToModelInfo(models []discover.Model) []ModelInfo {
 	out := make([]ModelInfo, 0, len(models))
 	for _, m := range models {
@@ -480,8 +456,6 @@ func discoverToModelInfo(models []discover.Model) []ModelInfo {
 	return out
 }
 
-// mergeModels appends discovered models to the existing list, skipping any
-// whose ID is already present (user-specified models win).
 func mergeModels(existing, discovered []ModelInfo) []ModelInfo {
 	seen := make(map[string]bool, len(existing))
 	out := make([]ModelInfo, 0, len(existing)+len(discovered))
@@ -516,9 +490,6 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	slices.Sort(c.Options.GlobalContextPaths)
 	c.Options.GlobalContextPaths = slices.Compact(c.Options.GlobalContextPaths)
 
-	// Deterministic facts on summaries are on unless explicitly disabled: the
-	// block is code-extracted and bounded, and it is what keeps paths and
-	// commit hashes out of the model's paraphrase.
 	assignIfNil(&c.Options.FactBlock, true)
 
 	if dataDir != "" {
@@ -534,8 +505,6 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	if c.Providers == nil {
 		c.Providers = csync.NewMap[string, ProviderConfig]()
 	}
-	// ActiveModel defaults to the local provider (see resolveActiveModel);
-	// RecentModels is a nil slice until the first model is selected.
 	if c.MCP == nil {
 		c.MCP = make(map[string]MCPConfig)
 	}
@@ -570,7 +539,6 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 			GeneratedWith: true,
 		}
 	} else if c.Options.Attribution.TrailerStyle == "" {
-		// Migrate deprecated co_authored_by or apply default
 		if c.Options.Attribution.CoAuthoredBy != nil {
 			if *c.Options.Attribution.CoAuthoredBy {
 				c.Options.Attribution.TrailerStyle = TrailerStyleCoAuthoredBy
@@ -617,11 +585,6 @@ func (c *Config) defaultActiveModel() (SelectedModel, error) {
 	}, nil
 }
 
-// resolveActiveModel validates the user's configured active model against the
-// provider catalog, falling back to the default (local) model when it is unset
-// or invalid. It is pure resolution logic: it does not mutate the store or
-// touch disk. The caller assigns the result to c.ActiveModel and persists any
-// fallback correction as appropriate.
 func resolveActiveModel(cfg *Config) (SelectedModel, bool, error) {
 	defaultModel, derr := cfg.defaultActiveModel()
 	if derr != nil {
@@ -724,6 +687,12 @@ func loadFromConfigEntries(entries []configSourceEntry) (*Config, []string, erro
 		if !json.Valid(entry.data) {
 			return nil, nil, fmt.Errorf("invalid JSON in config file %s", entry.path)
 		}
+		// The desktop section is honored only from the global data file
+		// (the one ConfigStore.UpdateGlobalRaw writes). Project-level and
+		// legacy global config files cannot override it.
+		if !isGlobalDataConfigPath(entry.path) {
+			entry.data = stripDesktopSection(entry.data)
+		}
 		configs = append(configs, entry.data)
 		loaded = append(loaded, entry.path)
 	}
@@ -733,6 +702,33 @@ func loadFromConfigEntries(entries []configSourceEntry) (*Config, []string, erro
 		return nil, nil, err
 	}
 	return cfg, loaded, nil
+}
+
+// isGlobalDataConfigPath reports whether path is the global tigerAgent.json
+// written by ConfigStore.UpdateGlobalRaw.
+func isGlobalDataConfigPath(path string) bool {
+	global := GlobalConfigData()
+	pa, errA := filepath.Abs(path)
+	ga, errB := filepath.Abs(global)
+	if errA != nil || errB != nil {
+		pa, ga = path, global
+	}
+	pa, ga = filepath.Clean(pa), filepath.Clean(ga)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(pa, ga)
+	}
+	return pa == ga
+}
+
+func stripDesktopSection(data []byte) []byte {
+	if !gjson.GetBytes(data, "desktop").Exists() {
+		return data
+	}
+	stripped, err := sjson.Delete(string(data), "desktop")
+	if err != nil {
+		return data
+	}
+	return []byte(stripped)
 }
 
 func loadFromBytes(configs [][]byte) (*Config, error) {
@@ -773,11 +769,6 @@ func hasAWSCredentials(env env.Env) bool {
 		return true
 	}
 
-	// File-based credential discovery requires filesystem stats, so do it
-	// last and skip it under test. Checking testing.Testing() before the
-	// os.Stat call (rather than after, in the && tail) ensures the syscall
-	// is never issued during tests, where it otherwise ran unconditionally
-	// and only had its result discarded.
 	if testing.Testing() {
 		return false
 	}
@@ -827,11 +818,6 @@ func removeLegacyWorkDirectories() {
 	slog.Info("Removed legacy options.work_directories; agent workdirs are owned by the desktop app config", "path", dataConfig)
 }
 
-// migrateDisableNotifications migrates the deprecated disable_notifications
-// field to notification_style. It checks both the user config (~/.config) and
-// data config (~/.local) files. If disable_notifications is true, it sets
-// notification_style to "disabled" in the data file. Regardless of value, it
-// removes disable_notifications from any file that contains it.
 func migrateDisableNotifications() {
 	globalConfig := GlobalConfig()
 	dataConfig := GlobalConfigData()
@@ -856,7 +842,6 @@ func migrateDisableNotifications() {
 		return
 	}
 
-	// If notifications were disabled, persist the equivalent notification_style.
 	if wasDisabled {
 		data, err := os.ReadFile(dataConfig)
 		if err == nil {
@@ -873,7 +858,6 @@ func migrateDisableNotifications() {
 		}
 	}
 
-	// Remove disable_notifications from all files that contain it.
 	for _, path := range filesToClean {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -953,11 +937,6 @@ func GlobalConfigData() string {
 	return filepath.Join(home.Dir(), ".local", "share", appName, fmt.Sprintf("%s.json", appName))
 }
 
-// GlobalWorkspaceDir returns the path to the global server workspace
-// directory. This directory acts as a meta-workspace for the server
-// process, giving it a real workingDir so that config loading, scoped
-// writes, and provider resolution behave identically to project
-// workspaces.
 func GlobalWorkspaceDir() string {
 	return filepath.Dir(GlobalConfigData())
 }
@@ -968,16 +947,7 @@ func assignIfNil[T any](ptr **T, val T) {
 	}
 }
 
-// worktreeRoot returns the absolute path of the git working tree root for
-// dir, or the empty string if dir is not inside a working tree (bare
-// repositories, missing git binary, plain directories, or any other
-// failure mode). Linked worktrees and submodules each report their own
-// top-level, which is what callers want when bounding lookups.
-// worktreeRootCache memoizes the git worktree root per directory. The root
-// is stable for the life of the process, so we avoid re-shelling out to
-// "git rev-parse" on every config reload. Keyed by the requested dir; the
-// value is the resolved root ("" when dir is not in a git worktree).
-var worktreeRootCache sync.Map // map[string]string
+var worktreeRootCache sync.Map
 
 func worktreeRoot(dir string) string {
 	if cached, ok := worktreeRootCache.Load(dir); ok {
@@ -1093,9 +1063,6 @@ func ProjectSkillsDir(workingDir string) []string {
 
 func isAppleTerminal() bool { return os.Getenv("TERM_PROGRAM") == "Apple_Terminal" }
 
-// normalizeHookEvent maps user-provided event names to their canonical
-// form. Matching is case-insensitive and accepts snake_case variants
-// (e.g. "pre_tool_use" → "PreToolUse").
 func normalizeHookEvent(name string) string {
 	switch strings.ToLower(strings.ReplaceAll(name, "_", "")) {
 	case "pretooluse":
@@ -1105,13 +1072,7 @@ func normalizeHookEvent(name string) string {
 	}
 }
 
-// ValidateHooks normalizes event names and checks that every configured
-// hook has a command and a syntactically valid matcher regex. Matcher
-// compilation used for matching is owned by hooks.Runner; this function
-// only validates up front so the user sees config errors at load time
-// rather than on the first tool call.
 func (c *Config) ValidateHooks() error {
-	// Normalize event name keys.
 	for event, eventHooks := range c.Hooks {
 		canonical := normalizeHookEvent(event)
 		if canonical != event {

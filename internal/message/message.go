@@ -29,21 +29,6 @@ type CreateMessageParams struct {
 	IsSummaryMessage bool
 }
 
-// Service is the public interface to the message store.
-//
-// [Service.Update] is eventually consistent: it accepts new state into
-// an in-memory buffer and writes it to SQLite plus publishes a
-// [pubsub.UpdatedEvent] on the next debounce tick (default
-// [defaultUpdateDebounce]) or on the next terminal-state update,
-// whichever comes first. Terminal-state updates — those that finish
-// the message, add or finish a tool call, or end a reasoning section —
-// flush synchronously before [Service.Update] returns.
-//
-// Callers that need stronger ordering (e.g. tests, shutdown,
-// session-switch reads) must use [Service.Flush] or [Service.FlushAll]
-// before reading via [Service.Get] / [Service.List]. Without an
-// explicit flush, a read can race the debounce timer and miss the
-// most recent in-memory state.
 type Service interface {
 	pubsub.Subscriber[Message]
 	Create(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error)
@@ -56,69 +41,46 @@ type Service interface {
 	ListAllUserMessages(ctx context.Context) ([]Message, error)
 	Delete(ctx context.Context, id string) error
 	MarkCompressed(ctx context.Context, id string) error
+	MarkCompressedBatch(ctx context.Context, ids []string) error
 	DeleteSessionMessages(ctx context.Context, sessionID string) error
 
-	// Flush synchronously drains any pending debounced state for the
-	// given message ID, performs the SQL write, and publishes the
-	// resulting [pubsub.UpdatedEvent]. Idempotent; cheap no-op if no
-	// updates are pending. Use this before any read that must observe
-	// the latest [Service.Update].
 	Flush(ctx context.Context, id string) error
 
-	// FlushAll synchronously drains pending debounced state for every
-	// message known to the service. Intended for shutdown and
-	// session-switch paths.
 	FlushAll(ctx context.Context) error
 }
 
-// pendingState holds the in-memory coalescing buffer for a single
-// message ID. All fields except where noted are guarded by
-// service.mu. The flushing flag serializes concurrent flushers for
-// the same ID so SQL writes never reorder.
 type pendingState struct {
-	// latest is the most recent [Message] passed to [Service.Update]
-	// that has not yet been flushed.
 	latest Message
 
-	// dirty is true when latest contains state that has not been
-	// written to SQL since the last successful flush.
 	dirty bool
 
-	// flushing is true while a goroutine is performing the SQL write
-	// for this ID. New updates are still accepted (and re-mark dirty)
-	// but other flushers must back off.
 	flushing bool
 
-	// timer is the active debounce timer, or nil if no flush is
-	// scheduled. Stopped and reset when a terminal update preempts
-	// the debounce window.
 	timer *time.Timer
 
-	// lastFlushed is the snapshot most recently written to SQL. Used
-	// as the baseline for terminal-state detection.
 	lastFlushed Message
 
-	// hasFlushed is false until the first successful write for this
-	// ID; until then lastFlushed is the zero value and must not be
-	// treated as a real prior state.
 	hasFlushed bool
 }
 
 type service struct {
 	*pubsub.Broker[Message]
 	q        db.Querier
+	db       *sql.DB
 	debounce time.Duration
 
 	mu      sync.Mutex
 	pending map[string]*pendingState
 }
 
-// ServiceOption configures a [Service] at construction.
 type ServiceOption func(*service)
 
-// WithDebounce overrides the debounce window for [Service.Update]. A
-// zero or negative value disables debouncing entirely (every update
-// flushes synchronously). Intended primarily for tests.
+func WithDB(conn *sql.DB) ServiceOption {
+	return func(s *service) {
+		s.db = conn
+	}
+}
+
 func WithDebounce(d time.Duration) ServiceOption {
 	return func(s *service) {
 		s.debounce = d
@@ -147,8 +109,6 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	// Drop any pending coalesced state for this ID. We never want to
-	// flush back over a deleted row.
 	s.mu.Lock()
 	if p, ok := s.pending[id]; ok {
 		if p.timer != nil {
@@ -176,6 +136,33 @@ func (s *service) MarkCompressed(ctx context.Context, id string) error {
 		IsCompressed: 1,
 		ID:           id,
 	})
+}
+
+func (s *service) MarkCompressedBatch(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if s.db == nil {
+		return errors.New("message service: batch compression requires a database connection")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := db.New(tx)
+	if base, ok := s.q.(*db.Queries); ok {
+		q = base.WithTx(tx)
+	}
+	for _, id := range ids {
+		if err := q.MarkMessageCompressed(ctx, db.MarkMessageCompressedParams{
+			IsCompressed: 1,
+			ID:           id,
+		}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *service) Create(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error) {
@@ -208,8 +195,6 @@ func (s *service) Create(ctx context.Context, sessionID string, params CreateMes
 	if err != nil {
 		return Message{}, err
 	}
-	// Clone the message before publishing to avoid race conditions with
-	// concurrent modifications to the Parts slice.
 	s.Publish(pubsub.CreatedEvent, message.Clone())
 	return message, nil
 }
@@ -230,15 +215,9 @@ func (s *service) DeleteSessionMessages(ctx context.Context, sessionID string) e
 	return nil
 }
 
-// Update accepts a new state for a message and either flushes
-// synchronously (terminal updates, debounce <= 0) or buffers it until
-// the next debounce tick. See [Service] for the contract.
 func (s *service) Update(ctx context.Context, msg Message) error {
 	cloned := msg.Clone()
 
-	// Zero or negative debounce: flush every update synchronously. This
-	// preserves the pre-coalescing behaviour for tests and any caller
-	// that explicitly opted out via [WithDebounce].
 	if s.debounce <= 0 {
 		s.mu.Lock()
 		p, ok := s.pending[msg.ID]
@@ -276,14 +255,9 @@ func (s *service) Update(ctx context.Context, msg Message) error {
 		return s.flushOne(ctx, msg.ID, true)
 	}
 
-	// Debounce: schedule a single flush per pending state. If a flush
-	// is already running we let it finish; the trailing dirty bit will
-	// be picked up by the next Update or by Flush.
 	if p.timer == nil && !p.flushing {
 		id := msg.ID
 		p.timer = time.AfterFunc(s.debounce, func() {
-			// Detached from caller ctx so a cancelled stream context
-			// does not strand the buffered write.
 			_ = s.flushOne(context.Background(), id, false)
 		})
 	}
@@ -291,16 +265,10 @@ func (s *service) Update(ctx context.Context, msg Message) error {
 	return nil
 }
 
-// Flush implements [Service.Flush].
 func (s *service) Flush(ctx context.Context, id string) error {
 	return s.flushOne(ctx, id, true)
 }
 
-// FlushAll implements [Service.FlushAll]. It snapshots every ID with
-// outstanding work — either dirty buffered state or a flush already in
-// flight — then drains each one. Picking up in-flight IDs ensures
-// FlushAll cannot return while a timer-fired write is still mid-SQL,
-// which is what shutdown and session-switch callers rely on.
 func (s *service) FlushAll(ctx context.Context) error {
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.pending))
@@ -319,17 +287,6 @@ func (s *service) FlushAll(ctx context.Context) error {
 	return firstErr
 }
 
-// flushOne drains a single message ID. When syncCaller is true the
-// caller is willing to wait through a concurrent in-flight flush so
-// that, on return, lastFlushed equals latest at the moment of return.
-// When false (timer-fired path) we bail if another flusher is already
-// running; that flusher will pick up the trailing dirty bit.
-//
-// Order matters: a sync caller must wait for any in-flight flush to
-// drain even when the buffer is currently clean — that in-flight
-// write has not yet updated the SQL row, so returning early would
-// violate the contract that on success lastFlushed reflects the most
-// recent state.
 func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) error {
 	for {
 		s.mu.Lock()
@@ -344,7 +301,6 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 				return nil
 			}
 			s.mu.Unlock()
-			// Brief yield; in-flight write should land in <1ms typical.
 			time.Sleep(time.Millisecond)
 			continue
 		}
@@ -358,10 +314,6 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 			p.timer = nil
 		}
 		snap := p.latest
-		// Decide whether this snapshot represents a terminal event
-		// against the prior baseline. We must do this before resetting
-		// dirty/flushing because shouldFlushNow looks at p.lastFlushed
-		// (which is what was on disk before this write).
 		var prev *Message
 		if p.hasFlushed {
 			prev = &p.lastFlushed
@@ -379,11 +331,8 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 			p.lastFlushed = snap
 			p.hasFlushed = true
 		} else {
-			// Restore dirty so the next caller retries.
 			p.dirty = true
 		}
-		// If a delta arrived during the SQL write and we are a sync
-		// caller, the user expects that delta to land too.
 		wasDirty := p.dirty
 		s.mu.Unlock()
 
@@ -391,9 +340,6 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 			return err
 		}
 
-		// Terminal events — message finished, tool call added or
-		// finished, reasoning ended — use the bounded must-deliver
-		// path so they never get dropped under channel contention.
 		if isTerminal {
 			s.PublishMustDeliver(ctx, pubsub.UpdatedEvent, snap)
 		} else {
@@ -407,8 +353,6 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 	}
 }
 
-// write performs the unguarded SQL write + UpdatedAt stamp. Caller
-// owns publishing.
 func (s *service) write(ctx context.Context, msg Message) error {
 	parts, err := marshalParts(msg.Parts)
 	if err != nil {
@@ -429,11 +373,6 @@ func (s *service) write(ctx context.Context, msg Message) error {
 	return nil
 }
 
-// shouldFlushNow returns true when next represents a structural
-// change that must not be silently coalesced: the message just
-// finished, the tool-call set grew, a tool call transitioned to
-// finished, or reasoning just finished. prev is the last-flushed
-// snapshot (or nil if no write has landed yet).
 func shouldFlushNow(prev, next *Message) bool {
 	if next.IsFinished() {
 		return true
@@ -450,13 +389,9 @@ func shouldFlushNow(prev, next *Message) bool {
 		return true
 	}
 	for i := range nextCalls {
-		// Bounds-safe: lengths are equal here.
 		if nextCalls[i].Finished != prevCalls[i].Finished {
 			return true
 		}
-		// A tool call's input only matters once it has landed (Finished
-		// flips true). Earlier deltas to Input are debounced with the
-		// rest of the streaming state.
 	}
 	if next.ReasoningContent().FinishedAt > 0 && prevReasoningFinishedAt == 0 {
 		return true
@@ -487,9 +422,6 @@ func (s *service) List(ctx context.Context, sessionID string) ([]Message, error)
 	return messages, nil
 }
 
-// ListLast returns the most recent `limit` messages for a session in
-// ascending order (same ordering as List). Intended for paginated UIs
-// that load the tail of a long session first.
 func (s *service) ListLast(ctx context.Context, sessionID string, limit int) ([]Message, error) {
 	dbMessages, err := s.q.ListMessagesBySessionLast(ctx, db.ListMessagesBySessionLastParams{
 		SessionID: sessionID,
@@ -535,8 +467,6 @@ func (s *service) ListBefore(ctx context.Context, sessionID, beforeID string, li
 	return s.fromDBItemsReversed(dbMessages)
 }
 
-// fromDBItemsReversed converts a descending-ordered DB page into
-// ascending-order Messages.
 func (s *service) fromDBItemsReversed(dbMessages []db.Message) ([]Message, error) {
 	messages := make([]Message, len(dbMessages))
 	for i, dbMessage := range dbMessages {

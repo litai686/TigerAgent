@@ -24,6 +24,4 @@ func (s Scope) String() string {
 	}
 }
 
-// ErrNoWorkspaceConfig is returned when a workspace-scoped write is
-// attempted on a ConfigStore that has no workspace config path.
 var ErrNoWorkspaceConfig = fmt.Errorf("no workspace config path configured")

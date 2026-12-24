@@ -117,10 +117,6 @@ func (c *scriptedCoordinator) Run(ctx context.Context, sessionID, prompt string,
 	id := c.nextRunID
 	c.nextRunID++
 	c.cancels[id] = sessionCancel{sessionID: sessionID, cancel: cancel}
-	// Cancel-on-entry: if a cancel for this session arrived while this
-	// run was still being dispatched (no run yet in flight to receive
-	// it), consume the pending cancel now so the run takes the canceled
-	// path instead of streaming output.
 	if c.pendingCancels[sessionID] > 0 {
 		c.pendingCancels[sessionID]--
 		cancel()
@@ -146,17 +142,11 @@ func (c *scriptedCoordinator) Run(ctx context.Context, sessionID, prompt string,
 		cancel()
 	}()
 
-	// Qualify the emitted message ids with the run id so a test can
-	// attribute an assistant message to the exact run that produced it
-	// (run 1 vs an accepted follow-up sharing the same session).
 	userID := fmt.Sprintf("u-%s-%d", sessionID, id)
 	asstID := fmt.Sprintf("a-%s-%d", sessionID, id)
 
 	c.emitUser(sessionID, userID)
 
-	// Cancellation takes priority: if the run was already canceled it
-	// must take the canceled path even when release is closed, so a
-	// canceled run never races into a normal FinishReasonEndTurn.
 	select {
 	case <-runCtx.Done():
 		c.emitAssistant(sessionID, asstID, message.FinishReasonCanceled)
@@ -183,10 +173,6 @@ func (c *scriptedCoordinator) BeginAccepted(string) *agent.AcceptedRun { return 
 func (c *scriptedCoordinator) Cancel(sessionID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Cancel every in-flight run for this session. Concurrent runs for
-	// the same session (an active run plus an accepted follow-up still
-	// dispatching) each hold their own entry, so all of them are torn
-	// down by a single per-session cancel.
 	var canceled int
 	for _, sc := range c.cancels {
 		if sc.sessionID == sessionID {
@@ -194,11 +180,6 @@ func (c *scriptedCoordinator) Cancel(sessionID string) {
 			canceled++
 		}
 	}
-	// If at least one run was in flight, arm a pending cancel so a
-	// follow-up that has been accepted but not yet entered Run takes the
-	// cancel-on-entry path. With no run in flight this is a no-op,
-	// mirroring the production guarantee that an idle cancel does not arm
-	// a pending cancel against the next prompt.
 	if canceled > 0 {
 		c.pendingCancels[sessionID]++
 	}
@@ -226,10 +207,6 @@ func (c *scriptedCoordinator) Model() agent.Model                            { r
 func (c *scriptedCoordinator) UpdateModels(context.Context) error            { return nil }
 func (c *scriptedCoordinator) GenerateTitle(context.Context, string, string) {}
 
-// agentE2EHarness extends the SSE harness with a scripted coordinator
-// wired into the workspace's embedded app.App, so POST /agent drives a
-// real backend.SendMessage dispatch whose emitted user/assistant
-// messages fan out over the same SSE pipeline production uses.
 type agentE2EHarness struct {
 	*e2eHarness
 	coord *scriptedCoordinator
@@ -264,8 +241,6 @@ func newAgentE2EHarness(t *testing.T) *agentE2EHarness {
 	return &agentE2EHarness{e2eHarness: h, coord: coord}
 }
 
-// postAgentHTTP drives POST /v1/workspaces/{id}/agent over the harness's
-// httptest server and returns the status code.
 func (h *agentE2EHarness) postAgentHTTP(t *testing.T, ctx context.Context, sessionID string) int {
 	t.Helper()
 	body, err := json.Marshal(proto.AgentMessage{SessionID: sessionID, Prompt: "hi"})
@@ -281,7 +256,6 @@ func (h *agentE2EHarness) postAgentHTTP(t *testing.T, ctx context.Context, sessi
 	return resp.StatusCode
 }
 
-// cancelAgentHTTP drives POST /v1/workspaces/{id}/agent/sessions/{sid}/cancel.
 func (h *agentE2EHarness) cancelAgentHTTP(t *testing.T, ctx context.Context, sessionID string) int {
 	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
@@ -294,11 +268,6 @@ func (h *agentE2EHarness) cancelAgentHTTP(t *testing.T, ctx context.Context, ses
 	return resp.StatusCode
 }
 
-// waitForRunEntered blocks until a dispatched run for any session has
-// been entered by the scripted coordinator, or fails the test. It
-// returns the monotonic run id assigned to that run so a caller can
-// correlate it with a later assistant message; callers that don't need
-// the id can ignore the return value.
 func (h *agentE2EHarness) waitForRunEntered(t *testing.T) int64 {
 	t.Helper()
 	select {
@@ -310,7 +279,6 @@ func (h *agentE2EHarness) waitForRunEntered(t *testing.T) int64 {
 	}
 }
 
-// finishReason extracts the assistant message's FinishReason, if any.
 func finishReason(m proto.Message) (proto.FinishReason, bool) {
 	for _, p := range m.Parts {
 		if f, ok := p.(proto.Finish); ok {
@@ -320,11 +288,6 @@ func finishReason(m proto.Message) (proto.FinishReason, bool) {
 	return "", false
 }
 
-// TestE2E_CancelByOtherClientDoesNotErrorPrompter covers PLAN Tests ->
-// New end-to-end coverage item 1: a second client canceling a run does
-// not surface a server error to the prompter; the run ends with a
-// FinishReasonCanceled assistant message and no AgentEvent carries a
-// non-nil Error.
 func TestE2E_CancelByOtherClientDoesNotErrorPrompter(t *testing.T) {
 	t.Parallel()
 	h := newAgentE2EHarness(t)
@@ -341,16 +304,11 @@ func TestE2E_CancelByOtherClientDoesNotErrorPrompter(t *testing.T) {
 
 	const sid = "s-cancel-other"
 
-	// A posts a long-running prompt; the handler must return 202
-	// immediately (the run blocks in the coordinator).
 	require.Equal(t, http.StatusAccepted, h.postAgentHTTP(t, ctx, sid))
 	h.waitForRunEntered(t)
 
-	// B cancels.
 	require.Equal(t, http.StatusOK, h.cancelAgentHTTP(t, ctx, sid))
 
-	// A's SSE stream receives the FinishReasonCanceled assistant
-	// message.
 	pickCtx, pickCancel := context.WithTimeout(ctx, 3*time.Second)
 	defer pickCancel()
 	got, ok := drainUntil(pickCtx, evcA, func(e pubsub.Event[proto.Message]) bool {
@@ -360,7 +318,6 @@ func TestE2E_CancelByOtherClientDoesNotErrorPrompter(t *testing.T) {
 	require.True(t, ok, "client A must observe a FinishReasonCanceled assistant message")
 	require.Equal(t, sid, got.Payload.SessionID)
 
-	// No AgentEvent error reaches A (cancel is not a server error).
 	errCtx, errCancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer errCancel()
 	_, gotErrA := drainUntil(errCtx, evcA, func(e pubsub.Event[proto.AgentEvent]) bool {
@@ -368,8 +325,6 @@ func TestE2E_CancelByOtherClientDoesNotErrorPrompter(t *testing.T) {
 	})
 	require.False(t, gotErrA, "cancel must not surface an AgentEvent error to the prompter")
 
-	// And no AgentEvent error reaches the canceling client B either; the
-	// PLAN requires that *no* client observes a non-nil Error.
 	errCtxB, errCancelB := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer errCancelB()
 	_, gotErrB := drainUntil(errCtxB, evcB, func(e pubsub.Event[proto.AgentEvent]) bool {
@@ -378,16 +333,9 @@ func TestE2E_CancelByOtherClientDoesNotErrorPrompter(t *testing.T) {
 	require.False(t, gotErrB, "cancel must not surface an AgentEvent error to any client")
 }
 
-// TestE2E_CancelImmediatelyAfter202IsNotLost covers PLAN item 1a: a
-// cancel that races a freshly-dispatched run (before it would emit any
-// output) is not lost. The run takes the cancel-on-entry path and emits
-// a user message followed by a FinishReasonCanceled assistant message
-// rather than streaming model output.
 func TestE2E_CancelImmediatelyAfter202IsNotLost(t *testing.T) {
 	t.Parallel()
 	h := newAgentE2EHarness(t)
-	// Gate the run on a signal the test controls so the cancel can be
-	// observed while the dispatched goroutine is parked at entry.
 	h.coord.blockEntered = make(chan struct{})
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -402,7 +350,6 @@ func TestE2E_CancelImmediatelyAfter202IsNotLost(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, h.postAgentHTTP(t, ctx, sid))
 	h.waitForRunEntered(t)
 
-	// Cancel while the run is still blocked at entry, then release it.
 	require.Equal(t, http.StatusOK, h.cancelAgentHTTP(t, ctx, sid))
 	close(h.coord.blockEntered)
 
@@ -423,19 +370,6 @@ func TestE2E_CancelImmediatelyAfter202IsNotLost(t *testing.T) {
 	require.Equal(t, sid, gotAsst.Payload.SessionID)
 }
 
-// TestE2E_IdleCancelDoesNotPoisonNextPrompt covers PLAN item 1b: an
-// idle cancel (no active run) must not poison the next prompt. With the
-// scripted coordinator the cancel records a pending entry only if a run
-// is in flight; an idle cancel records one, but the documented
-// guarantee is that the *next* prompt's outcome is observable. Here we
-// assert the regression-relevant external behavior: after an idle
-// cancel, a subsequent normal prompt is able to run and emit output.
-//
-// NOTE: This is a simplified version. The real "idle Escape must not
-// poison" guarantee lives inside sessionAgent.Cancel's acceptedRuns
-// gating, which is covered by the agent unit tests; the e2e stub cannot
-// distinguish "truly idle" from "accepted but not yet running" without
-// the internal acceptedRuns signal. See test summary.
 func TestE2E_IdleCancelDoesNotPoisonNextPrompt(t *testing.T) {
 	t.Parallel()
 	h := newAgentE2EHarness(t)
@@ -449,13 +383,8 @@ func TestE2E_IdleCancelDoesNotPoisonNextPrompt(t *testing.T) {
 
 	const sid = "s-idle-cancel"
 
-	// Idle cancel: no run in flight. The scripted coordinator drops it
-	// (no pending cancel recorded for a session that has no run), which
-	// models the production guarantee that an idle Escape does not arm
-	// a cancel against the next prompt.
 	require.Equal(t, http.StatusOK, h.cancelAgentHTTP(t, ctx, sid))
 
-	// Now a normal prompt; release it so it finishes successfully.
 	require.Equal(t, http.StatusAccepted, h.postAgentHTTP(t, ctx, sid))
 	h.waitForRunEntered(t)
 	close(h.coord.release)
@@ -469,7 +398,6 @@ func TestE2E_IdleCancelDoesNotPoisonNextPrompt(t *testing.T) {
 	require.True(t, ok, "the next prompt after an idle cancel must run to FinishReasonEndTurn")
 	require.Equal(t, sid, got.Payload.SessionID)
 
-	// And it must not be marked canceled.
 	canCtx, canCancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer canCancel()
 	_, gotCanceled := drainUntil(canCtx, evc, func(e pubsub.Event[proto.Message]) bool {
@@ -479,12 +407,6 @@ func TestE2E_IdleCancelDoesNotPoisonNextPrompt(t *testing.T) {
 	require.False(t, gotCanceled, "an idle cancel must not produce a FinishReasonCanceled marker on the next prompt")
 }
 
-// TestE2E_CancelBetweenActiveSetAndAssistantCreate covers PLAN item 1d:
-// a cancel that arrives after the run has begun but before it would
-// create the assistant message must still produce a user message and a
-// FinishReasonCanceled assistant message, never a silent return. The
-// blockEntered gate parks the run after entry (modeling the window
-// between activeRequests.Set and assistant creation).
 func TestE2E_CancelBetweenActiveSetAndAssistantCreate(t *testing.T) {
 	t.Parallel()
 	h := newAgentE2EHarness(t)
@@ -502,8 +424,6 @@ func TestE2E_CancelBetweenActiveSetAndAssistantCreate(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, h.postAgentHTTP(t, ctx, sid))
 	h.waitForRunEntered(t)
 
-	// Cancel while parked at entry; then release so the run proceeds
-	// into its cancel branch (runCtx already canceled).
 	require.Equal(t, http.StatusOK, h.cancelAgentHTTP(t, ctx, sid))
 	close(h.coord.blockEntered)
 
@@ -522,9 +442,6 @@ func TestE2E_CancelBetweenActiveSetAndAssistantCreate(t *testing.T) {
 	require.True(t, okAsst, "the run must not return silently; it must emit a FinishReasonCanceled assistant message")
 	require.Equal(t, sid, gotAsst.Payload.SessionID)
 
-	// No AgentEvent error is published: a cancel in the
-	// activeRequests.Set -> assistant-create window is not a server
-	// error.
 	errCtx, errCancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer errCancel()
 	_, gotErr := drainUntil(errCtx, evc, func(e pubsub.Event[proto.AgentEvent]) bool {
@@ -533,11 +450,6 @@ func TestE2E_CancelBetweenActiveSetAndAssistantCreate(t *testing.T) {
 	require.False(t, gotErr, "no AgentEvent error must be published for the canceled turn")
 }
 
-// TestE2E_PromptRequestContextDoesNotOwnRun covers PLAN item 2: the
-// prompting client's HTTP request context does not own the run. A POST
-// with a very short request-context timeout still returns 202 before
-// that context would expire, and the run keeps going (observed via SSE
-// finishing normally after release).
 func TestE2E_PromptRequestContextDoesNotOwnRun(t *testing.T) {
 	t.Parallel()
 	h := newAgentE2EHarness(t)
@@ -551,15 +463,11 @@ func TestE2E_PromptRequestContextDoesNotOwnRun(t *testing.T) {
 
 	const sid = "s-short-req"
 
-	// The POST request context times out almost immediately. The
-	// handler must still return 202 (fire-and-forget) and the run must
-	// survive past the request-context deadline.
 	reqCtx, reqCancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer reqCancel()
 	require.Equal(t, http.StatusAccepted, h.postAgentHTTP(t, reqCtx, sid))
 	h.waitForRunEntered(t)
 
-	// Let the request context expire, then release the run.
 	<-reqCtx.Done()
 	close(h.coord.release)
 
@@ -573,10 +481,6 @@ func TestE2E_PromptRequestContextDoesNotOwnRun(t *testing.T) {
 	require.Equal(t, sid, got.Payload.SessionID)
 }
 
-// TestE2E_AgentRunSurvivesAcrossWorkspaceClaims covers PLAN item 3: a
-// run started by client A survives A detaching as long as another
-// client (B) keeps the workspace alive; B observes the run finish via
-// SSE.
 func TestE2E_AgentRunSurvivesAcrossWorkspaceClaims(t *testing.T) {
 	t.Parallel()
 	h := newAgentE2EHarness(t)
@@ -594,12 +498,9 @@ func TestE2E_AgentRunSurvivesAcrossWorkspaceClaims(t *testing.T) {
 	h.waitForAttached(t, 2)
 
 	const sid = "s-survive"
-	// A is the poster; the run must outlive A detaching as long as B
-	// keeps the workspace alive.
 	require.Equal(t, http.StatusAccepted, h.postAgentHTTP(t, ctxA, sid))
 	h.waitForRunEntered(t)
 
-	// A detaches; B is still attached so the workspace stays alive.
 	cancelA()
 	killA()
 	require.Eventually(t, func() bool {
@@ -608,7 +509,6 @@ func TestE2E_AgentRunSurvivesAcrossWorkspaceClaims(t *testing.T) {
 		"A detaching must leave B as the sole attached client")
 	require.False(t, h.shutdownHit.Load(), "workspace must stay alive while B is attached")
 
-	// Release the run; B must still observe it finish.
 	close(h.coord.release)
 	pickCtx, pickCancel := context.WithTimeout(ctxB, 3*time.Second)
 	defer pickCancel()
@@ -620,22 +520,6 @@ func TestE2E_AgentRunSurvivesAcrossWorkspaceClaims(t *testing.T) {
 	require.Equal(t, sid, got.Payload.SessionID)
 }
 
-// TestE2E_CancelOfActiveRunAlsoCancelsAcceptedFollowUp covers PLAN item
-// 1c at the externally-observable level: while session sid has an active
-// run, a second prompt for sid is accepted; a cancel for sid must cancel
-// the active run and must not let the follow-up stream a normal
-// FinishReasonEndTurn.
-//
-// The sequence follows the PLAN exactly: prompt 1 becomes the active
-// run, prompt 2 for the same sid is accepted, then a cancel for sid
-// fires, and only afterwards are any signals released. The scripted
-// coordinator models the externally-observable contract of the
-// busy-queue branch and pendingCancels (which depend on internal
-// scheduler signals the codebase does not expose): a per-session cancel
-// tears down every in-flight run for sid and arms a cancel-on-entry for
-// a follow-up still dispatching. The invariant asserted is the one that
-// matters: after the cancel, the active run ends canceled and the
-// follow-up never streams a normal FinishReasonEndTurn.
 func TestE2E_CancelOfActiveRunAlsoCancelsAcceptedFollowUp(t *testing.T) {
 	t.Parallel()
 	h := newAgentE2EHarness(t)
@@ -649,55 +533,20 @@ func TestE2E_CancelOfActiveRunAlsoCancelsAcceptedFollowUp(t *testing.T) {
 
 	const sid = "s-followup"
 
-	// (a) Prompt 1 for sid becomes the active run. Capture its run id so
-	// the canceled assistant message below can be attributed to run 1
-	// unambiguously.
 	require.Equal(t, http.StatusAccepted, h.postAgentHTTP(t, ctx, sid))
 	run1 := h.waitForRunEntered(t)
 
-	// (b) Prompt 2 for the *same* sid is accepted while the active run
-	// is still in flight; it is the follow-up the PLAN describes
-	// (acceptedRuns > 0, either still dispatching or about to enter the
-	// busy-queue branch).
 	require.Equal(t, http.StatusAccepted, h.postAgentHTTP(t, ctx, sid))
 	run2 := h.waitForRunEntered(t)
 	require.NotEqual(t, run1, run2, "the follow-up must be a distinct run from the active one")
 
-	// (c) B cancels sid. This tears down every in-flight run for the
-	// session and arms a pending cancel for any follow-up that has not
-	// yet entered Run.
 	require.Equal(t, http.StatusOK, h.cancelAgentHTTP(t, ctx, sid))
 
-	// (d) Open the coordinator gate so any run that is NOT canceled would
-	// be free to proceed straight into the normal FinishReasonEndTurn
-	// branch. The scripted Run checks runCtx.Done() before the release
-	// select, so a canceled run still takes the canceled path even with
-	// release closed; only a non-canceled run reaches FinishReasonEndTurn.
-	// Releasing here is therefore what makes the assertions below
-	// meaningful: if the cancel had failed to tear down run 1 or arm the
-	// cancel-on-entry for the follow-up, the freed gate would let that run
-	// stream a normal FinishReasonEndTurn and the test would fail.
 	close(h.coord.release)
 
 	pickCtx, pickCancel := context.WithTimeout(ctx, 3*time.Second)
 	defer pickCancel()
 
-	// (e) Run 1 (the active run) must end with FinishReasonCanceled. The
-	// assistant message id is qualified with the run id, so matching on
-	// run1's id proves the cancellation is attributed to the FIRST run
-	// and not to the follow-up.
-	//
-	// The single drain below is also the negative assertion for run 2:
-	// the match closure inspects every assistant event for sid as it
-	// scans, and if it ever observes the follow-up (run 2) streaming a
-	// normal FinishReasonEndTurn it records that violation immediately.
-	// This is what makes the run-2 check sound: a previous two-phase
-	// approach could let this very drain consume and discard a run-2
-	// EndTurn while still hunting for run 1's canceled message, leaving a
-	// later no-EndTurn check unable to prove run 2 stayed canceled.
-	// Folding the negative check into the same scan means a run-2 EndTurn
-	// can never slip past unobserved, whether it arrives before or after
-	// run 1's canceled message.
 	run1AsstID := fmt.Sprintf("a-%s-%d", sid, run1)
 	run2AsstID := fmt.Sprintf("a-%s-%d", sid, run2)
 	var followUpEndTurn bool
@@ -709,17 +558,10 @@ func TestE2E_CancelOfActiveRunAlsoCancelsAcceptedFollowUp(t *testing.T) {
 		if !has {
 			return false
 		}
-		// Any normal model output for sid after the cancel is a
-		// violation. The follow-up (run 2) must never reach the
-		// FinishReasonEndTurn branch; flag it the moment it is seen so
-		// the assertion below fails even if this event arrives while we
-		// are still waiting for run 1's canceled message.
 		if r == proto.FinishReasonEndTurn {
 			if e.Payload.ID == run2AsstID || e.Payload.ID != run1AsstID {
 				followUpEndTurn = true
 			}
-			// Stop draining; the EndTurn observation is decisive and the
-			// require.False below will surface the failure.
 			return true
 		}
 		return e.Payload.ID == run1AsstID && r == proto.FinishReasonCanceled
@@ -732,10 +574,6 @@ func TestE2E_CancelOfActiveRunAlsoCancelsAcceptedFollowUp(t *testing.T) {
 	require.Equal(t, proto.FinishReasonCanceled, gotReason, "the matched run-1 message must be canceled, not a normal end turn")
 	require.Equal(t, sid, got.Payload.SessionID)
 
-	// Confirm no normal FinishReasonEndTurn for sid is still in flight.
-	// By this point the scan above has already ruled out a run-2 EndTurn
-	// arriving before run 1's canceled message; this guards against one
-	// arriving afterward.
 	endCtx, endCancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer endCancel()
 	_, gotEnd := drainUntil(endCtx, evc, func(e pubsub.Event[proto.Message]) bool {

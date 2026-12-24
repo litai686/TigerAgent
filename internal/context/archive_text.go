@@ -1,11 +1,3 @@
-// Rail 3 archive projection: what a message contributes to the retrieval
-// archive when summarization compresses it away.
-//
-// The original implementation archived msg.Content().Text only, which silently
-// dropped the two things a coding session actually needs to be able to recall:
-// tool results (they live in ToolResult parts) and tool-call arguments (they
-// live in ToolCall.Input). Every tool-role message therefore had an empty text
-// and was skipped by the archive loop, so "recall" could only return narration.
 package context
 
 import (
@@ -79,8 +71,6 @@ func ArchiveText(m message.Message) string {
 	return tokencount.Truncate(out, maxArchiveEntryTokens) + archiveTruncatedMarker
 }
 
-// archiveName keeps the entry readable when a tool call/results carries no
-// name (a provider-specific or malformed part).
 func archiveName(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -89,10 +79,6 @@ func archiveName(name string) string {
 	return name
 }
 
-// compactOneLine collapses a tool call's JSON input onto one line so the entry
-// stays line-oriented (the facts extractor and keyword tokenizer both work
-// better on short lines) and a pretty-printed edit payload does not multiply
-// the entry size with whitespace.
 func compactOneLine(s string) string {
 	if s == "" {
 		return ""

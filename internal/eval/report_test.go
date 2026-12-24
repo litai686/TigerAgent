@@ -15,8 +15,6 @@ func TestBuildReportWithoutBaseline(t *testing.T) {
 		{TaskID: "edit", Tier: "edit", Run: 2, Passed: false},
 	}
 
-	// A first run has no baseline at all: BuildReport must not dereference it
-	// and must not invent a regression from thin air.
 	report := BuildReport(ModelRef{Provider: "p", Model: "m"}, "abc123", results, nil)
 	assert.Equal(t, ExitPassed, report.ExitCode)
 	assert.False(t, report.BaselineStale)

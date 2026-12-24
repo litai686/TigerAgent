@@ -54,44 +54,31 @@ var (
 	reArchiveRef = regexp.MustCompile(`#(\d+)\.\.#(\d+)`)
 )
 
-// FactLedger is the per-session deterministic fact store. Safe for concurrent
-// use; one instance per session, owned by the Manager.
 type FactLedger struct {
-	mu       sync.Mutex
-	modified []string // insertion order, deduped by path
-	created  []string
-	read     []string
-	commits  []string // "<hash>: <subject>" or "<subject>", oldest first
-	// archivedMin/Max bound the session-global #N range of everything already
-	// archived so far; -1 means "nothing archived yet".
+	mu          sync.Mutex
+	modified    []string
+	created     []string
+	read        []string
+	commits     []string
 	archivedMin int
 	archivedMax int
 }
 
-// NewFactLedger returns an empty ledger.
 func NewFactLedger() *FactLedger {
 	return &FactLedger{archivedMin: -1, archivedMax: -1}
 }
 
-// Len reports how many facts are held (used by tests and diagnostics).
 func (l *FactLedger) Len() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.modified) + len(l.created) + len(l.read) + len(l.commits)
 }
 
-// MergeFromMessages extracts facts from the messages about to be compressed.
-// Reads are passed separately because their authoritative source is the
-// persisted read_files table (the caller decides whether to include them).
 func (l *FactLedger) MergeFromMessages(msgs []message.Message, reads []string) {
-	// The whole extraction runs under the ledger lock: MergeFromText (session
-	// reads) and Render can run concurrently with a compaction, and the type is
-	// documented as safe for concurrent use. Nothing in here blocks, so holding
-	// the lock across the loop costs nothing.
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	pendingCommit := map[string]int{} // tool-call id -> index into commits
+	pendingCommit := map[string]int{}
 	commits := make([]string, 0, 4)
 
 	for _, m := range msgs {
@@ -117,8 +104,6 @@ func (l *FactLedger) MergeFromMessages(msgs []message.Message, reads []string) {
 					}
 				}
 			case message.ToolResult:
-				// A commit's short hash only exists in the output of the
-				// command that created it; pair it back by tool-call id.
 				if p.IsError {
 					continue
 				}
@@ -140,13 +125,9 @@ func (l *FactLedger) MergeFromMessages(msgs []message.Message, reads []string) {
 	for _, p := range reads {
 		l.addUnique(&l.read, p)
 	}
-	// A path that was created and later edited is reported as modified only:
-	// "created" is meant to answer "what is new", and an edited file is no
-	// longer purely new.
 	l.dropWhere(&l.created, func(p string) bool { return contains(l.modified, p) })
 }
 
-// MergeReadFiles records files read in the session (caller-gated by config).
 func (l *FactLedger) MergeReadFiles(paths []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -155,9 +136,6 @@ func (l *FactLedger) MergeReadFiles(paths []string) {
 	}
 }
 
-// MergeFromText parses a previously rendered facts block back into the ledger,
-// so the block survives re-summarization and process restarts (the summary
-// message is the persistence layer, exactly like the anchor block).
 func (l *FactLedger) MergeFromText(text string) {
 	idx := strings.Index(text, factHeader)
 	if idx < 0 {
@@ -200,8 +178,6 @@ func (l *FactLedger) MergeFromText(text string) {
 	}
 }
 
-// NoteArchived extends the archived #N range after a compaction archived the
-// given session-global indices.
 func (l *FactLedger) NoteArchived(minIdx, maxIdx int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -223,9 +199,6 @@ func (l *FactLedger) noteArchivedLocked(minIdx, maxIdx int) {
 	}
 }
 
-// Render produces the facts block pinned onto a summary. Returns "" when there
-// is nothing factual to say. Long paths are trimmed to their common directory
-// prefix so the block stays small.
 func (l *FactLedger) Render() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -239,8 +212,6 @@ func (l *FactLedger) Render() string {
 	read := shortenAll(dropAll(l.read, append(append([]string{}, l.modified...), l.created...)))
 	created = dropAll(created, modified)
 
-	// Drop order when the block exceeds its budget: reads (lowest signal) →
-	// commits beyond the newest few → created → modified beyond the newest few.
 	plans := []struct {
 		read, created  bool
 		commits, files int
@@ -293,11 +264,6 @@ func (l *FactLedger) renderLocked(modified, created, read []string, withRead, wi
 	return factHeader + "\n" + strings.Join(lines, "\n")
 }
 
-// StripFactBlock removes a previously rendered facts block (and the "---"
-// fence line that opened it) from text. The parsed facts live in the ledger
-// and are re-rendered onto the next summary, so a stale in-text copy must
-// never be carried forward or archived twice. Text without a block is
-// returned unchanged.
 func StripFactBlock(text string) string {
 	idx := strings.Index(text, factHeader)
 	if idx < 0 {
@@ -312,8 +278,6 @@ func StripFactBlock(text string) string {
 	}
 	return head + rest
 }
-
-// ── extraction helpers ──
 
 func decodeToolInput(raw string) map[string]string {
 	out := map[string]string{}
@@ -332,10 +296,6 @@ func decodeToolInput(raw string) map[string]string {
 	return out
 }
 
-// commitSubject returns the first line of a `git commit -m` message, or "" when
-// the command is not a commit or carries no -m message. Heredoc form
-// (`-m "$(cat <<EOF`) is read from the body's first non-empty line, mirroring
-// how the shell would produce the subject.
 func commitSubject(cmd string) string {
 	if cmd == "" || !reGitCommit.MatchString(cmd) {
 		return ""
@@ -368,14 +328,8 @@ func commitSubject(cmd string) string {
 	return clipRunes(msg, 80)
 }
 
-// heredocDelimiterRE captures the delimiter of a << / <<- heredoc opener.
 var heredocDelimiterRE = regexp.MustCompile(`<<-?\s*["']?([A-Za-z_]\w*)["']?`)
 
-// heredocFirstLine returns the first body line of a heredoc inside a shell
-// command — the line that carries a commit's subject. Scanning stops at the
-// opener's own delimiter, so a one-word subject (`WIP`) is kept instead of
-// being mistaken for the terminator, and it never runs past the heredoc into
-// the rest of the command.
 func heredocFirstLine(cmd string) string {
 	lines := strings.Split(cmd, "\n")
 	for i, line := range lines {
@@ -394,7 +348,6 @@ func heredocFirstLine(cmd string) string {
 			if delim != "" && t == delim {
 				break
 			}
-			// Closing wrapper of a `-m "$(cat <<EOF … )"` substitution.
 			if strings.Trim(t, `)"'`) == "" {
 				break
 			}
@@ -404,11 +357,6 @@ func heredocFirstLine(cmd string) string {
 	return ""
 }
 
-// commitHash pulls the short hash out of a commit's tool output, preferring
-// the `[branch <hash>]` form git prints on success. The fallback is limited to
-// the output's first line: a hex-looking token deeper in the output (a hook's
-// id, a diff fragment) is not the commit's hash and must not be reported as
-// one.
 func commitHash(output string) string {
 	if m := reCommitHash.FindStringSubmatch(output); m != nil {
 		return m[1]
@@ -422,8 +370,6 @@ func commitHash(output string) string {
 	}
 	return ""
 }
-
-// ── rendering helpers ──
 
 func factLine(label string, items []string, limit int) string {
 	if len(items) == 0 {
@@ -440,9 +386,6 @@ func factLine(label string, items []string, limit int) string {
 	return line
 }
 
-// splitFactLine parses "- Label: item, item (+3 more) | item" back into its
-// label and items. Commits use " | " as the separator (a subject can contain
-// commas), files use ", ".
 func splitFactLine(line string) (string, []string, bool) {
 	if !strings.HasPrefix(line, "- ") {
 		return "", nil, false
@@ -519,8 +462,6 @@ func contains(list []string, item string) bool {
 	return false
 }
 
-// shortenAll trims a set of paths to their longest common directory prefix so
-// the block does not spend its budget repeating the workspace root.
 func shortenAll(paths []string) []string {
 	if len(paths) == 0 {
 		return nil
@@ -541,9 +482,6 @@ func shortenAll(paths []string) []string {
 	return out
 }
 
-// commonDirPrefix returns the shared directory prefix of absolute paths, or ""
-// when there is no meaningful one (fewer than two paths, or fewer than two
-// shared segments — trimming a bare "/" or drive root helps nobody).
 func commonDirPrefix(paths []string) string {
 	var abs []string
 	for _, p := range paths {

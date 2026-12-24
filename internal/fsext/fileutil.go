@@ -24,7 +24,6 @@ type FileInfo struct {
 }
 
 func SkipHidden(path string) bool {
-	// Check for hidden files (starting with a dot)
 	base := filepath.Base(path)
 	if base != "." && strings.HasPrefix(base, ".") {
 		return true
@@ -64,8 +63,6 @@ var commonIgnoredDirs = map[string]bool{
 	"jspm_packages":    true,
 }
 
-// CommonIgnoredDirNames returns the unconditionally skipped directory names in
-// sorted order. Tool descriptions use it to make the scan policy explicit.
 func CommonIgnoredDirNames() []string {
 	names := make([]string, 0, len(commonIgnoredDirs))
 	for name := range commonIgnoredDirs {
@@ -98,13 +95,6 @@ func (w *FastGlobWalker) ShouldSkip(path string) bool {
 // gitignore, tigerAgentignore, and hidden file rules.
 func (w *FastGlobWalker) ShouldSkipDir(path string) bool {
 	return w.directoryLister.shouldIgnore(path, nil, true)
-}
-
-// Glob globs files.
-//
-// Does not respect gitignore.
-func Glob(pattern string, cwd string, limit int) ([]string, bool, error) {
-	return globWithDoubleStar(context.Background(), pattern, cwd, limit, false)
 }
 
 // GlobGitignoreAware globs files respecting gitignore.
@@ -158,10 +148,8 @@ func globWithDoubleStar(ctx context.Context, pattern, searchPath string, limit i
 			relPath = path
 		}
 
-		// Normalize separators to forward slashes
 		relPath = filepath.ToSlash(relPath)
 
-		// Check if path matches the pattern
 		matched, err := doublestar.Match(pattern, relPath)
 		if err != nil || !matched {
 			return nil
@@ -173,7 +161,7 @@ func globWithDoubleStar(ctx context.Context, pattern, searchPath string, limit i
 		}
 
 		found.Append(FileInfo{Path: path, ModTime: info.ModTime()})
-		if limit > 0 && found.Len() >= limit*2 { // NOTE: why x2?
+		if limit > 0 && found.Len() >= limit*2 {
 			return filepath.SkipAll
 		}
 		return nil
@@ -194,8 +182,6 @@ func globWithDoubleStar(ctx context.Context, pattern, searchPath string, limit i
 	return results, truncated || errors.Is(err, filepath.SkipAll), nil
 }
 
-// ShouldExcludeFile checks if a file should be excluded from processing
-// based on common patterns and ignore rules.
 func ShouldExcludeFile(rootPath, filePath string) bool {
 	info, err := os.Stat(filePath)
 	isDir := err == nil && info.IsDir()
@@ -221,9 +207,6 @@ func DirTrim(pwd string, lim int) string {
 		if i == len(dirs)-1 {
 			out = dirs[i]
 		} else if i >= len(dirs)-lim {
-			// Keep the first grapheme cluster, not the first byte: CJK,
-			// combining marks, and emoji can span multiple bytes and runes,
-			// so a byte or single rune would render the wrong character.
 			first, _ := ansi.FirstGraphemeCluster(dirs[i], ansi.GraphemeWidth)
 			out = first + out
 		} else {
@@ -235,8 +218,6 @@ func DirTrim(pwd string, lim int) string {
 	return out
 }
 
-// PathOrPrefix returns the prefix if the path starts with it, or falls back to
-// the path otherwise.
 func PathOrPrefix(path, prefix string) string {
 	if HasPrefix(path, prefix) {
 		return prefix
@@ -244,18 +225,14 @@ func PathOrPrefix(path, prefix string) string {
 	return path
 }
 
-// HasPrefix checks if the given path starts with the specified prefix.
-// Uses filepath.Rel to determine if path is within prefix.
 func HasPrefix(path, prefix string) bool {
 	rel, err := filepath.Rel(prefix, path)
 	if err != nil {
 		return false
 	}
-	// If path is within prefix, Rel will not return a path starting with ".."
 	return !strings.HasPrefix(rel, "..")
 }
 
-// ToUnixLineEndings converts Windows line endings (CRLF) to Unix line endings (LF).
 func ToUnixLineEndings(content string) (string, bool) {
 	if strings.Contains(content, "\r\n") {
 		return strings.ReplaceAll(content, "\r\n", "\n"), true
@@ -263,7 +240,6 @@ func ToUnixLineEndings(content string) (string, bool) {
 	return content, false
 }
 
-// ToWindowsLineEndings converts Unix line endings (LF) to Windows line endings (CRLF).
 func ToWindowsLineEndings(content string) (string, bool) {
 	if !strings.Contains(content, "\r\n") {
 		return strings.ReplaceAll(content, "\n", "\r\n"), true

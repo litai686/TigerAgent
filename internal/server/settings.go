@@ -16,7 +16,32 @@ import (
 //	@Success		200	{object}	backend.SettingsView
 //	@Router			/settings [get]
 func (c *controllerV1) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
-	jsonEncode(w, c.backend.SettingsView())
+	local := c.backend.SettingsView()
+	raw, err := json.Marshal(local)
+	if err != nil {
+		jsonEncode(w, local)
+		return
+	}
+	combined := map[string]any{}
+	if json.Unmarshal(raw, &combined) != nil {
+		jsonEncode(w, local)
+		return
+	}
+	if c.backend.Config() != nil {
+		if desktop, err := c.backend.Config().ReadDesktopSettingsView(); err == nil {
+			if desktopRaw, err := json.Marshal(desktop); err == nil {
+				var desktopMap map[string]any
+				if json.Unmarshal(desktopRaw, &desktopMap) == nil {
+					for k, v := range desktopMap {
+						if _, exists := combined[k]; !exists {
+							combined[k] = v
+						}
+					}
+				}
+			}
+		}
+	}
+	jsonEncode(w, combined)
 }
 
 // handlePostSettings applies a validated partial settings update.

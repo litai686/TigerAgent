@@ -25,8 +25,6 @@ func TestBuildProjectTree(t *testing.T) {
 	write("internal/agent/tools/view.go")
 	write("internal/agent/tools/ls.go")
 	write("internal/session/session.go")
-	// A nested directory that exceeds the requested depth should be elided
-	// from the snapshot when the walk is depth-limited.
 	write("a/b/c/d/e/deep.go")
 
 	tree, err := BuildProjectTree(root, 4, 200)
@@ -40,7 +38,6 @@ func TestBuildProjectTree(t *testing.T) {
 		}
 	}
 
-	// The deeply nested file is beyond depth 4, so it must not appear.
 	if strings.Contains(tree, "deep.go") {
 		t.Errorf("tree should not include deep.go beyond depth limit:\n%s", tree)
 	}

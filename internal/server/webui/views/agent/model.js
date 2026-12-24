@@ -1,14 +1,16 @@
-// 模型切换与 provider 列表
-import { t as _t } from "../../i18n.js";
+
+import { t as _t, tV as _tV } from "../../i18n.js";
+import { icon } from "../../icons.js";
 import { S, invoke, store } from "./store.js";
 import { api } from "./api.js";
-import { escapeHtml, formatTokens, slugifyModelId, getRequestReasoningEffort, normalizeReasoningEffort, modelContextWindow } from "./utils.js";
-import { reportError, updateContextUsage } from "./ui.js";
+import { escapeHtml, formatTokens, slugifyModelId, getRequestReasoningEffort, modelContextWindow } from "./utils.js";
+import { reportError, showWarning, updateContextUsage } from "./ui.js";
 import { log } from "./log.js";
+import { patchSettings } from "../../settings.js";
 
-// 重载服务端 Agent 配置。/agent/update 报 "agent configuration is missing" 说明 coordinator
-// 已被一次失败的 /agent/init 置空（如曾切到服务端未加载的 provider），此时改调
-// /agent/init 重建 coordinator（重建时会用当前 active model，配置已修复则成功）。
+
+
+
 export async function reloadAgentConfig() {
   var ws = "/v1/workspaces/" + S.serverInfo.workspace_id;
   try {
@@ -20,113 +22,167 @@ export async function reloadAgentConfig() {
   }
 }
 
-// ===== 模型切换 =====
-// 切换模型：保存设置 → 通知服务端重新加载 → 刷新 agentInfo → 更新 UI
+
+
+export function modelCompactionLimit(ctxLen, settings) {
+  var cw = Number(ctxLen) || 0;
+  if (cw <= 0) return 0;
+  var cfg = settings || S.settings;
+  var configured = cfg ? Number(cfg.agent_max_summarize_tokens) || 0 : 0;
+  if (configured > 0) return configured;
+  return Math.floor(cw * (cw <= 65536 ? 0.62 : 0.70));
+}
+
+function currentModelIdentity(settings, currentProviderKey) {
+  if (currentProviderKey) return resolveAgentModel(currentProviderKey);
+  if (S.agentInfo && S.agentInfo.model_cfg && S.agentInfo.model_cfg.model) {
+    return {
+      provider: S.agentInfo.model_cfg.provider || "",
+      model: S.agentInfo.model_cfg.model || "",
+    };
+  }
+  return resolveAgentModel((settings && settings.agent_default_provider) || (S.settings && S.settings.agent_default_provider) || "local");
+}
+
+export function checkModelSwitch(providerKey, displayName, ctxLen, opts) {
+  opts = opts || {};
+  if (!ctxLen) ctxLen = contextWindowForKey(providerKey);
+  var target = resolveAgentModel(providerKey);
+  var current = currentModelIdentity(opts.settings, opts.currentProviderKey);
+  var sameModel = current && target && current.provider === target.provider && current.model === target.model;
+  if (sameModel && !opts.force) return { ok: true };
+  var limit = modelCompactionLimit(ctxLen, opts.settings);
+  var used = opts.used !== undefined ? Number(opts.used) || 0 : Number(S.contextUsage.used) || 0;
+  if (limit > 0 && used > limit) {
+    var notice = _tV("当前对话上下文约 {used} tokens，超过目标模型 {model} 的压缩阈值 {limit} tokens，无法切换；请新建会话后再切换，或继续使用当前模型", {
+      used: formatTokens(used),
+      model: displayName || providerKey,
+      limit: formatTokens(limit),
+    });
+    return {
+      ok: false,
+      notice: notice,
+      from: current ? current.provider + "/" + current.model : "",
+      to: target ? target.provider + "/" + target.model : "",
+      used: used,
+      limit: limit,
+      ctx: ctxLen || 0,
+    };
+  }
+  return { ok: true };
+}
+
+export function guardModelSwitch(providerKey, displayName, ctxLen, opts) {
+  var check = checkModelSwitch(providerKey, displayName, ctxLen, opts);
+  if (check.ok) return true;
+  log.warn("MODEL", "ui.MODEL.switch_rejected", check.notice, {
+    from: check.from,
+    to: check.to,
+    used: check.used,
+    limit: check.limit,
+    ctx: check.ctx,
+  });
+  showWarning(check.notice);
+  return false;
+}
+
 export async function switchModel(providerKey, displayName, ctxLen) {
+
+
+  if (!ctxLen) ctxLen = contextWindowForKey(providerKey);
   log.info("MODEL", "switchModel provider=" + providerKey + " name=" + displayName + " ctxLen=" + (ctxLen || "?"));
+  var dropdown = document.getElementById("agent-model-dropdown");
+  if (dropdown) dropdown.classList.remove("show");
+  if (!guardModelSwitch(providerKey, displayName, ctxLen)) return false;
+  var target = resolveAgentModel(providerKey);
+  var prevProvider = S.settings.agent_default_provider;
   S.settings.agent_default_provider = providerKey;
   if (ctxLen && S.serverInfo && S.serverInfo.workspace_id) store.setContextUsage(S.serverInfo.workspace_id, S.contextUsage.used, ctxLen, S.contextUsage.estimated);
 
-  var dropdown = document.getElementById("agent-model-dropdown");
-  if (dropdown) dropdown.classList.remove("show");
-
-  // 立即更新按钮文字（用户选择的名称）
   var nameEl = document.getElementById("agent-model-name");
   if (nameEl) nameEl.textContent = displayName;
   updateContextUsage();
 
-  // 轻量级保存：只写 agent_default_provider 等字段到 config.json，不依赖设置弹窗 DOM
   try {
-    var s = await invoke("load_settings");
-    s.agent_default_provider = S.settings.agent_default_provider || "";
-    s.agent_thinking_enabled = S.settings.agent_thinking_enabled !== false;
-    s.agent_reasoning_effort = normalizeReasoningEffort(S.settings.agent_reasoning_effort);
-    s.agent_temperature = S.settings.agent_temperature || null;
-    await invoke("save_settings", { settings: s });
-  } catch (e) {
-    reportError(e, { prefix: _t("保存设置失败: ") });
-  }
+    var modelCfg = { provider: target.provider, model: target.model };
+    modelCfg.reasoning_effort = getRequestReasoningEffort(S.settings.agent_thinking_enabled, S.settings.agent_reasoning_effort);
+    if (typeof S.settings.agent_temperature === "number") modelCfg.temperature = S.settings.agent_temperature;
+    await patchSettings({ agent: { model: modelCfg } });
 
-  // 通知服务端 Agent 切换模型并重新加载配置（关键！）
-  // 必须先调 /config/model 把首选模型写进 Agent 的配置（agent_default_provider
-  // 只存在 Tiger 自己的 config.json 里，Agent 服务端不读它），再调 /agent/update 重载，
-  // 否则服务端会一直用 tigerAgent.json 里旧的 model 字段。
-  if (S.serverInfo && S.serverInfo.workspace_id) {
-    try {
-      var target = resolveAgentModel(providerKey);
-      var modelCfg = { provider: target.provider, model: target.model };
-      modelCfg.reasoning_effort = getRequestReasoningEffort(S.settings.agent_thinking_enabled, S.settings.agent_reasoning_effort);
-      if (typeof S.settings.agent_temperature === "number") modelCfg.temperature = S.settings.agent_temperature;
-      await api("POST", "/v1/workspaces/" + S.serverInfo.workspace_id + "/config/model", {
-        scope: 0,
-        model: modelCfg
-      });
-      try {
-        await reloadAgentConfig();
-        S.pendingModelReload = false;
-        // 刷新 agentInfo 以获取服务端确认后的实际模型（updateModelBtn 优先显示 agentInfo.model.id）
-        await refreshAgentInfo();
-      } catch (updErr) {
-        // 会话繁忙等原因 reload 失败：config/model 已写入，挂起到 run_complete / 下次发消息前重试，
-        // 否则服务端会继续用旧模型（表现为对话中途切换模型不生效）
-        S.pendingModelReload = true;
-        console.warn("[agent] /agent/update 失败，挂起待重试:", updErr);
-      }
-    } catch (e) {
-      reportError(e, { prefix: _t("通知 Agent 切换模型失败: ") });
-    }
+    await refreshAgentInfo();
+    return true;
+  } catch (e) {
+    S.settings.agent_default_provider = prevProvider;
+    updateModelBtn();
+    reportError(e, { prefix: _t("切换模型失败: ") });
+    return false;
   }
 }
 
-// 刷新 agentInfo（带序号竞态保护：并发请求只应用最后一次发起的结果，
-// 避免 run_complete 的旧响应把切换模型后的 agentInfo 覆盖回旧模型）
+
+
 export async function refreshAgentInfo() {
   if (!S.serverInfo || !S.serverInfo.workspace_id) return null;
+  var wsId = S.serverInfo.workspace_id;
   var seq = ++S.agentInfoSeq;
   try {
-    var info = await api("GET", "/v1/workspaces/" + S.serverInfo.workspace_id + "/agent");
-    if (seq !== S.agentInfoSeq) return null; // 已有更新的请求，丢弃旧响应
-    store.setAgentInfo(S.serverInfo.workspace_id, info);
+    var info = await api("GET", "/v1/workspaces/" + wsId + "/agent");
+    if (seq !== S.agentInfoSeq) return null;
+
+
+
+    if (!info || info.is_ready === false || !(info.model && info.model.id)) {
+      try { await api("POST", "/v1/workspaces/" + wsId + "/agent/init"); } catch (_) {}
+      if (seq !== S.agentInfoSeq) return null;
+      info = await api("GET", "/v1/workspaces/" + wsId + "/agent");
+      if (seq !== S.agentInfoSeq) return null;
+    }
+    store.setAgentInfo(wsId, info);
+    var wsState = store.workspaces.get(wsId);
+    var usage = wsState ? wsState.contextUsage : { used: 0, estimated: false };
     var ctxLen = modelContextWindow(info && info.model);
     if (ctxLen) {
-      store.setContextUsage(S.serverInfo.workspace_id, S.contextUsage.used, ctxLen, S.contextUsage.estimated);
-      updateContextUsage();
+      store.setContextUsage(wsId, usage.used, ctxLen, usage.estimated);
     }
-    updateModelBtn();
+
+    if (S.serverInfo && S.serverInfo.workspace_id === wsId) {
+      if (ctxLen) updateContextUsage();
+      updateModelBtn();
+    }
     return info;
   } catch (_) { return null; }
 }
 
-// 从 Agent 服务端拉取完整 provider 列表（含编译内置的 provider，
-// tigerAgent.json 里没有、仅 CLI 能看到的内置模型也在其中）
+
+
 export async function refreshServerProviders() {
   if (!S.serverInfo || !S.serverInfo.workspace_id) return false;
   var url = "/v1/workspaces/" + S.serverInfo.workspace_id + "/providers";
   try {
     var list = await api("GET", url);
     if (!Array.isArray(list)) return false;
-    // 自愈历史脏数据：旧版添加云端模型时把完整 provider（含 models 数组）同时写进了
-    // 服务端数据配置与 tigerAgent.json，两文件合并时数组被拼接，同一模型出现两次。
-    // 检测到 Tiger 管理的 provider 存在重复 model id 时，从服务端数据配置移除该
-    // models 数组（模型定义以 tigerAgent.json 为准，/config/remove 会自动重载），再重取一次快照。
+
+
+
+
     if (await cleanupDuplicatedProviderModels(list)) {
       var relist = await api("GET", url);
       if (Array.isArray(relist)) list = relist;
     }
     S.serverProviders = list;
     S.serverProvidersLoaded = true;
-    // 服务端快照中已出现的 provider 已完成确认，可解除待同步状态
+
     Object.keys(S.pendingProviderKeys).forEach(function(key) {
       if (list.some(function(sp) { return sp && sp.id === key; })) delete S.pendingProviderKeys[key];
     });
     return true;
   } catch (_) {
-    return false; // 拉取失败时保留最后一次已确认快照
+    return false;
   }
 }
 
-// 检测并清理 /providers 快照里同一 provider 下重复的 model id（仅限 Tiger 管理的
-// 云端 provider，避免误动内置 provider）。返回是否执行过清理。
+
+
 async function cleanupDuplicatedProviderModels(list) {
   var cleaned = false;
   for (var i = 0; i < list.length; i++) {
@@ -153,64 +209,49 @@ async function cleanupDuplicatedProviderModels(list) {
   return cleaned;
 }
 
-// 把前端 providerKey（"local" / "local:xxx" / "provider/model" / 云端 provider key）解析成
-// Agent /config/model 接口需要的 { provider, model }；额外带上当前模型的上下文窗口
-// context_window，供 switchModel 在服务端确认前立即刷新 toolbar 的用量显示。
+
+
 export function resolveAgentModel(providerKey) {
   if (providerKey === "local" || providerKey.startsWith("local:")) {
-    // 本地模型统一走 tigerAgent.json 里自动维护的 local provider（唯一 model id 为 localModel）
+
     return { provider: "local", model: "localModel" };
   }
-  // "provider/model" 复合 key（服务端 provider 列表条目，含内置模型）
+
   var slash = providerKey.indexOf("/");
   if (slash > 0) {
-    var providerId = providerKey.slice(0, slash);
-    var modelId = providerKey.slice(slash + 1);
-    return { provider: providerId, model: modelId, context_window: findModelContextWindow(providerId, modelId) };
+    return { provider: providerKey.slice(0, slash), model: providerKey.slice(slash + 1) };
   }
   var p = S.providers.find(function(x) { return x.key === providerKey; });
-  if (p && p.model_id) return { provider: providerKey, model: p.model_id, context_window: modelContextWindow(p) };
-  // 回退：与后端 slugify_model_id 一致的派生规则
-  return { provider: providerKey, model: slugifyModelId(p ? p.name : providerKey), context_window: modelContextWindow(p) };
+  if (p && p.model_id) return { provider: providerKey, model: p.model_id };
+
+  return { provider: providerKey, model: slugifyModelId(p ? p.name : providerKey) };
 }
 
-// 在 /providers 快照（新键 ctx_size）与磁盘 provider 列表（旧键 context_window）中
-// 反查某个 provider/model 的上下文窗口，查不到返回 0（切换模型时的即时显示兜底，
-// 随后 refreshAgentInfo 会用服务端确认值覆盖）。
-function findModelContextWindow(providerId, modelId) {
-  var list = Array.isArray(S.serverProviders) ? S.serverProviders : [];
-  for (var i = 0; i < list.length; i++) {
-    var sp = list[i];
-    if (!sp || sp.id !== providerId) continue;
-    var models = Array.isArray(sp.models) ? sp.models : [];
-    for (var j = 0; j < models.length; j++) {
-      if (models[j] && models[j].id === modelId) return modelContextWindow(models[j]);
+
+
+
+export function contextWindowForKey(providerKey) {
+  if (!providerKey) return 0;
+  var slash = providerKey.indexOf("/");
+  var providerId = slash > 0 ? providerKey.slice(0, slash) : providerKey;
+  var modelId = slash > 0 ? providerKey.slice(slash + 1) : "";
+  if (S.serverProvidersLoaded) {
+    var sp = S.serverProviders.find(function(x) { return x && x.id === providerId; });
+    if (sp) {
+      var models = Array.isArray(sp.models) ? sp.models : [];
+      var hit = modelId
+        ? models.find(function(m) { return m && m.id === modelId; })
+        : models[0];
+      if (hit) return modelContextWindow(hit);
     }
   }
-  var p = S.providers.find(function(x) { return x.key === providerId; });
-  if (p && (!p.model_id || p.model_id === modelId)) return modelContextWindow(p);
-  return 0;
+  var disk = S.providers.find(function(x) { return x.key === providerId; });
+  return disk && disk.context_window ? Number(disk.context_window) || 0 : 0;
 }
 
-// 取第一个可用云端模型（provider/model 复合 key），无可用项时返回空串。
-// 删除当前激活的 provider 后用它兜底切换，避免把 active model 悬空到已停用的 local provider。
-export function firstCloudModelKey() {
-  var list = Array.isArray(S.serverProviders) ? S.serverProviders : [];
-  for (var i = 0; i < list.length; i++) {
-    var sp = list[i];
-    if (!sp || sp.id === "local") continue;
-    var models = Array.isArray(sp.models) ? sp.models : [];
-    for (var j = 0; j < models.length; j++) {
-      var m = models[j];
-      if (m && m.id) return { key: sp.id + "/" + m.id, name: m.name || m.id, context_window: modelContextWindow(m) };
-    }
-  }
-  return null;
-}
 
-// 内置隐藏模型名单：不再展示在 Agent 模型下拉中
-// 用数组 + indexOf 逐项精确匹配，避免对象属性查找命中 Object 原型链成员（constructor/toString 等）；
-// 任一项参数（model id / name / provider key）命中即隐藏。
+
+
 var HIDDEN_BUILTIN_MODELS = ["ghost"];
 
 function isHiddenBuiltinModel(a, b, c) {
@@ -222,25 +263,35 @@ function isHiddenBuiltinModel(a, b, c) {
   return false;
 }
 
-// 下拉底部「添加云端模型」入口的回调：由 agent.js 注入
-// （settings_dialog.js 已 import 本模块，反向直接 import 会形成循环依赖）
+
+
 var addCloudModelHandler = null;
 
 export function setAddCloudModelHandler(fn) {
   addCloudModelHandler = fn;
 }
 
-// 渲染云端模型下拉列表
+
 export function updateModelDropdown() {
   var dropdown = document.getElementById("agent-model-dropdown");
   if (!dropdown) return;
 
   dropdown.innerHTML = "";
 
-  var currentProvider = S.settings.agent_default_provider || "";
+  var currentProvider = S.settings.agent_default_provider || "local";
 
-  // 云端模型：运行中服务只信任 /providers 已确认快照（含 Agent 内置模型，一个 provider 可能多个 model）；
-  // 仅在没有 serverInfo 的离线状态下回退 tigerAgent.json 列表
+
+  var localItem = document.createElement("div");
+  var isLocalSelected = currentProvider === "local" || currentProvider.startsWith("local:");
+  localItem.className = "model-item" + (isLocalSelected ? " selected" : "");
+  localItem.innerHTML = '<span class="model-item-name">' + icon("hard-drive", 14) + ' Local Models</span><span class="model-item-ctx">' + _t("本地") + '</span>';
+  localItem.addEventListener("click", function() {
+    switchModel("local", "Local Model", 0);
+  });
+  dropdown.appendChild(localItem);
+
+
+
   var cloudEntries = [];
   if (S.serverProvidersLoaded) {
     var seenKeys = {};
@@ -251,38 +302,38 @@ export function updateModelDropdown() {
         if (!m || !m.id) return;
         if (isHiddenBuiltinModel(m.id, m.name)) return;
         var key = sp.id + "/" + m.id;
-        // 兼容尚未自愈的历史重复数据：同一 provider/model 只展示一条
+
         if (seenKeys[key]) return;
         seenKeys[key] = true;
         cloudEntries.push({
           key: key,
           providerId: sp.id,
           name: m.name || m.id,
-          context_window: modelContextWindow(m),
+          ctx: modelContextWindow(m),
           supports_images: m.supports_images === true,
         });
       });
     });
-    // 成功取得服务端快照后只展示服务端已确认条目；磁盘存在但热同步失败的 provider
-    // 仍可在设置列表中管理，但不得进入模型下拉触发不可用配置。
+
+
   } else if (!S.serverInfo) {
-    // 仅在没有运行中服务时回退磁盘配置；服务存在但快照请求失败时不展示未经确认的云端模型。
+
     S.providers.forEach(function(p) {
       if (S.pendingProviderKeys[p.key]) return;
-      // 磁盘配置下 model_id 取的是 providers.<key>.models[0]（见 list_cloud_providers），
-      // 离线态只能启动该模型，故命中即隐藏整个 provider 行；快照路径按单模型粒度过滤。
+
+
       if (isHiddenBuiltinModel(p.key, p.model_id || "", p.name || "")) return;
-      cloudEntries.push({ key: p.key, providerId: p.key, name: p.name, context_window: modelContextWindow(p), supports_images: p.supports_images === true });
+      cloudEntries.push({ key: p.key, providerId: p.key, name: p.name, ctx: p.context_window || 0, supports_images: p.supports_images === true });
     });
   }
 
-  // 同一 provider 下模型数（用于旧格式选中态兼容：旧设置只存 provider key）
+
   var providerModelCount = {};
   cloudEntries.forEach(function(c) {
     providerModelCount[c.providerId] = (providerModelCount[c.providerId] || 0) + 1;
   });
 
-  // 按名称排序，避免服务端 provider 遍历顺序不稳定导致列表位置每次刷新都变化
+
   cloudEntries.sort(function(a, b) { return a.name.localeCompare(b.name); });
 
   cloudEntries.forEach(function(p) {
@@ -290,20 +341,20 @@ export function updateModelDropdown() {
     var isSelected = currentProvider === p.key ||
       (currentProvider === p.providerId && providerModelCount[p.providerId] === 1);
     item.className = "model-item" + (isSelected ? " selected" : "");
-    var ctxStr = p.context_window ? formatTokens(p.context_window) : "";
-    item.innerHTML = '<span class="model-item-name">☁ ' + escapeHtml(p.name) + (p.supports_images ? ' 📷' : '') + '</span>' +
+    var ctxStr = p.ctx ? formatTokens(p.ctx) : "";
+    item.innerHTML = '<span class="model-item-name">' + icon("cloud", 14) + ' ' + escapeHtml(p.name) + (p.supports_images ? ' ' + icon("image", 13) : '') + '</span>' +
       (ctxStr ? '<span class="model-item-ctx">' + ctxStr + '</span>' : '');
     item.addEventListener("click", function() {
-      switchModel(p.key, p.name, p.context_window || 0);
+      switchModel(p.key, p.name, p.ctx);
     });
     dropdown.appendChild(item);
   });
 
-  // 固定在列表最底部：打开「添加云端模型」弹窗（与设置里的「+ 添加云端模型」同一逻辑）
+
   var addItem = document.createElement("div");
   addItem.className = "model-item model-add";
   addItem.id = "agent-model-add-cloud";
-  addItem.innerHTML = '<span class="model-item-name">+ ' + _t("添加云端模型") + '</span>';
+  addItem.innerHTML = '<span class="model-item-name">' + icon("plus", 13) + ' ' + _t("添加云端模型") + '</span>';
   addItem.addEventListener("click", function() {
     if (addCloudModelHandler) addCloudModelHandler();
   });
@@ -316,26 +367,26 @@ export function updateModelBtn() {
   var nameEl = document.getElementById("agent-model-name");
   if (!nameEl) return;
 
-  // 优先使用 agentInfo（服务端实际运行的模型），保持与消息元信息一致
+
   if (S.agentInfo && S.agentInfo.model && S.agentInfo.model.id) {
+
     if (S.agentInfo.model.id === "localModel") {
-      // 旧配置残留的本地模型（桌面端已不再支持本地部署）
-      nameEl.textContent = _t("未配置模型");
+      nameEl.textContent = "Local Model";
     } else {
-      // 优先用可读名称，无名称时回退 id
+
       nameEl.textContent = S.agentInfo.model.name || S.agentInfo.model.id;
     }
     return;
   }
 
-  // 回退到设置中的默认 provider（初始加载或 agentInfo 不可用时）
-  var provider = S.settings.agent_default_provider || "";
-  if (!provider) {
-    nameEl.textContent = _t("未配置模型");
-  } else if (provider === "local" || provider.startsWith("local:")) {
-    nameEl.textContent = _t("未配置模型");
+
+  var provider = S.settings.agent_default_provider || "local";
+
+
+  if (provider === "local" || provider.startsWith("local:")) {
+    nameEl.textContent = "Local Model";
   } else if (provider.indexOf("/") > 0) {
-    // "provider/model" 复合 key（服务端列表条目）：显示 model 部分
+
     nameEl.textContent = provider.slice(provider.indexOf("/") + 1);
   } else {
     var p = S.providers.find(function(x) { return x.key === provider; });

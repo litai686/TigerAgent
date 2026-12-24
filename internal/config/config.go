@@ -59,17 +59,11 @@ type ThinkingConfig struct {
 }
 
 type SelectedModel struct {
-	// The model id as used by the provider API.
-	// Required.
-	Model string `json:"model" jsonschema:"required,description=The model ID as used by the provider API,example=gpt-4o"`
-	// The model provider, same as the key/id used in the providers config.
-	// Required.
+	Model    string `json:"model" jsonschema:"required,description=The model ID as used by the provider API,example=gpt-4o"`
 	Provider string `json:"provider" jsonschema:"required,description=The model provider ID that matches a key in the providers config,example=openai"`
 
-	// Only used by models that use the openai provider and need this set.
 	ReasoningEffort string `json:"reasoning_effort,omitempty" jsonschema:"description=Reasoning effort level for OpenAI models that support it; none and off disable thinking when supported,enum=none,enum=low,enum=medium,enum=high,enum=off"`
 
-	// Used by anthropic models that can reason to indicate if the model should think.
 	Think    bool            `json:"think,omitempty" jsonschema:"description=Enable thinking mode for Anthropic models that support reasoning"`
 	Thinking *ThinkingConfig `json:"thinking,omitempty" jsonschema:"description=OpenAI-compatible thinking mode configuration"`
 
@@ -255,30 +249,19 @@ type MCPConfig struct {
 	EnabledTools  []string          `json:"enabled_tools,omitempty" jsonschema:"description=Allow list of tools from this MCP server,example=get-library-doc"`
 	Timeout       int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for MCP server connections,default=10,example=30,example=60,example=120"`
 
-	// Headers are HTTP headers for HTTP/SSE MCP servers. Values run
-	// through shell expansion at MCP startup, so $VAR and $(cmd)
-	// work. A header whose value resolves to the empty string (unset
-	// bare $VAR under lenient nounset, $(echo), or literal "") is
-	// omitted from the outgoing request rather than sent as
-	// "Header:".
 	Headers map[string]string `json:"headers,omitempty" jsonschema:"description=HTTP headers for HTTP/SSE MCP servers"`
 }
 
 type TUIOptions struct {
 	CompactMode bool   `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
 	DiffMode    string `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
-	// Here we can add themes later or any TUI related options
-	//
 
-	// Language is the UI display language. Supported values are "en" and
-	// "zh-CN". An empty value falls back to locale/env detection at startup.
 	Language    string      `json:"language,omitempty" jsonschema:"description=UI display language,enum=en,enum=zh-CN,default=zh-CN"`
 	Completions Completions `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
 	Transparent *bool       `json:"transparent,omitempty" jsonschema:"description=Enable transparent background for the TUI interface,default=false"`
 	Scrollbar   string      `json:"scrollbar,omitempty" jsonschema:"description=Chat scrollbar visibility,enum=default,enum=always,enum=never,default=default"`
 }
 
-// Completions defines options for the completions UI.
 type Completions struct {
 	MaxDepth *int `json:"max_depth,omitempty" jsonschema:"description=Maximum depth for the ls tool,default=0,example=10"`
 	MaxItems *int `json:"max_items,omitempty" jsonschema:"description=Maximum number of items to return for the ls tool,default=1000,example=100"`
@@ -288,11 +271,10 @@ func (c Completions) Limits() (depth, items int) {
 	return ptrValOr(c.MaxDepth, 0), ptrValOr(c.MaxItems, 0)
 }
 
-// Scrollbar visibility options.
 const (
-	ScrollbarDefault = "default" // Auto-hide after 2 seconds
-	ScrollbarAlways  = "always"  // Always show when content exceeds viewport
-	ScrollbarNever   = "never"   // Never show scrollbar
+	ScrollbarDefault = "default"
+	ScrollbarAlways  = "always"
+	ScrollbarNever   = "never"
 )
 
 type Permissions struct {
@@ -439,11 +421,6 @@ func (m MCPs) Sorted() []MCP {
 	return sorted
 }
 
-// EnabledMCPNames returns the sorted names of every MCP server that is not
-// disabled. The MCP resource tools are only worth advertising when this is
-// non-empty: a config that merely holds disabled servers gives the model tools
-// it has no legal server name to pass, which weak models fill in with a
-// placeholder ("none") and turn into a wasted failed call.
 func (c *Config) EnabledMCPNames() []string {
 	names := make([]string, 0, len(c.MCP))
 	for name, m := range c.MCP {
@@ -495,17 +472,6 @@ func (m MCPConfig) ResolvedArgs(r VariableResolver) ([]string, error) {
 	return out, nil
 }
 
-// ResolvedURL returns m.URL expanded through the given resolver. The
-// receiver is not mutated. Errors from the resolver are already
-// sanitized by ResolveValue and are wrapped with %w for errors.Is/As.
-//
-// URLs run through the same shell-expansion pipeline as the other
-// fields, so a literal '$' (e.g. OData query strings containing
-// $filter/$select) must be escaped as '\$' or '${DOLLAR:-$}' to avoid
-// being interpreted as a variable reference. Same constraint already
-// applies to command, args, env, and headers.
-//
-// See ResolvedEnv for guidance on picking a resolver.
 func (m MCPConfig) ResolvedURL(r VariableResolver) (string, error) {
 	if m.URL == "" {
 		return "", nil
@@ -517,27 +483,11 @@ func (m MCPConfig) ResolvedURL(r VariableResolver) (string, error) {
 	return v, nil
 }
 
-// ResolvedHeaders returns m.Headers with every value expanded through
-// the given resolver. A fresh map is allocated; m.Headers is never
-// mutated. On the first resolution failure it returns nil and an error
-// identifying the offending header name; the inner resolver error is
-// already sanitized by ResolveValue and is wrapped with %w so
-// errors.Is/As continues to work.
-//
-// A header whose value resolves to the empty string (unset bare $VAR
-// under lenient nounset, $(echo), or literal "") is omitted from the
-// returned map — sending "X-Auth:" with an empty value is rejected by
-// some providers and the user's intent in "optional, env-gated
-// header" is clearly "absent when the var isn't set."
-//
-// See ResolvedEnv for guidance on picking a resolver.
 func (m MCPConfig) ResolvedHeaders(r VariableResolver) (map[string]string, error) {
 	if len(m.Headers) == 0 {
 		return map[string]string{}, nil
 	}
 	out := make(map[string]string, len(m.Headers))
-	// Sort keys so failures are reported deterministically when more
-	// than one header would fail.
 	keys := make([]string, 0, len(m.Headers))
 	for k := range m.Headers {
 		keys = append(keys, k)
@@ -560,20 +510,12 @@ type Agent struct {
 	ID          string `json:"id,omitempty"`
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
-	// This is the id of the system prompt used by the agent
-	Disabled bool `json:"disabled,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
 
-	// The available tools for the agent
-	//  if this is nil, all tools are available
 	AllowedTools []string `json:"allowed_tools,omitempty"`
 
-	// this tells us which MCPs are available for this agent
-	//  if this is empty all mcps are available
-	//  the string array is the list of tools from the AllowedMCP the agent has available
-	//  if the string array is nil, all tools from the AllowedMCP are available
 	AllowedMCP map[string][]string `json:"allowed_mcp,omitempty"`
 
-	// Overrides the context paths for this agent
 	ContextPaths []string `json:"context_paths,omitempty"`
 }
 
@@ -588,13 +530,10 @@ type ToolLs struct {
 	MaxItems *int `json:"max_items,omitempty" jsonschema:"description=Maximum number of items to return for the ls tool,default=1000,example=100"`
 }
 
-// Limits returns the user-defined max-depth and max-items, or their defaults.
 func (t ToolLs) Limits() (depth, items int) {
 	return ptrValOr(t.MaxDepth, 0), ptrValOr(t.MaxItems, 0)
 }
 
-// defaultToolMaxResults caps how many results the glob and grep tools return
-// when the user has not configured a per-tool limit.
 const defaultToolMaxResults = 100
 
 type ToolGrep struct {
@@ -602,14 +541,10 @@ type ToolGrep struct {
 	MaxResults *int           `json:"max_results,omitempty" jsonschema:"description=Maximum number of matches returned by the grep tool,default=100,example=50"`
 }
 
-// GetTimeout returns the user-defined timeout or the default.
 func (t ToolGrep) GetTimeout() time.Duration {
 	return ptrValOr(t.Timeout, 5*time.Second)
 }
 
-// GetMaxResults returns the user-defined result cap or the default. Values
-// at or below zero fall back to the default so a misconfigured limit cannot
-// disable truncation entirely.
 func (t ToolGrep) GetMaxResults() int {
 	if t.MaxResults == nil || *t.MaxResults <= 0 {
 		return defaultToolMaxResults
@@ -622,14 +557,10 @@ type ToolGlob struct {
 	MaxResults *int           `json:"max_results,omitempty" jsonschema:"description=Maximum number of files returned by the glob tool,default=100,example=200"`
 }
 
-// GetTimeout returns the user-defined timeout or the default.
 func (t ToolGlob) GetTimeout() time.Duration {
 	return ptrValOr(t.Timeout, 30*time.Second)
 }
 
-// GetMaxResults returns the user-defined result cap or the default. Values
-// at or below zero fall back to the default so a misconfigured limit cannot
-// disable truncation entirely.
 func (t ToolGlob) GetMaxResults() int {
 	if t.MaxResults == nil || *t.MaxResults <= 0 {
 		return defaultToolMaxResults
@@ -637,23 +568,13 @@ func (t ToolGlob) GetMaxResults() int {
 	return *t.MaxResults
 }
 
-// HookConfig defines a user-configured shell command that fires on a hook
-// event (e.g. PreToolUse). This is a pure-data struct: matcher compilation
-// is owned by hooks.Runner so a JSON round-trip, merge, or reload can't
-// silently drop compiled state.
 type HookConfig struct {
-	// Friendly display name shown in the TUI. Falls back to Command when empty.
-	Name string `json:"name,omitempty" jsonschema:"description=Friendly display name shown in the TUI for this hook"`
-	// Regex pattern tested against the tool name. Empty means match all.
+	Name    string `json:"name,omitempty" jsonschema:"description=Friendly display name shown in the TUI for this hook"`
 	Matcher string `json:"matcher,omitempty" jsonschema:"description=Regex pattern tested against the tool name. Empty means match all tools."`
-	// Shell command to execute.
 	Command string `json:"command" jsonschema:"required,description=Shell command to execute when the hook fires"`
-	// Timeout in seconds. Default 30.
-	Timeout int `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for the hook command,default=30"`
+	Timeout int    `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for the hook command,default=30"`
 }
 
-// DisplayName returns the hook name for display purposes. It returns Name
-// when set, otherwise falls back to Command.
 func (h *HookConfig) DisplayName() string {
 	if h.Name != "" {
 		return h.Name
@@ -661,8 +582,6 @@ func (h *HookConfig) DisplayName() string {
 	return h.Command
 }
 
-// TimeoutDuration returns the hook timeout as a time.Duration, defaulting
-// to 30s.
 func (h *HookConfig) TimeoutDuration() time.Duration {
 	if h.Timeout <= 0 {
 		return 30 * time.Second
@@ -706,6 +625,12 @@ type Config struct {
 	// page into tigerAgent.json's top-level agent_proxy field.
 	AgentProxy *AgentProxyConfig `json:"agent_proxy,omitempty"`
 
+	// Desktop holds desktop-client settings (working directories, local
+	// model launch params, UI preferences) shared by ADM and ADM-Go. It
+	// lives only in the global admAgent.json and is managed through the
+	// /v1/settings API; workspace configs cannot override it.
+	Desktop *DesktopSettings `json:"desktop,omitempty" jsonschema:"description=Desktop client settings shared by ADM and ADM-Go (managed through /v1/settings)"`
+
 	// WorkDirectories is the server-side work directory list. The desktop
 	// picker reads it through GET /v1/settings; every path is interpreted on
 	// the server host (a remote desktop cannot open its own folders).
@@ -723,6 +648,54 @@ type Config struct {
 type AgentProxyConfig struct {
 	Enabled bool   `json:"enabled"`
 	URL     string `json:"url"`
+}
+
+// DesktopSettings is the top-level "desktop" section of the global
+// admAgent.json. See doc/plans/config-server-centralization-plan.md.
+type DesktopSettings struct {
+	Workdirs        []DesktopWorkdir     `json:"workdirs,omitempty" jsonschema:"description=Desktop working directories. The default entry is unique and cannot be removed directly"`
+	LaunchParams    *DesktopLaunchParams `json:"launch_params,omitempty" jsonschema:"description=Local model launch parameters shared by desktop clients"`
+	UI              *DesktopUISettings   `json:"ui,omitempty" jsonschema:"description=Desktop UI preferences shared by desktop clients"`
+	DebugLogging    bool                 `json:"debug_logging,omitempty" jsonschema:"description=Enable desktop debug logging (adm-desktop.jsonl). Default false"`
+	MigratedSources []string             `json:"migrated_sources,omitempty" jsonschema:"description=Legacy desktop config sources already imported (adm / adm-go)"`
+}
+
+// DesktopWorkdir is one entry of desktop.workdirs.
+type DesktopWorkdir struct {
+	Path      string `json:"path" jsonschema:"required,description=Working directory path"`
+	IsDefault bool   `json:"is_default,omitempty" jsonschema:"description=Whether this entry is the default working directory"`
+}
+
+// DesktopLaunchParams is desktop.launch_params: the local llama.cpp launch
+// parameters edited in the desktop settings page.
+type DesktopLaunchParams struct {
+	CtxSize           int      `json:"ctx_size,omitempty" jsonschema:"description=Context size for the local model,default=25600"`
+	Port              int      `json:"port,omitempty" jsonschema:"description=Local model server port (legacy compatibility field),default=5678"`
+	Host              string   `json:"host,omitempty" jsonschema:"description=Local model bind address,default=127.0.0.1"`
+	MultiGPU          bool     `json:"multi_gpu,omitempty" jsonschema:"description=Enable multi-GPU splitting,default=false"`
+	SplitMode         string   `json:"split_mode,omitempty" jsonschema:"description=llama.cpp --split-mode (none/layer/row/tensor),default=layer"`
+	TensorSplit       string   `json:"tensor_split,omitempty" jsonschema:"description=Comma separated GPU split ratios (llama.cpp --tensor-split)"`
+	MainGPU           int      `json:"main_gpu,omitempty" jsonschema:"description=Main GPU index (llama.cpp --main-gpu),default=0"`
+	Device            string   `json:"device,omitempty" jsonschema:"description=Device list for offload (llama.cpp --device)"`
+	ExcludeIntegrated bool     `json:"exclude_integrated,omitempty" jsonschema:"description=Exclude integrated GPUs when selecting devices,default=false"`
+	Reasoning         string   `json:"reasoning,omitempty" jsonschema:"description=Reasoning mode passed to llama.cpp (auto/on/off),default=auto"`
+	Temperature       *float64 `json:"temperature,omitempty" jsonschema:"description=Sampling temperature (llama.cpp --temp); null uses the server default"`
+}
+
+// DesktopSkillMeta records where a desktop-installed skill came from.
+type DesktopSkillMeta struct {
+	Sources   []string `json:"sources,omitempty" jsonschema:"description=Skill source scopes (global/project)"`
+	StoreName string   `json:"store_name,omitempty" jsonschema:"description=Original skill directory/store name"`
+}
+
+// DesktopUISettings is desktop.ui: UI preferences shared by desktop clients.
+type DesktopUISettings struct {
+	Theme         string                      `json:"theme,omitempty" jsonschema:"description=Desktop theme name,default=vscode"`
+	Language      string                      `json:"language,omitempty" jsonschema:"description=UI language (zh/en),default=zh"`
+	LiveReasoning bool                        `json:"live_reasoning,omitempty" jsonschema:"description=Render reasoning tokens live instead of on expand,default=false"`
+	StatsSort     string                      `json:"stats_sort,omitempty" jsonschema:"description=Stats page sort key,default=tokens"`
+	DecisionModes map[string]string           `json:"decision_modes,omitempty" jsonschema:"description=Per-session decision output modes"`
+	Skills        map[string]DesktopSkillMeta `json:"skills,omitempty" jsonschema:"description=Desktop skill bookkeeping keyed by skill real name"`
 }
 
 // WorkDirEntry is one entry of the server-side work directory list
@@ -748,8 +721,6 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 		}
 	}
 
-	// plain aliases Config without its methods, so this call uses the
-	// standard struct unmarshaling rather than recursing into this method.
 	type plain Config
 	aux := plain{}
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -759,17 +730,6 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// cloneForWrite returns a copy of c that the store's typed field mutators
-// may modify without racing readers of the currently published Config.
-//
-// Reads of a published Config take no lock beyond the pointer load, so a
-// mutator must never write through the live pointer. Instead it clones,
-// mutates the clone, and atomically swaps it in. The clone gives fresh
-// copies of every field a typed mutator touches in place — Models,
-// RecentModels, MCP, and Options (with its nested TUI pointer). Providers
-// is a *csync.Map (internally synchronized) and is shared by reference;
-// the remaining fields are immutable after load from the mutators'
-// standpoint and are likewise shared.
 func (c *Config) cloneForWrite() *Config {
 	nc := *c
 	nc.RecentModels = slices.Clone(c.RecentModels)
@@ -782,11 +742,12 @@ func (c *Config) cloneForWrite() *Config {
 		}
 		nc.Options = &opts
 	}
+	if c.Desktop != nil {
+		nc.Desktop = cloneDesktopSettings(c.Desktop)
+	}
 	return &nc
 }
 
-// ensureTUI returns c.Options.TUI, allocating Options and TUI as needed so
-// callers can assign TUI fields without nil checks.
 func (c *Config) ensureTUI() *TUIOptions {
 	if c.Options == nil {
 		c.Options = &Options{}
@@ -807,7 +768,6 @@ func (c *Config) EnabledProviders() []ProviderConfig {
 	return enabled
 }
 
-// IsConfigured  return true if at least one provider is configured
 func (c *Config) IsConfigured() bool {
 	return len(c.EnabledProviders()) > 0
 }
@@ -823,8 +783,6 @@ func (c *Config) GetModel(provider, model string) *ModelInfo {
 	return nil
 }
 
-// GetActiveProvider returns the provider config for the active model, or nil
-// if no active model is configured.
 func (c *Config) GetActiveProvider() *ProviderConfig {
 	if c.ActiveModel.Provider == "" {
 		return nil
@@ -835,8 +793,6 @@ func (c *Config) GetActiveProvider() *ProviderConfig {
 	return nil
 }
 
-// ActiveModelInfo returns the ModelInfo for the active model, or nil if it is
-// not configured or not found in the provider catalog.
 func (c *Config) ActiveModelInfo() *ModelInfo {
 	if c.ActiveModel.Provider == "" || c.ActiveModel.Model == "" {
 		return nil
@@ -936,11 +892,8 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 
 	switch providerID {
 	case "minimax", "minimax-china":
-		// NOTE: MiniMax has no good endpoint we can use to validate the API key.
 		return nil
 	case "alibaba-singapore":
-		// NOTE: Alibaba has no good endpoint we can use to validate the API key.
-		// Let's at least check the pattern.
 		if !strings.HasPrefix(apiKey, "sk-") {
 			return fmt.Errorf("invalid API key format for provider %s", c.ID)
 		}
@@ -980,16 +933,12 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 		baseURL = cmp.Or(baseURL, "https://generativelanguage.googleapis.com")
 		testURL = baseURL + "/v1beta/models?key=" + url.QueryEscape(apiKey)
 	case ProtocolBedrock:
-		// NOTE: Bedrock has a `/foundation-models` endpoint that we could in
-		// theory use, but apparently the authorization is region-specific,
-		// so it's not so trivial.
-		if strings.HasPrefix(apiKey, "ABSK") { // Bedrock API keys
+		if strings.HasPrefix(apiKey, "ABSK") {
 			return nil
 		}
 		return errors.New("not a valid bedrock api key")
 	case ProtocolVercel:
-		// NOTE: Vercel does not validate API keys on the `/models` endpoint.
-		if strings.HasPrefix(apiKey, "vck_") { // Vercel API keys
+		if strings.HasPrefix(apiKey, "vck_") {
 			return nil
 		}
 		return errors.New("not a valid vercel api key")
@@ -998,7 +947,6 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// 挂代理回调：代理配置下验证请求走代理，本地/内网地址自动直连
 	client := func() *http.Client {
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.Proxy = httpproxy.ProxyFunc()
@@ -1034,11 +982,6 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 	return nil
 }
 
-// resolveEnvs expands every value in envs through the given resolver
-// and returns a fresh "KEY=value" slice sorted by key. The input map is
-// not mutated. On the first resolution failure it returns nil and an
-// error identifying the offending variable; the inner resolver error is
-// already sanitized by ResolveValue and is wrapped with %w.
 func resolveEnvs(envs map[string]string, r VariableResolver) ([]string, error) {
 	if len(envs) == 0 {
 		return nil, nil

@@ -13,8 +13,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// retrySleep is the interval between non-blocking lock retries in the
-// blocking File path.
 const retrySleep = 100 * time.Millisecond
 
 func lockFile(ctx context.Context, f *os.File) (func(), error) {

@@ -43,22 +43,16 @@ func TestParallelWriteNote(t *testing.T) {
 	require.Contains(t, note, "another session wrote")
 	require.Contains(t, note, "file.go")
 
-	// The session's own write is not a cross-session signal.
 	require.Empty(t, parallelWriteNote(other, "session-1", "dir/file.go"))
 
-	// Marks past the window are noise (and are not reported).
 	stale := &noteTracker{lastWriter: "session-1", lastWrite: time.Now().Add(-time.Hour), hasMark: true}
 	require.Empty(t, parallelWriteNote(stale, "session-2", "dir/file.go"))
 
-	// Nothing recorded / no tracker / no session: no note.
 	require.Empty(t, parallelWriteNote(&noteTracker{}, "session-2", "dir/file.go"))
 	require.Empty(t, parallelWriteNote(nil, "session-2", "dir/file.go"))
 	require.Empty(t, parallelWriteNote(other, "", "dir/file.go"))
 }
 
-// TestWriteToolNotesOtherSessionWrite covers the wiring end to end: the tool
-// result carries the note and the tracker learns about this session's write
-// (which is what lets the *next* session be warned).
 func TestWriteToolNotesOtherSessionWrite(t *testing.T) {
 	t.Parallel()
 
@@ -84,8 +78,6 @@ func TestWriteToolNotesOtherSessionWrite(t *testing.T) {
 		"the tool must record its own write so a later session sees it")
 }
 
-// TestEditToolRecordsWrite is the same contract for edit (which funnels its
-// writes through createNewFile / replaceContent / deleteContent).
 func TestEditToolRecordsWrite(t *testing.T) {
 	t.Parallel()
 

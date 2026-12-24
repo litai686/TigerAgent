@@ -46,9 +46,6 @@ func TestCoderPromptDateIsISO(t *testing.T) {
 	require.Contains(t, out, "Today's date: 2025-12-31")
 }
 
-// TestCoderPromptDetectsGitInSubdirectory covers the workspace layout the old
-// os.Stat(".git") probe got wrong: opening a subdirectory of a repository used
-// to report "Is directory a git repo: no" and silently drop the git snapshot.
 func TestCoderPromptDetectsGitInSubdirectory(t *testing.T) {
 	t.Parallel()
 

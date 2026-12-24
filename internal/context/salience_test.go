@@ -55,8 +55,6 @@ func TestRuleExtractorFindsConstraintsAndGoals(t *testing.T) {
 }
 
 func TestRuleExtractorNoFalseDecision(t *testing.T) {
-	// "use" alone must not be promoted to a decision; only explicit choice
-	// words should.
 	msgs := []message.Message{
 		msg(message.Assistant, "You can use the tool to read the file."),
 	}

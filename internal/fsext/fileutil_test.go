@@ -10,11 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// toNative normalizes glob results, which use forward slashes on every
-// platform (the glob implementation runs paths through filepath.ToSlash),
-// to the OS-native separator so they can be compared against paths built
-// with filepath.Join. It is a no-op on platforms where the separator is
-// already '/'.
 func toNative(paths []string) []string {
 	out := make([]string, len(paths))
 	for i, p := range paths {
@@ -197,7 +192,6 @@ func TestGlobWithDoubleStar(t *testing.T) {
 		matches, truncated, err := GlobGitignoreAware("**", testDir, 0)
 		require.NoError(t, err)
 		require.False(t, truncated)
-		// Even empty directories should return the directory itself
 		require.Equal(t, []string{testDir}, toNative(matches))
 	})
 
@@ -265,7 +259,6 @@ func TestGlobWithDoubleStar(t *testing.T) {
 		tMiddle := base.Add(10 * time.Hour)
 		tNewest := base.Add(20 * time.Hour)
 
-		// Reverse the expected order
 		require.NoError(t, os.Chtimes(newestFile, tOldest, tOldest))
 		require.NoError(t, os.Chtimes(middleDir, tMiddle, tMiddle))
 		require.NoError(t, os.Chtimes(oldestFile, tNewest, tNewest))
@@ -275,8 +268,6 @@ func TestGlobWithDoubleStar(t *testing.T) {
 		require.False(t, truncated)
 		require.Len(t, matches, 3)
 
-		// Results should be sorted by mod time, but we set the oldestFile
-		// to have the most recent mod time
 		require.Equal(t, []string{oldestFile, middleDir, newestFile}, toNative(matches))
 	})
 }

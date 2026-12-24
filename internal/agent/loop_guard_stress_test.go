@@ -29,8 +29,6 @@ type stressScript struct {
 	step     func(n int) stressStep
 }
 
-// stressModel replays a stressScript and records what the loop actually sent
-// to the provider, so the test can report prompt growth and nudge injection.
 type stressModel struct {
 	mu                sync.Mutex
 	script            stressScript
@@ -188,10 +186,6 @@ func maxInt(xs []int) int {
 	return m
 }
 
-// TestStressStep5Replay replays ab9ece64: identical 6.4 KB reasoning and a
-// 5-call batch (bash + view×4) whose view offsets change every step, so the
-// old tool+input+output hash never repeated. The new guard must discard the
-// second step before its tools run and stop within the recovery ladder.
 func TestStressStep5Replay(t *testing.T) {
 	const stepsInField = 16
 	reasoning := stressParagraph("step5-reasoning", 80)
@@ -232,8 +226,6 @@ func TestStressStep5Replay(t *testing.T) {
 		model.steps, stepsInField, c.total(), stepsInField*5, model.nudgeHits, maxInt(model.promptBytes), model.summarizeRequests)
 }
 
-// TestStressRecallLoop replays e8bb932e: byte-identical text/reasoning plus a
-// recall call with the same 17 B input and a constant 1.2k-token result.
 func TestStressRecallLoop(t *testing.T) {
 	reasoning := stressParagraph("recall-reasoning", 20)
 	text := stressParagraph("recall-summary", 50)
@@ -266,8 +258,6 @@ func TestStressRecallLoop(t *testing.T) {
 		model.steps, c.recall.Load(), model.nudgeHits, maxInt(model.promptBytes))
 }
 
-// TestStressCrossTurnReplay checks that the repetition window survives a turn
-// boundary: the second turn must be stopped without executing its tool batch.
 func TestStressCrossTurnReplay(t *testing.T) {
 	reasoning := stressParagraph("cross-turn-reasoning", 80)
 	text := stressParagraph("cross-turn-summary", 80)
@@ -293,8 +283,6 @@ func TestStressCrossTurnReplay(t *testing.T) {
 	require.Equal(t, int32(1), firstTools)
 
 	c.views.Store(0)
-	// Reuse the same session agent: the signature window is per session and
-	// must not reset between turns.
 	err := runStressTurn(t, sa, sid, "continue")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "output degradation")
@@ -302,9 +290,6 @@ func TestStressCrossTurnReplay(t *testing.T) {
 	t.Logf("STRESS cross-turn: turn1_tools=%d turn2_tools=%d", firstTools, c.views.Load())
 }
 
-// TestStressNoFalsePositive alternates two distinct outputs (A-B-A-B) and
-// near-duplicate boilerplate. Neither is verbatim self-repetition, so the
-// guard must not end the turn.
 func TestStressNoFalsePositive(t *testing.T) {
 	prefix := stressParagraph("boilerplate", 25)
 	model := &stressModel{
@@ -333,8 +318,6 @@ func TestStressNoFalsePositive(t *testing.T) {
 	t.Logf("STRESS false-positive: model_steps=%d tools_executed=%d nudge_requests=%d", model.steps, c.views.Load(), model.nudgeHits)
 }
 
-// TestStressNoWriteSpin replays the read-only spin shape: one write followed by
-// many distinct reads. Only the no-write gate can catch it.
 func TestStressNoWriteSpin(t *testing.T) {
 	model := &stressModel{
 		script: stressScript{
@@ -366,15 +349,12 @@ func TestStressNoWriteSpin(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no_progress_guard")
 	require.Equal(t, int32(1), c.writes.Load(), "the run must have written exactly once")
-	// The final-summary nudge buys exactly one more tool step before the stop.
 	require.Equal(t, int32(defaultNoWriteHardStopAfter+1), c.views.Load())
 	require.Equal(t, 1, model.nudgeHits, "the no-write nudge must be injected exactly once")
 	t.Logf("STRESS no-write spin: model_steps=%d writes=%d reads=%d nudge_requests=%d",
 		model.steps, c.writes.Load(), c.views.Load(), model.nudgeHits)
 }
 
-// TestStressReadOnlyTaskNoFalsePositive ensures a legitimate read-only task
-// (no write ever) never trips the no-write gate.
 func TestStressReadOnlyTaskNoFalsePositive(t *testing.T) {
 	model := &stressModel{
 		script: stressScript{

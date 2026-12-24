@@ -75,8 +75,6 @@ func TestEnableDockerMCP(t *testing.T) {
 		err := store.EnableDockerMCP()
 		require.NoError(t, err)
 
-		// Check in-memory config via the store (copy-on-write publishes
-		// a new Config; the captured cfg pointer stays unchanged).
 		require.True(t, store.Config().IsDockerMCPEnabled())
 		mcpConfig, exists := store.Config().MCP[DockerMCPName]
 		require.True(t, exists)
@@ -85,7 +83,6 @@ func TestEnableDockerMCP(t *testing.T) {
 		require.Equal(t, []string{"mcp", "gateway", "run"}, mcpConfig.Args)
 		require.False(t, mcpConfig.Disabled)
 
-		// Check persisted config.
 		data, err := os.ReadFile(configPath)
 		require.NoError(t, err)
 		require.Contains(t, string(data), "docker")
@@ -140,14 +137,11 @@ func TestDisableDockerMCP(t *testing.T) {
 			resolver:       NewShellVariableResolver(env.New()),
 		}
 
-		// Verify it's enabled first.
 		require.True(t, cfg.IsDockerMCPEnabled())
 
 		err := store.DisableDockerMCP()
 		require.NoError(t, err)
 
-		// Check in-memory config via the store (copy-on-write publishes a
-		// new Config; the original cfg pointer is intentionally unchanged).
 		require.False(t, store.Config().IsDockerMCPEnabled())
 		_, exists := store.Config().MCP[DockerMCPName]
 		require.False(t, exists)

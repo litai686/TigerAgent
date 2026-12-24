@@ -134,11 +134,6 @@ func Connect(ctx context.Context, dataDir string, opts ...ConnectOption) (*sql.D
 		return nil, err
 	}
 
-	// Serialize all access through a single connection. SQLite
-	// serializes writes at the file level anyway, and allowing multiple
-	// pool connections to interleave writes/checkpoints (especially
-	// under concurrent sub-agents) has caused WAL/header desync
-	// resulting in SQLITE_NOTADB (26) on the next open.
 	conn.SetMaxOpenConns(1)
 
 	releaseLock := func() {
@@ -202,8 +197,6 @@ func Release(dataDir string) error {
 	return closeErr
 }
 
-// ResetPool closes all pooled connections and clears the pool. This is
-// intended for use in tests to ensure a clean state between test cases.
 func ResetPool() {
 	poolMu.Lock()
 	defer poolMu.Unlock()

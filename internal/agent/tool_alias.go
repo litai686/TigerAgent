@@ -38,17 +38,11 @@ var toolAliases = map[string]string{
 	"executebash": tools.BashToolName,
 }
 
-// aliasNumericArgs lists the argument keys models routinely stringify when they
-// write "read"-style calls ("offset": "117", "limit": "80"). The canonical tools
-// decode those fields into strict ints, so an aliased call would otherwise fail
-// on a purely cosmetic difference in spelling.
 var aliasNumericArgs = map[string]bool{
 	"offset": true,
 	"limit":  true,
 }
 
-// normalizeToolAliasKey folds the spelling differences models introduce in a
-// tool name so the lookup is insensitive to case, separators and whitespace.
 func normalizeToolAliasKey(name string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
@@ -62,7 +56,6 @@ func normalizeToolAliasKey(name string) string {
 	return b.String()
 }
 
-// findToolByName returns the catalogue entry with this exact name, or nil.
 func findToolByName(agentTools []fantasy.AgentTool, name string) fantasy.AgentTool {
 	for _, t := range agentTools {
 		if t.Info().Name == name {
@@ -72,10 +65,6 @@ func findToolByName(agentTools []fantasy.AgentTool, name string) fantasy.AgentTo
 	return nil
 }
 
-// resolveToolAlias maps a name the model emitted onto the canonical tool it
-// clearly meant. It returns nil when the name is already a real catalogue entry
-// (aliases never shadow a tool), when it is not a known alias, or when the
-// canonical target is missing from this session's catalogue.
 func resolveToolAlias(agentTools []fantasy.AgentTool, name string) (fantasy.AgentTool, string) {
 	if findToolByName(agentTools, name) != nil {
 		return nil, ""
@@ -91,9 +80,6 @@ func resolveToolAlias(agentTools []fantasy.AgentTool, name string) (fantasy.Agen
 	return tool, canonical
 }
 
-// normalizeAliasedInput rewrites stringified numbers in aliasNumericArgs back
-// into JSON numbers so the canonical tool's strict decoder accepts the payload.
-// Input that needs no rewriting is returned untouched.
 func normalizeAliasedInput(input string) string {
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(input), &args); err != nil || len(args) == 0 {

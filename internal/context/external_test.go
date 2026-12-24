@@ -16,7 +16,6 @@ func TestStateStorePutGetResolve(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "sk-1234567890secret", payload)
 
-	// Without the prefix also resolves.
 	payload, ok = s.Get(strings.TrimPrefix(ref, "ext://"))
 	require.True(t, ok)
 	require.Equal(t, "sk-1234567890secret", payload)
@@ -25,6 +24,5 @@ func TestStateStorePutGetResolve(t *testing.T) {
 	resolved := s.Resolve(text)
 	require.Equal(t, "call the api with sk-1234567890secret and continue", resolved)
 
-	// Unknown references are left untouched.
 	require.Equal(t, "ext://nope-9", s.Resolve("ext://nope-9"))
 }

@@ -30,13 +30,42 @@
 | GET | `/v1/logs` | cookie | 日志列表 |
 | GET | `/v1/logs/{name}` | cookie | 日志内容（`tail` 行数） |
 | DELETE | `/v1/logs` | cookie + CSRF | 清空日志 |
-| GET | `/v1/settings` | cookie | 读取设置 |
-| POST | `/v1/settings` | cookie + CSRF | 增量更新设置 |
+| GET | `/v1/settings` | cookie | 读取设置（Web 设置视图 + `revision` / `workdirs` / `launch_params` / `ui` / `debug` / `agent` 桌面设置视图合并返回） |
+| POST | `/v1/settings` | cookie + CSRF | 增量更新设置（Web 设置，含 `browser` / `providers` / `mcp` 等） |
+| PATCH | `/v1/settings` | cookie + CSRF + 本机 | 按字段更新桌面设置：`launch_params` / `ui` / `debug` / `agent`；字段传 `null` 恢复默认；返回 `{revision, changed, reload_errors}` |
+| POST | `/v1/settings/import` | cookie + CSRF + 本机 | 一次性导入旧桌面 `config.json`（body `{source: "adm"\|"adm-go", config}`）；返回 `{revision, changed, imported}` |
+| GET | `/v1/settings/workdirs` | cookie + 本机 | 桌面工作目录视图 `{revision, workdirs}`（默认 `~/home`） |
+| POST | `/v1/settings/workdirs` | cookie + CSRF + 本机 | 新增或设默认目录（body `{path, make_default}`） |
+| POST | `/v1/settings/workdirs/remove` | cookie + CSRF + 本机 | 移除目录（body `{path}`；默认项不可直接移除） |
+| POST | `/v1/settings/workdirs/default` | cookie + CSRF + 本机 | 切换默认目录（body `{path}`） |
+| POST | `/v1/settings/workdirs/validate` | cookie + CSRF + 本机 | 清理不存在的目录，返回 `{revision, removed, workdirs}` |
+| GET | `/v1/stats/overview` | cookie + 本机 | 按桌面工作目录聚合的统计总览（对话轮次 / 用时 / 工具调用 / Token 构成 / 近 30 天趋势 / 常用工具 / 项目明细）；`?force=1` 强制重算，结果带增量缓存 |
+| GET | `/v1/config/desktop` | cookie + 本机 | 旧桌面配置视图（`agent_vision_model` / `agent_proxy` / `options` / `local_provider`） |
+| PATCH | `/v1/config/desktop` | cookie + CSRF + 本机 | 局部更新桌面配置并重载工作区 |
+| GET | `/v1/config/browser` | cookie + 本机 | 读取浏览器配置视图 |
+| PATCH | `/v1/config/browser` | cookie + CSRF + 本机 | 局部更新浏览器配置（`enabled` 变化时重建工具） |
+| PUT | `/v1/config/model` | cookie + CSRF + 本机 | 更新全局活动模型（`{model}`） |
+| GET | `/v1/config/providers` | cookie + 本机 | 列出云 provider |
+| PUT | `/v1/config/providers/{key}` | cookie + CSRF + 本机 | 新增 / 更新 provider |
+| DELETE | `/v1/config/providers/{key}` | cookie + CSRF + 本机 | 删除 provider |
+| GET | `/v1/config/mcp` | cookie + 本机 | 列出 MCP 条目 |
+| PUT | `/v1/config/mcp` | cookie + CSRF + 本机 | 新增 / 更新 MCP |
+| POST | `/v1/config/mcp/remove` | cookie + CSRF + 本机 | 删除 MCP |
+| PUT | `/v1/clients/{client_id}/lease` | cookie + CSRF + 本机 | 登记 / 续期客户端租约（body `{ttl_sec}`，默认 45s、上限 120s；`--auto-exit` 或空闲退出开启时租约保持服务常驻，工作区与租约均空闲才退出） |
+| DELETE | `/v1/clients/{client_id}` | cookie + CSRF | 注销客户端并释放其租约，成功返回 204 |
 | POST | `/config/reload` | cookie + CSRF | 只读重载配置；配置源指纹未变化时直接跳过（不递增版本、不重建 Agent） |
 
 ### 设置字段：browser（内置浏览器工具）
 
 `POST /v1/settings` 的 `browser` 为整对象写入（`config.BrowserConfig`）；`GET /v1/settings` 返回补齐默认值后的有效配置。服务端无 GUI 桌面，浏览器固定以无头模式运行，没有 `headless` 开关。
+
+### 设置字段：desktop（全局桌面配置段）
+
+- 顶层 `desktop` 段仅写在全局 `tigerAgent.json`，工作区配置与旧路径配置中的 `desktop` 会被忽略；字段：`workdirs`、`launch_params`、`ui`、`debug_logging`、`migrated_sources`。
+- `PATCH /v1/settings` 的 `agent` 视图映射既有顶层字段：`model`（`model` / `recent_models`）、`vision_model`（`agent_vision_model`，内置视觉模型统一归一化为 `tigerAgent/auto-model`，旧名 `adm-models` / `admImage-model` 读取时自动归一化）、`proxy`（`agent_proxy`）、`allow_all_tools`（`options.bash_allow_all`）、`project_memory_sync`、`browser_enabled`、`browser_headless`、`max_summarize_tokens`（只读映射 `options.max_summarize_tokens`）。
+- `PATCH /v1/settings`、`/v1/settings/import`、`/v1/settings/workdirs*`、`/v1/stats/overview`、`/v1/config/*` 与 `/v1/clients/{client_id}/lease` 仅允许本机回环访问或已登录的 Web 会话（有效 `tiger_web` cookie，写请求需带 CSRF 头）访问；未认证的非 loopback 请求返回 403，错误码如 `[settings:local_only]` / `[config:local_only]`；`GET /v1/settings` 服务于已登录 Web UI。
+- 默认值：`launch_params` 的 `ctx_size=128000`、`port=5678`、`host=127.0.0.1`、`split_mode=layer`；`ui.theme=vscode`、`ui.language=zh`、`ui.stats_sort=tokens`；`workdirs` 默认 `~/home`。
+- `/v1/settings` 错误统一保留 `[settings:...]` / `[config:...]` 词表前缀；`/v1/stats/overview` 只读打开各工作区 SQLite（`tigerAgent.db`，自动兼容历史 `.tigerAgent` / 配置声明的数据目录）。
 
 | 字段 | 类型 | 默认/约束 | 说明 |
 | --- | --- | --- | --- |

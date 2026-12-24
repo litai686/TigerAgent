@@ -36,12 +36,6 @@ func (c *gatedCoordinator) RunAccepted(ctx context.Context, accept *agent.Accept
 	return c.Coordinator.RunAccepted(ctx, accept, sessionID, prompt, attachments...)
 }
 
-// newRealCoordinator builds a production agent.Coordinator over a
-// DB-backed session/message store, wrapped in a gate. It is constructed
-// through the real agent.NewCoordinator path (via the test-only
-// agenttest helper) with an offline-resolvable model: the
-// cancel-on-entry path under test persists a canceled turn and returns
-// before any model call, so no network I/O happens.
 func newRealCoordinator(t *testing.T) (*gatedCoordinator, session.Service, message.Service) {
 	t.Helper()
 	conn, err := db.Connect(t.Context(), t.TempDir())
@@ -50,13 +44,10 @@ func newRealCoordinator(t *testing.T) (*gatedCoordinator, session.Service, messa
 
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
-	messages := message.NewService(q)
+	messages := message.NewService(q, message.WithDB(conn))
 
 	coord, err := agenttest.NewCoordinator(t.Context(), t.TempDir(), sessions, messages)
 	require.NoError(t, err)
-	// Release the coordinator's rail3.db handle: this test bypasses the
-	// workspace/App teardown that normally calls Close, and Windows cannot
-	// remove the TempDir while the SQLite file is still open.
 	t.Cleanup(coord.Close)
 
 	return &gatedCoordinator{
@@ -66,21 +57,6 @@ func newRealCoordinator(t *testing.T) (*gatedCoordinator, session.Service, messa
 	}, sessions, messages
 }
 
-// TestSendMessage_AcceptedCancelRace_RealMachinery exercises the
-// 202/cancel race end-to-end through Backend.SendMessage against the
-// production agent.Coordinator (BeginAccepted + RunAccepted), not a
-// stub. It asserts that a cancel arriving after the prompt is accepted
-// but before the run becomes active is not lost: the accepted handle
-// reaches sessionAgent.Run and drives cancel-on-entry, which persists a
-// canceled turn instead of streaming.
-//
-// This test would fail if Coordinator.BeginAccepted returned nil (Cancel
-// would find no accepted run and record no mark, and the run would
-// receive a nil Accepted handle and skip cancel-on-entry) or if
-// Coordinator.RunAccepted dropped the handle on its way into
-// sessionAgent.Run (the run would likewise skip cancel-on-entry and try
-// to stream the model). In either case no FinishReasonCanceled turn
-// would be persisted.
 func TestSendMessage_AcceptedCancelRace_RealMachinery(t *testing.T) {
 	t.Parallel()
 	b, _ := newTestBackend(t)
@@ -93,26 +69,16 @@ func TestSendMessage_AcceptedCancelRace_RealMachinery(t *testing.T) {
 
 	require.NoError(t, b.SendMessage(ws.ID, proto.AgentMessage{SessionID: sess.ID, Prompt: "hi"}))
 
-	// Coordinator.BeginAccepted ran synchronously inside SendMessage
-	// before dispatch; the dispatched run has now entered the gate but
-	// has not yet called the real RunAccepted, so the accept handle is
-	// not yet consumed: the prompt is accepted but not active.
 	select {
 	case <-coord.entered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("dispatched run never entered RunAccepted")
 	}
 
-	// A cancel arriving now lands in the accepted-but-not-yet-active
-	// window and is only recorded because BeginAccepted incremented the
-	// accept counter.
 	require.NoError(t, b.CancelSession(ws.ID, sess.ID))
 
-	// Release the gate so the real RunAccepted threads the handle into
-	// sessionAgent.Run, which drives cancel-on-entry.
 	close(coord.gate)
 
-	// The dispatched run returns nil (cancel-on-entry), so runWG drains.
 	waited := make(chan struct{})
 	go func() {
 		ws.runWG.Wait()
@@ -124,8 +90,6 @@ func TestSendMessage_AcceptedCancelRace_RealMachinery(t *testing.T) {
 		t.Fatal("runWG.Wait did not complete after the canceled run returned")
 	}
 
-	// The accepted-but-not-yet-active cancel persisted a canceled turn
-	// rather than streaming a real response.
 	msgs, err := messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)
 	require.Len(t, msgs, 2)

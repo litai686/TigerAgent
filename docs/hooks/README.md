@@ -15,8 +15,9 @@ forward.
 - Hooks are just shell commands
 - Hooks can be written in any language because they’re just executables: Bash, Python, Node, Rust, Haskell, whatever
 - Hooks are Claude Code-compatible
-- tigerAgent ships with a builtin `tigerAgent-hook` skill write, edit, and configure
-  hooks; just tell tigerAgent how to configure tigerAgent
+- The hooks guide is a project-level skill at `.agents/skills/tigerAgent-hooks/SKILL.md`
+  (builtin hooks skill removed); copy it into a project to let tigerAgent write,
+  edit, and configure hooks
 - tigerAgent currently supports just one hook, `PreToolUse`, with plans to support
   the full gamut; please let us know which hooks you'd like to see next
 - Hooks run in parallel for speed, but their results compose in config order

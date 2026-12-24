@@ -16,8 +16,6 @@ func TestOmlxEnricher(t *testing.T) {
 	t.Run("populates context window and max tokens from /v1/models/status", func(t *testing.T) {
 		t.Parallel()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// oMLX serves the status endpoint under /v1 (base URL
-			// includes /v1), so the resolved path keeps the prefix.
 			require.Equal(t, "/v1/models/status", r.URL.Path)
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(omlxModelsStatusResponse{

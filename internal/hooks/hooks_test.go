@@ -218,7 +218,6 @@ func TestBuildPayload(t *testing.T) {
 	s := string(payload)
 	require.Contains(t, s, `"event":"`+EventPreToolUse+`"`)
 	require.Contains(t, s, `"tool_name":"bash"`)
-	// tool_input should be an object, not a string.
 	require.Contains(t, s, `"tool_input":{"command":"ls"}`)
 }
 
@@ -300,7 +299,6 @@ func TestRunnerTimeout(t *testing.T) {
 
 func TestRunnerDeduplication(t *testing.T) {
 	t.Parallel()
-	// Two hooks with the same command should only run once.
 	hookCfg := config.HookConfig{
 		Command: `echo '{"decision":"allow"}'`,
 	}
@@ -312,15 +310,12 @@ func TestRunnerDeduplication(t *testing.T) {
 
 func TestRunnerNoMatchingHooks(t *testing.T) {
 	t.Parallel()
-	// Hooks are empty.
 	r := NewRunner(nil, t.TempDir(), t.TempDir())
 	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
 	require.NoError(t, err)
 	require.Equal(t, DecisionNone, result.Decision)
 }
 
-// validatedHooks builds hook configs and runs ValidateHooks to compile
-// matcher regexes, mirroring the real config-load path.
 func validatedHooks(t *testing.T, hooks []config.HookConfig) []config.HookConfig {
 	t.Helper()
 	cfg := &config.Config{
@@ -384,9 +379,6 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 		require.Equal(t, DecisionNone, result.Decision)
 	})
 
-	// Runner must compile matchers itself; it cannot rely on
-	// ValidateHooks having run first. This is the guarantee that prevents
-	// the reload-drops-matcher class of bug.
 	t.Run("runner compiles matcher without ValidateHooks", func(t *testing.T) {
 		t.Parallel()
 		raw := []config.HookConfig{
@@ -403,8 +395,6 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 		require.Equal(t, DecisionNone, noop.Decision)
 	})
 
-	// A matcher that fails to compile at Runner construction must not
-	// degrade to match-everything; the hook is dropped instead.
 	t.Run("runner skips hooks with invalid matcher", func(t *testing.T) {
 		t.Parallel()
 		raw := []config.HookConfig{
@@ -509,7 +499,6 @@ func TestRunnerHookNameUsesDisplayName(t *testing.T) {
 
 func TestRunnerParallelExecution(t *testing.T) {
 	t.Parallel()
-	// Two hooks: one allows, one denies. Deny should win.
 	hooks := []config.HookConfig{
 		{Command: `echo '{"decision":"allow","context":"hook1"}'`},
 		{Command: `echo '{"decision":"deny","reason":"nope"}' ; exit 0`},
@@ -567,8 +556,6 @@ func TestAggregationUpdatedInput(t *testing.T) {
 			{Decision: DecisionAllow, UpdatedInput: `{"command":"second"}`},
 		}, `{"command":"orig","timeout":60}`)
 		require.Equal(t, DecisionAllow, agg.Decision)
-		// command overridden by second patch; keep preserved from first
-		// patch; timeout preserved from original input.
 		require.JSONEq(
 			t,
 			`{"command":"second","keep":"me","timeout":60}`,
@@ -581,7 +568,6 @@ func TestAggregationUpdatedInput(t *testing.T) {
 		agg := aggregate([]HookResult{
 			{Decision: DecisionAllow, UpdatedInput: `{"env":{"FOO":"bar"}}`},
 		}, `{"env":{"BAZ":"qux"},"command":"ls"}`)
-		// "env" is replaced entirely; "command" preserved.
 		require.JSONEq(
 			t,
 			`{"env":{"FOO":"bar"},"command":"ls"}`,
@@ -635,9 +621,6 @@ func TestAggregationUpdatedInput(t *testing.T) {
 
 	t.Run("null updated_input is a no-op", func(t *testing.T) {
 		t.Parallel()
-		// parseStdout converts null updated_input to "", so aggregate
-		// never sees a patch — the merged input is empty and the
-		// original tool_input is used unchanged.
 		r := parseStdout(`{"decision":"allow","updated_input":null}`)
 		require.Empty(t, r.UpdatedInput)
 		agg := aggregate([]HookResult{r}, `{"command":"orig"}`)
@@ -645,21 +628,10 @@ func TestAggregationUpdatedInput(t *testing.T) {
 	})
 }
 
-// TestRunnerAbandonRaceSafety verifies that if a hook's shell execution
-// does not yield to ctx cancellation within abandonGrace, runOne returns
-// promptly and never touches the shared stdout/stderr buffers again —
-// even while the abandoned goroutine continues to write to them.
-//
-// The substitute shell executor ignores ctx entirely, writes to Stdout
-// both before and after the abandon deadline, and only then returns.
-// Under -race this catches any code path in runOne that reads those
-// buffers after returning the DecisionNone abandon result.
 func TestRunnerAbandonRaceSafety(t *testing.T) {
 	origRunShell := runShell
 	t.Cleanup(func() { runShell = origRunShell })
 
-	// Synchronize shutdown with the abandoned goroutine so the test
-	// exits cleanly even under -race.
 	var wg sync.WaitGroup
 	release := make(chan struct{})
 	t.Cleanup(func() {
@@ -670,12 +642,7 @@ func TestRunnerAbandonRaceSafety(t *testing.T) {
 	runShell = func(_ context.Context, opts shell.RunOptions) error {
 		wg.Add(1)
 		defer wg.Done()
-		// Write before the caller observes ctx.Done(); the caller will
-		// not read the buffer while we still own it.
 		_, _ = io.WriteString(opts.Stdout, "before\n")
-		// Hold past ctx deadline + abandonGrace so the caller takes
-		// the abandon branch, then continue writing. If the caller
-		// reads these buffers after abandoning, -race will flag it.
 		select {
 		case <-time.After(5 * time.Second):
 		case <-release:
@@ -696,8 +663,6 @@ func TestRunnerAbandonRaceSafety(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, DecisionNone, result.Decision)
-	// Abandon must happen at ~timeout + abandonGrace. Allow generous
-	// slack so CI noise doesn't flake the test.
 	require.Less(t, elapsed, 3500*time.Millisecond,
 		"runOne should return within timeout+abandonGrace+slack")
 }

@@ -15,8 +15,6 @@ import (
 	admlog "github.com/tigerAgent/tigerAgent/internal/log"
 )
 
-// Manager owns browser sessions for the whole process. Sessions are keyed by
-// workspace path + session ID so parallel chats never share a tab or profile.
 type Manager struct {
 	mu          sync.Mutex
 	sessions    map[string]*Browser
@@ -24,9 +22,6 @@ type Manager struct {
 	cleanupOnce sync.Once
 }
 
-// staleProfileAge is how long an unused ephemeral profile may remain before
-// the next launch removes it. It only applies to profiles under the agent
-// data directory; explicit browser.profile_dir values are never removed.
 const staleProfileAge = 24 * time.Hour
 
 var (
@@ -34,8 +29,6 @@ var (
 	reaperOnce     sync.Once
 )
 
-// NewManager creates an empty manager. Tests use this; production uses
-// Default so every workspace shares the same registry.
 func NewManager() *Manager {
 	return &Manager{
 		sessions: make(map[string]*Browser),
@@ -43,7 +36,6 @@ func NewManager() *Manager {
 	}
 }
 
-// Default returns the process-wide manager and starts its idle reaper once.
 func Default() *Manager {
 	reaperOnce.Do(func() {
 		go defaultManager.reapLoop()
@@ -115,7 +107,6 @@ func (m *Manager) Get(ctx context.Context, store *config.ConfigStore, sessionID 
 	return created, nil
 }
 
-// Existing returns the live browser for a session without starting one.
 func (m *Manager) Existing(store *config.ConfigStore, sessionID string) (*Browser, bool) {
 	if store == nil || store.Config() == nil || sessionID == "" {
 		return nil, false
@@ -130,7 +121,6 @@ func (m *Manager) Existing(store *config.ConfigStore, sessionID string) (*Browse
 	return b, ok
 }
 
-// CloseSession closes every browser belonging to a session (one per workspace).
 func (m *Manager) CloseSession(sessionID string) {
 	suffix := "\x00" + sessionID
 	m.mu.Lock()
@@ -146,7 +136,6 @@ func (m *Manager) CloseSession(sessionID string) {
 	closeSessions(entries, "action")
 }
 
-// CloseWorkspace closes every browser belonging to one workspace.
 func (m *Manager) CloseWorkspace(workspace string) {
 	prefix := workspace + "\x00"
 	m.mu.Lock()
@@ -162,7 +151,6 @@ func (m *Manager) CloseWorkspace(workspace string) {
 	closeSessions(entries, "workspace")
 }
 
-// CloseAll closes every browser. It is called from app shutdown.
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
 	entries := make([]sessionEntry, 0, len(m.sessions))
@@ -175,8 +163,6 @@ func (m *Manager) CloseAll() {
 	closeSessions(entries, "shutdown")
 }
 
-// Reap closes sessions idle longer than their configured timeout. Exposed for
-// tests; the production reaper calls it on a ticker.
 func (m *Manager) Reap(now time.Time) {
 	m.mu.Lock()
 	var entries []sessionEntry
@@ -224,9 +210,6 @@ func (m *Manager) reapLoop() {
 	}
 }
 
-// cleanupStaleProfiles removes old ephemeral profile directories left behind
-// by crashes or launch failures. Live sessions and recent directories are
-// kept; removal is best-effort because Chromium may still hold files.
 func (m *Manager) cleanupStaleProfiles(dataDir string) {
 	base := filepath.Join(dataDir, "browser", "profiles")
 	entries, err := os.ReadDir(base)
@@ -264,8 +247,6 @@ func sessionKey(workspace, sessionID string) string {
 	return workspace + "\x00" + sessionID
 }
 
-// sessionEntry is a browser removed from the registry that still needs to be
-// closed (and the close logged).
 type sessionEntry struct {
 	key     string
 	browser *Browser
@@ -278,8 +259,6 @@ func closeSessions(entries []sessionEntry, reason string) {
 	}
 }
 
-// emitBrowserEvent records browser lifecycle changes so a stale session in the
-// model's history can be traced to an idle reap, LRU eviction or shutdown.
 func emitBrowserEvent(level slog.Level, evt, msg, sessionID string, attrs map[string]any) {
 	if attrs == nil {
 		attrs = map[string]any{}
@@ -319,9 +298,6 @@ func profileDirFor(store *config.ConfigStore, sessionID string, cfg *config.Brow
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return "", false, err
 	}
-	// A unique profile per launch avoids Chromium's single-instance handoff:
-	// if a stale Edge/Chrome process still holds a previously used profile,
-	// the new process exits without opening the requested debug port.
 	dir, err := os.MkdirTemp(base, sessionHash(store.WorkingDir(), sessionID)+"-")
 	if err != nil {
 		return "", false, err

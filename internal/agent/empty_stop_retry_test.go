@@ -28,8 +28,6 @@ func TestEmptyStopRetry(t *testing.T) {
 			Messages []llm.Message `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		// Count assistant turns already in the conversation = how many times
-		// the model has been called this run.
 		calls := 0
 		for _, m := range body.Messages {
 			if m.Role == llm.RoleAssistant {
@@ -39,7 +37,6 @@ func TestEmptyStopRetry(t *testing.T) {
 
 		var content string
 		if calls < 2 {
-			// Degenerate empty stop (no content) — the local-model failure.
 			content = ""
 		} else {
 			content = "FINAL_ANALYSIS: the project is a Go CLI."

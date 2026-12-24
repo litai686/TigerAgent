@@ -7,7 +7,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/config"
 )
 
-// ValidateURL enforces the configured scheme/host policy before navigation.
 func ValidateURL(cfg *config.BrowserConfig, raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

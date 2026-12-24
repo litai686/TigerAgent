@@ -17,20 +17,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/shell"
 )
 
-// SendMessage validates and accepts a prompt for the workspace's agent,
-// then dispatches the run on a goroutine bound to the workspace context
-// and returns immediately. It does not wait for the LLM turn to
-// complete: the run's lifetime is owned by the workspace, not by the
-// caller. Errors from the dispatched run reach observers through the
-// agent event channels (a notify.TypeAgentError notification), not
-// through this return value.
-//
-// SendMessage returns synchronously when the request cannot be accepted:
-// ErrWorkspaceNotFound if the workspace is missing, ErrAgentNotInitialized
-// if its coordinator is nil, the structural validation errors from
-// agent.ValidateCall (ErrEmptyPrompt, ErrSessionMissing) when the prompt
-// or session is missing, and ErrWorkspaceClosing if the workspace is
-// being torn down.
 func (b *Backend) SendMessage(workspaceID string, msg proto.AgentMessage) error {
 	return b.SendMessageContext(context.Background(), workspaceID, msg)
 }
@@ -69,30 +55,6 @@ func (b *Backend) SendMessageContext(ctx context.Context, workspaceID string, ms
 	return nil
 }
 
-// runAgent executes an accepted agent run for the workspace. It owns the
-// accept reservation (releasing it on return) and the runWG ticket added
-// by SendMessage. The run is bound to the workspace context so its
-// lifetime is independent of any client's HTTP request.
-//
-// On a non-cancel error it surfaces the failure to observers via a
-// notify.TypeAgentError notification (lossy, best-effort). That alone is
-// not a reliable terminal signal: the agent-event fan-in uses lossy
-// subscribers, so a non-interactive caller blocking on its RunID could hang
-// if the event is dropped. To guarantee termination, when msg.RunID is
-// non-empty and the coordinator did not already publish the run's
-// authoritative terminal RunComplete (e.g. the error was returned before
-// sessionAgent.Run executed, such as a readyWg or UpdateModels failure),
-// runAgent emits an errored RunComplete on the must-deliver
-// runCompletions broker so the waiter observes a deterministic terminal
-// event. context.Canceled is expected (sessionAgent.Run already
-// publishes the cancelled terminal marker) and produces no error
-// terminal event.
-//
-// When msg.RunID is non-empty it is attached to the context via
-// agent.WithRunID so the coordinator can stamp the terminal
-// notify.RunComplete event with that correlator. A run-complete marker
-// is also attached so the coordinator can report whether it published
-// the terminal event, letting runAgent avoid a duplicate fallback.
 func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.AcceptedRun, tr admlog.Trace) {
 	defer ws.runWG.Done()
 	defer accept.Close()
@@ -110,18 +72,8 @@ func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.
 		ctx = agent.WithRunID(ctx, msg.RunID)
 	}
 	ctx = agent.WithRunCompleteMarker(ctx)
-	// 决策轮规格随 context 下传（decision_ctx.go），coordinator 在构造
-	// SessionAgentCall 时读取；nil 时普通轮行为完全不变。
 	ctx = agent.WithDecisionSpec(ctx, msg.Decision.ToSpec())
 
-	// This goroutine is detached from the HTTP handler that accepted the
-	// prompt, so net/http's recoverHandler cannot see it: an unrecovered
-	// panic would take down the whole server process (the desktop surfaces
-	// that as "service exited unexpectedly, restarting" and the running turn
-	// simply disappears). Mirror the queued-turn guard in agent.go: log the
-	// stack, dump it to the dedicated panic file, and give subscribers a
-	// deterministic failed terminal state. Fatal runtime throws that recover
-	// cannot catch are covered by log.installCrashOutput.
 	defer func() {
 		rec := recover()
 		if rec == nil {
@@ -138,18 +90,12 @@ func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.
 
 	_, err := ws.AgentCoordinator.RunAccepted(ctx, accept, msg.SessionID, msg.Prompt, proto.AttachmentsToMessage(msg.Attachments)...)
 	if err == nil || errors.Is(err, context.Canceled) || agent.IsSessionGoneErr(err) {
-		// IsSessionGoneErr: the session was deleted while the run was still
-		// active (its own RunComplete was already published as cancelled by
-		// sessionAgent.Run), so there is nothing left to report to clients.
 		return
 	}
 
 	b.publishRunFailure(ctx, ws, msg, err)
 }
 
-// publishRunFailure reports a non-cancel run error to interactive observers and
-// guarantees a terminal RunComplete for RunID waiters when the coordinator did
-// not already publish one.
 func (b *Backend) publishRunFailure(ctx context.Context, ws *Workspace, msg proto.AgentMessage, err error) {
 	tr := admlog.TraceFromContext(ctx)
 	reason, errEntry := agent.ClassifyTurnError(err)
@@ -162,9 +108,6 @@ func (b *Backend) publishRunFailure(ctx context.Context, ws *Workspace, msg prot
 		Message:   err.Error(),
 	})
 
-	// Reliable terminal fallback. Only needed when a RunID waiter
-	// exists and the coordinator has not already emitted the run's
-	// terminal RunComplete; otherwise this would be a duplicate.
 	if msg.RunID == "" || agent.RunCompletePublished(ctx) {
 		return
 	}
@@ -177,7 +120,6 @@ func (b *Backend) publishRunFailure(ctx context.Context, ws *Workspace, msg prot
 	}
 }
 
-// GetAgentInfo returns the agent's model and busy status.
 func (b *Backend) GetAgentInfo(workspaceID string) (proto.AgentInfo, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -197,13 +139,6 @@ func (b *Backend) GetAgentInfo(workspaceID string) (proto.AgentInfo, error) {
 	return agentInfo, nil
 }
 
-// InitAgent initializes the coder agent for the workspace.
-//
-// It is idempotent: when a coordinator is already present this is a no-op.
-// Workspace creation defers agent construction (app.WithDeferredAgentInit), so
-// the first call does the real build; later calls (page remounts, send retries)
-// only confirm it exists instead of rebuilding a second coordinator, its task
-// sub-agent and their rail3.db handles.
 func (b *Backend) InitAgent(ctx context.Context, workspaceID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -224,7 +159,6 @@ func (b *Backend) InitAgent(ctx context.Context, workspaceID string) error {
 	return err
 }
 
-// UpdateAgent reloads the agent model configuration.
 func (b *Backend) UpdateAgent(ctx context.Context, workspaceID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -234,8 +168,6 @@ func (b *Backend) UpdateAgent(ctx context.Context, workspaceID string) error {
 	return ws.UpdateAgentModel(ctx)
 }
 
-// CancelSession cancels an ongoing agent operation for the given
-// session.
 func (b *Backend) CancelSession(workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -248,7 +180,6 @@ func (b *Backend) CancelSession(workspaceID, sessionID string) error {
 	return nil
 }
 
-// SummarizeSession triggers a session summarization.
 func (b *Backend) SummarizeSession(ctx context.Context, workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -262,10 +193,6 @@ func (b *Backend) SummarizeSession(ctx context.Context, workspaceID, sessionID s
 	return ws.AgentCoordinator.Summarize(ctx, sessionID)
 }
 
-// UndoSession rolls back an agent turn for the session: it restores the working
-// tree to that turn's pre-turn state and deletes the turn's messages and
-// file-history versions. An empty anchor rolls back the most recent turn; a
-// non-empty anchor rolls back that turn and every turn after it.
 func (b *Backend) UndoSession(ctx context.Context, workspaceID, sessionID, anchor string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -279,7 +206,6 @@ func (b *Backend) UndoSession(ctx context.Context, workspaceID, sessionID, ancho
 	return ws.AgentCoordinator.Undo(ctx, sessionID, anchor)
 }
 
-// QueuedPrompts returns the number of queued prompts for the session.
 func (b *Backend) QueuedPrompts(workspaceID, sessionID string) (int, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -293,7 +219,6 @@ func (b *Backend) QueuedPrompts(workspaceID, sessionID string) (int, error) {
 	return ws.AgentCoordinator.QueuedPrompts(sessionID), nil
 }
 
-// ClearQueue clears the prompt queue for the session.
 func (b *Backend) ClearQueue(workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -306,8 +231,6 @@ func (b *Backend) ClearQueue(workspaceID, sessionID string) error {
 	return nil
 }
 
-// QueuedPromptsList returns the list of queued prompt strings for a
-// session.
 func (b *Backend) QueuedPromptsList(workspaceID, sessionID string) ([]string, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -321,8 +244,6 @@ func (b *Backend) QueuedPromptsList(workspaceID, sessionID string) ([]string, er
 	return ws.AgentCoordinator.QueuedPromptsList(sessionID), nil
 }
 
-// RunShellCommand runs a shell command in the workspace directory and
-// persists the command + output as a user message in the session.
 func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req proto.ShellCommandRequest) (proto.ShellCommandResponse, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {

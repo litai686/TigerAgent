@@ -7,9 +7,6 @@ import (
 	"sync"
 )
 
-// progressWriter wraps an io.Writer and calls onProgress with each write.
-// It is safe for concurrent use from multiple goroutines (e.g. stdout and
-// stderr writing simultaneously).
 type progressWriter struct {
 	mu         sync.Mutex
 	buf        bytes.Buffer
@@ -26,8 +23,6 @@ func (w *progressWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// RunAndCaptureStream executes a shell command and streams output chunks
-// to onProgress as they arrive. Returns the complete output and exit code.
 func RunAndCaptureStream(ctx context.Context, opts RunOptions, onProgress func(string)) (CaptureResult, error) {
 	if opts.Env == nil {
 		opts.Env = os.Environ()

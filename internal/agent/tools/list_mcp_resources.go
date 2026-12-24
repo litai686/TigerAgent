@@ -29,9 +29,6 @@ const ListMCPResourcesToolName = "list_mcp_resources"
 //go:embed list_mcp_resources.md
 var listMCPResourcesDescription string
 
-// placeholderMCPNames are the values models pass for mcp_name when they never
-// learned a real server name. They must be rejected before the MCP layer, which
-// would otherwise answer with a generic "not found" the model cannot act on.
 var placeholderMCPNames = []string{"none", "null", "nil", "n/a", "na", "unknown"}
 
 const placeholderMCPNameError = "mcp_name must be a real MCP server name; omit mcp_name to list resources from every enabled server"
@@ -47,9 +44,6 @@ func NewListMCPResourcesTool(cfg *config.ConfigStore, permissions permission.Ser
 		func(ctx context.Context, params ListMCPResourcesParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			params.MCPName = strings.TrimSpace(params.MCPName)
 
-			// An omitted name means "every enabled server": the tool is the only
-			// way for the caller to learn URIs, and it cannot require a name it is
-			// also the source of.
 			names := []string{params.MCPName}
 			allServers := params.MCPName == ""
 			switch {
@@ -71,12 +65,11 @@ func NewListMCPResourcesTool(cfg *config.ConfigStore, permissions permission.Ser
 			p, err := permissions.Request(
 				ctx,
 				permission.CreatePermissionRequest{
-					SessionID:  sessionID,
-					Path:       relPath,
-					ToolCallID: call.ID,
-					ToolName:   ListMCPResourcesToolName,
-					Action:     "list",
-					// Every server name is listed so one approval covers them all.
+					SessionID:   sessionID,
+					Path:        relPath,
+					ToolCallID:  call.ID,
+					ToolName:    ListMCPResourcesToolName,
+					Action:      "list",
 					Description: fmt.Sprintf("List MCP resources from %s", strings.Join(names, ", ")),
 					Params:      ListMCPResourcesPermissionsParams(params),
 				},
@@ -92,7 +85,6 @@ func NewListMCPResourcesTool(cfg *config.ConfigStore, permissions permission.Ser
 			for _, name := range names {
 				resources, err := mcp.ListResources(ctx, cfg, name)
 				if err != nil {
-					// One broken server must not hide the others' resources.
 					lines = append(lines, fmt.Sprintf("- [%s] error: %v", name, err))
 					continue
 				}

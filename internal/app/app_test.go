@@ -30,7 +30,6 @@ func TestSetupSubscriber_NormalFlow(t *testing.T) {
 	var wg sync.WaitGroup
 	setupSubscriber(ctx, &wg, "test", src.Subscribe, out)
 
-	// Yield so the subscriber goroutine can call src.Subscribe before we publish.
 	time.Sleep(10 * time.Millisecond)
 
 	src.Publish(pubsub.CreatedEvent, "hello")
@@ -48,8 +47,6 @@ func TestSetupSubscriber_NormalFlow(t *testing.T) {
 	wg.Wait()
 }
 
-// TestSetupSubscriber_ContextCancellation verifies the goroutine exits cleanly
-// when the context is cancelled.
 func TestSetupSubscriber_ContextCancellation(t *testing.T) {
 	t.Parallel()
 
@@ -76,8 +73,6 @@ func TestSetupSubscriber_ContextCancellation(t *testing.T) {
 	}
 }
 
-// TestEvents_ZeroConsumers verifies that publishing with no subscribers does
-// not block or panic.
 func TestEvents_ZeroConsumers(t *testing.T) {
 	t.Parallel()
 
@@ -86,7 +81,6 @@ func TestEvents_ZeroConsumers(t *testing.T) {
 
 	require.Equal(t, 0, broker.GetSubscriberCount())
 
-	// Must not block.
 	done := make(chan struct{})
 	go func() {
 		broker.Publish(pubsub.UpdatedEvent, tea.Msg("msg1"))
@@ -101,8 +95,6 @@ func TestEvents_ZeroConsumers(t *testing.T) {
 	}
 }
 
-// TestEvents_OneConsumer verifies that a single subscriber receives every event
-// exactly once.
 func TestEvents_OneConsumer(t *testing.T) {
 	t.Parallel()
 
@@ -129,8 +121,6 @@ func TestEvents_OneConsumer(t *testing.T) {
 	}
 }
 
-// TestEvents_NConsumers verifies that every subscriber receives every event
-// exactly once, regardless of how many concurrent consumers are attached.
 func TestEvents_NConsumers(t *testing.T) {
 	t.Parallel()
 
@@ -151,7 +141,6 @@ func testNConsumers(t *testing.T, n int) {
 	broker := pubsub.NewBroker[tea.Msg]()
 	defer broker.Shutdown()
 
-	// Subscribe all N consumers before publishing.
 	channels := make([]<-chan pubsub.Event[tea.Msg], n)
 	for i := range n {
 		channels[i] = broker.Subscribe(ctx)
@@ -163,7 +152,6 @@ func testNConsumers(t *testing.T, n int) {
 		broker.Publish(pubsub.UpdatedEvent, tea.Msg(i))
 	}
 
-	// Each consumer must receive all numEvents messages.
 	var wg sync.WaitGroup
 	for i, ch := range channels {
 		wg.Go(func() {

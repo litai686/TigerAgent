@@ -15,7 +15,6 @@ func TestApproxTokenCount(t *testing.T) {
 	require.Equal(t, 1, ApproxTokenCount("a"))
 	require.Equal(t, 1, ApproxTokenCount("abcd"))
 	require.Equal(t, 2, ApproxTokenCount("abcde"))
-	// 12 chars → 3 tokens.
 	require.Equal(t, 3, ApproxTokenCount("abcdefghijkl"))
 }
 
@@ -32,7 +31,6 @@ func TestTracker_LoadedNamesAndCount(t *testing.T) {
 	require.Equal(t, 2, tr.LoadedCount())
 	require.Equal(t, []string{"a", "b"}, tr.LoadedNames())
 
-	// Nil safety.
 	var nilTr *Tracker
 	require.Equal(t, 0, nilTr.LoadedCount())
 	require.Nil(t, nilTr.LoadedNames())
@@ -45,7 +43,6 @@ func TestDiscoverBuiltinWithStates(t *testing.T) {
 	require.NotEmpty(t, skills)
 	require.NotEmpty(t, states)
 
-	// Every returned skill should have a corresponding StateNormal entry.
 	ok := 0
 	for _, s := range states {
 		if s.State == StateNormal {
@@ -89,7 +86,6 @@ func TestGetLatestStates(t *testing.T) {
 }
 
 func TestGetLatestStates_Isolation(t *testing.T) {
-	// Not parallel - manipulates package-level cache.
 	prev := GetLatestStates()
 	t.Cleanup(func() { SetLatestStates(prev) })
 

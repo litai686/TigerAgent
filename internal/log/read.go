@@ -17,9 +17,6 @@ import (
 
 var desktopLogPath atomic.Value
 
-// SetDesktopLog records the path registered by the desktop client. The
-// admAgent_logs tool and `admAgent logs --source desktop` run inside the server
-// process, where ADM_DESKTOP_LOG is normally absent for a reused server.
 func SetDesktopLog(path string) {
 	if path != "" {
 		desktopLogPath.Store(path)

@@ -17,8 +17,6 @@ func reasoningModel(selected, defaultEffort string, levels []string, canReason b
 	}
 }
 
-// deepseekModel builds a Model whose provider/model ID contains "deepseek"
-// so isDeepSeekModel returns true.
 func deepseekModel(selected, defaultEffort string, levels []string) Model {
 	m := reasoningModel(selected, defaultEffort, levels, true)
 	m.ModelCfg.Provider = "deepseek"
@@ -58,9 +56,6 @@ func TestEffectiveThinking(t *testing.T) {
 	}
 }
 
-// TestEffectiveReasoningEffort covers the selection/fallback chain, including
-// backward compatibility with the legacy stored values "" and "auto" that
-// older ADM frontends wrote (both must behave as "not selected").
 func TestEffectiveReasoningEffort(t *testing.T) {
 	t.Parallel()
 	std := []string{"low", "medium", "high"}
@@ -86,7 +81,6 @@ func TestEffectiveReasoningEffort(t *testing.T) {
 		{"no levels accepts standard selection", reasoningModel("high", "", nil, true), "high"},
 		{"no levels no selection omits parameter", reasoningModel("", "", nil, true), ""},
 		{"no levels legacy auto omits parameter", reasoningModel("auto", "", nil, true), ""},
-		// DeepSeek maps "high" → "max"; other efforts pass through unchanged.
 		{"deepseek high mapped to max", deepseekModel("high", "medium", std), "max"},
 		{"deepseek low unchanged", deepseekModel("low", "medium", std), "low"},
 		{"deepseek medium unchanged", deepseekModel("medium", "high", std), "medium"},

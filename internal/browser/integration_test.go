@@ -124,7 +124,6 @@ func TestBrowserIntegrationSurvivesConnectDeadline(t *testing.T) {
 	page := b.Page()
 	require.NoError(t, page.Navigate(ctx, httpServer.URL, "load", 20*time.Second))
 
-	// Let the old connect deadline (2s) pass before touching the page.
 	time.Sleep(3 * time.Second)
 
 	url, title := page.Info(ctx)

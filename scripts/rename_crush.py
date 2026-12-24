@@ -169,7 +169,6 @@ def main():
     print("=" * 60)
 
     for dirpath, dirnames, filenames in os.walk(PROJECT_ROOT):
-        # Skip directories
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
 
         for filename in filenames:
@@ -234,7 +233,6 @@ def main():
 
     print(f"\nRenamed {rename_count} files/directories.")
 
-    # Remove old compiled binaries (will be rebuilt with new name)
     print("\n" + "=" * 60)
     print("Step 3: Remove old compiled binaries")
     print("=" * 60)

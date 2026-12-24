@@ -32,9 +32,6 @@ func (s *slowUpdateQuerier) UpdateMessage(ctx context.Context, arg db.UpdateMess
 	return s.Querier.UpdateMessage(ctx, arg)
 }
 
-// newTestService spins up a fresh in-memory message.Service backed by a
-// temporary on-disk SQLite database. Returns the service plus a session
-// ID to attach messages to.
 func newTestService(t *testing.T, opts ...ServiceOption) (Service, string) {
 	t.Helper()
 	conn, err := db.Connect(t.Context(), t.TempDir())
@@ -46,12 +43,10 @@ func newTestService(t *testing.T, opts ...ServiceOption) (Service, string) {
 	sess, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
-	svc := NewService(q, opts...)
+	svc := NewService(q, append([]ServiceOption{WithDB(conn)}, opts...)...)
 	return svc, sess.ID
 }
 
-// eventCollector consumes broker events into a slice in a goroutine
-// and exposes thread-safe Snapshot / Reset helpers for assertions.
 type eventCollector struct {
 	mu     sync.Mutex
 	events []pubsub.Event[Message]
@@ -94,7 +89,6 @@ func (c *eventCollector) reset() {
 func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 	t.Parallel()
 
-	// Long-enough debounce that we can verify nothing flushes prematurely.
 	svc, sessionID := newTestService(t, WithDebounce(50*time.Millisecond))
 
 	subCtx, cancelSub := context.WithCancel(t.Context())
@@ -106,21 +100,17 @@ func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 		Role: Assistant,
 	})
 	require.NoError(t, err)
-	// Drop the CreatedEvent emitted by Create.
 	time.Sleep(5 * time.Millisecond)
 	collector.reset()
 
-	// Push 5 deltas inside a single debounce window.
 	for i := 0; i < 5; i++ {
 		msg.AppendContent("a")
 		require.NoError(t, svc.Update(t.Context(), msg))
 	}
 
-	// Before the debounce expires no UpdatedEvent should have landed.
 	time.Sleep(10 * time.Millisecond)
 	require.Empty(t, collector.snapshot(), "no events should land before debounce window expires")
 
-	// Wait for the debounce timer to fire.
 	require.Eventually(t, func() bool {
 		return len(collector.snapshot()) >= 1
 	}, time.Second, 5*time.Millisecond)
@@ -129,7 +119,6 @@ func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 	require.Equal(t, pubsub.UpdatedEvent, events[0].Type)
 	require.Equal(t, "aaaaa", events[0].Payload.Content().Text)
 
-	// Final state must be persisted.
 	got, err := svc.Get(t.Context(), msg.ID)
 	require.NoError(t, err)
 	require.Equal(t, "aaaaa", got.Content().Text)
@@ -150,8 +139,6 @@ func TestUpdate_TerminalUpdatesFlushSynchronously(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	collector.reset()
 
-	// AddFinish makes the message terminal; Update must flush
-	// synchronously even with a 1-hour debounce.
 	msg.AppendContent("done")
 	msg.AddFinish(FinishReasonEndTurn, "", "")
 	require.NoError(t, svc.Update(t.Context(), msg))
@@ -177,7 +164,6 @@ func TestUpdate_ToolCallStructuralChangeFlushes(t *testing.T) {
 	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
 	require.NoError(t, err)
 
-	// Adding a new tool call is a structural change → sync flush.
 	msg.AddToolCall(ToolCall{ID: "tc1", Name: "view", Finished: false})
 	require.NoError(t, svc.Update(t.Context(), msg))
 
@@ -186,7 +172,6 @@ func TestUpdate_ToolCallStructuralChangeFlushes(t *testing.T) {
 	require.Len(t, got.ToolCalls(), 1)
 	require.Equal(t, "tc1", got.ToolCalls()[0].ID)
 
-	// Marking the tool call finished is also a structural change.
 	msg.AddToolCall(ToolCall{ID: "tc1", Name: "view", Input: "{}", Finished: true})
 	require.NoError(t, svc.Update(t.Context(), msg))
 
@@ -203,14 +188,12 @@ func TestUpdate_ReasoningEndFlushes(t *testing.T) {
 	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
 	require.NoError(t, err)
 
-	// Reasoning deltas alone debounce.
 	msg.AppendReasoningContent("hmm")
 	require.NoError(t, svc.Update(t.Context(), msg))
 	got, err := svc.Get(t.Context(), msg.ID)
 	require.NoError(t, err)
 	require.Empty(t, got.ReasoningContent().Thinking, "reasoning delta should still be in the debounce buffer")
 
-	// FinishThinking sets FinishedAt → terminal flush.
 	msg.FinishThinking()
 	require.NoError(t, svc.Update(t.Context(), msg))
 
@@ -230,7 +213,6 @@ func TestFlush_DrainsPendingDebouncedUpdates(t *testing.T) {
 	msg.AppendContent("buffered")
 	require.NoError(t, svc.Update(t.Context(), msg))
 
-	// Without a flush the SQL row is unchanged from Create.
 	got, err := svc.Get(t.Context(), msg.ID)
 	require.NoError(t, err)
 	require.Empty(t, got.Content().Text)
@@ -241,7 +223,6 @@ func TestFlush_DrainsPendingDebouncedUpdates(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "buffered", got.Content().Text)
 
-	// Subsequent Flush is a no-op.
 	require.NoError(t, svc.Flush(t.Context(), msg.ID))
 }
 
@@ -272,9 +253,6 @@ func TestFlushAll_DrainsAllPending(t *testing.T) {
 func TestUpdate_OrderingMatchesNonCoalesced(t *testing.T) {
 	t.Parallel()
 
-	// Compare the final state after coalesced vs zero-debounce updates.
-	// A sequence of interleaved text/reasoning/tool-call updates must
-	// converge to the same final DB row either way.
 	build := func(svc Service, sessionID string) Message {
 		msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
 		require.NoError(t, err)
@@ -325,7 +303,6 @@ func TestDelete_DropsPendingState(t *testing.T) {
 
 	require.NoError(t, svc.Delete(t.Context(), msg.ID))
 
-	// FlushAll after Delete must not write to the deleted row.
 	require.NoError(t, svc.FlushAll(t.Context()))
 
 	_, err = svc.Get(t.Context(), msg.ID)
@@ -335,7 +312,6 @@ func TestDelete_DropsPendingState(t *testing.T) {
 func TestBroker_PublishLossyDropCounter(t *testing.T) {
 	t.Parallel()
 
-	// Tiny channel buffer so we can saturate from a single sender.
 	b := pubsub.NewBrokerWithOptions[int](1)
 	defer b.Shutdown()
 
@@ -344,7 +320,6 @@ func TestBroker_PublishLossyDropCounter(t *testing.T) {
 	sub := b.Subscribe(subCtx)
 	require.NotNil(t, sub)
 
-	// Don't read from sub. Saturate the buffer.
 	for range 100 {
 		b.Publish(pubsub.UpdatedEvent, 1)
 	}
@@ -365,10 +340,8 @@ func TestBroker_PublishMustDeliverHonorsTimeout(t *testing.T) {
 	sub := b.Subscribe(subCtx)
 	require.NotNil(t, sub)
 
-	// Saturate: one event sits in the buffer, the second must wait.
 	b.Publish(pubsub.UpdatedEvent, 1)
 
-	// PublishMustDeliver should block up to 20ms then drop.
 	start := time.Now()
 	b.PublishMustDeliver(t.Context(), pubsub.UpdatedEvent, 2)
 	elapsed := time.Since(start)
@@ -413,7 +386,6 @@ func TestBroker_PublishMustDeliverWithReader(t *testing.T) {
 		b.PublishMustDeliver(t.Context(), pubsub.UpdatedEvent, i)
 	}
 
-	// All 10 should land within the must-deliver timeout window.
 	require.Eventually(t, func() bool { return received.Load() == 10 },
 		time.Second, 5*time.Millisecond,
 		"all must-deliver events should reach an active subscriber")
@@ -477,11 +449,6 @@ func TestUpdate_ZeroDebounceFlushesEveryUpdate(t *testing.T) {
 	}
 }
 
-// TestFlush_WaitsForInFlightWrite reproduces the failure where Flush
-// or FlushAll could return before a concurrent in-flight SQL write
-// completed. We block UpdateMessage on a release channel, fire the
-// debounce timer, then call Flush and assert it does not return until
-// the in-flight write actually lands.
 func TestFlush_WaitsForInFlightWrite(t *testing.T) {
 	t.Parallel()
 
@@ -499,7 +466,6 @@ func TestFlush_WaitsForInFlightWrite(t *testing.T) {
 		release: make(chan struct{}),
 		started: make(chan struct{}),
 	}
-	// Short debounce so the timer fires quickly.
 	svc := NewService(slow, WithDebounce(10*time.Millisecond))
 
 	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
@@ -507,17 +473,12 @@ func TestFlush_WaitsForInFlightWrite(t *testing.T) {
 	msg.AppendContent("payload")
 	require.NoError(t, svc.Update(t.Context(), msg))
 
-	// Wait for the timer-fired flush to enter UpdateMessage.
 	select {
 	case <-slow.started:
 	case <-time.After(time.Second):
 		t.Fatal("timer-fired flush never reached UpdateMessage")
 	}
 
-	// At this point the buffer is dirty=false but flushing=true. A
-	// naive Flush would early-return on !dirty. Spawn Flush in a
-	// goroutine and assert it has not returned while the write is
-	// still blocked.
 	flushDone := make(chan error, 1)
 	go func() { flushDone <- svc.Flush(t.Context(), msg.ID) }()
 
@@ -525,10 +486,8 @@ func TestFlush_WaitsForInFlightWrite(t *testing.T) {
 	case err := <-flushDone:
 		t.Fatalf("Flush returned %v while in-flight write was still blocked", err)
 	case <-time.After(50 * time.Millisecond):
-		// Expected: Flush is correctly waiting.
 	}
 
-	// Release the slow write; Flush must now return cleanly.
 	close(slow.release)
 	select {
 	case err := <-flushDone:
@@ -537,15 +496,11 @@ func TestFlush_WaitsForInFlightWrite(t *testing.T) {
 		t.Fatal("Flush did not return after in-flight write completed")
 	}
 
-	// The SQL row should now reflect the buffered payload.
 	got, err := svc.Get(t.Context(), msg.ID)
 	require.NoError(t, err)
 	require.Equal(t, "payload", got.Content().Text)
 }
 
-// TestFlushAll_WaitsForInFlightWrite asserts FlushAll picks up IDs
-// whose buffer is currently flushing (dirty=false) so shutdown and
-// session-switch callers don't return while an SQL write is mid-flight.
 func TestFlushAll_WaitsForInFlightWrite(t *testing.T) {
 	t.Parallel()
 
@@ -598,18 +553,6 @@ func TestFlushAll_WaitsForInFlightWrite(t *testing.T) {
 	require.Equal(t, "payload", got.Content().Text)
 }
 
-// TestUpdate_StructuralFlushUsesMustDeliver covers the second review
-// finding: structural terminal events (tool-call add, tool-call
-// finish, reasoning end) must publish via the must-deliver path even
-// when the message itself is not yet IsFinished.
-//
-// We detect which path was taken by saturating a subscriber's channel
-// buffer with no reader. With a short must-deliver timeout, the
-// must-deliver path increments [pubsub.Broker.MustDeliverDropCount]
-// after the timeout expires; the lossy path increments
-// [pubsub.Broker.DropCount] immediately. The two counters are
-// disjoint, so they precisely identify which call site published the
-// event.
 func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 	t.Parallel()
 
@@ -651,10 +594,7 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 			sess, err := sessions.Create(t.Context(), "test")
 			require.NoError(t, err)
 
-			// Replace the default broker with a tiny buffer + short
-			// must-deliver timeout so we can fully saturate from a
-			// single sender and observe drops without long waits.
-			svc := NewService(q, WithDebounce(time.Hour))
+			svc := NewService(q, WithDB(conn), WithDebounce(time.Hour))
 			impl := svc.(*service)
 			impl.Shutdown()
 			impl.Broker = pubsub.NewBrokerWithOptions[Message](1)
@@ -667,23 +607,11 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 			msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
 			require.NoError(t, err)
 
-			// Saturate the subscriber's buffer (capacity 1). The
-			// CreatedEvent from Create above already left one event
-			// in the buffer; we never read sub, so the next publish
-			// has nowhere to go.
-			_ = sub // intentionally not drained.
+			_ = sub
 
-			// Drive the structural change. With debounce=1h, Update
-			// flushes synchronously and routes through whichever
-			// publish path the service chose for structural events.
 			tc.mut(&msg)
 			require.NoError(t, svc.Update(t.Context(), msg))
 
-			// Must-deliver timeout (40ms) should have expired with
-			// no drain. If structural events are routed through
-			// must-deliver: MustDeliverDropCount > 0, DropCount
-			// unchanged. If routed through lossy Publish:
-			// DropCount > 0, MustDeliverDropCount == 0.
 			require.Eventually(t, func() bool {
 				return impl.MustDeliverDropCount() >= 1
 			}, time.Second, 5*time.Millisecond,

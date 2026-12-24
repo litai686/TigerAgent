@@ -7,7 +7,6 @@ import (
 )
 
 func BenchmarkLoadFromConfigPaths(b *testing.B) {
-	// Create temp config files with realistic content.
 	tmpDir := b.TempDir()
 
 	globalConfig := filepath.Join(tmpDir, "global.json")
@@ -61,7 +60,6 @@ func BenchmarkLoadFromConfigPaths(b *testing.B) {
 }
 
 func BenchmarkLoadFromConfigPaths_MissingFiles(b *testing.B) {
-	// Test with mix of existing and non-existing paths.
 	tmpDir := b.TempDir()
 
 	existingConfig := filepath.Join(tmpDir, "exists.json")
@@ -86,7 +84,6 @@ func BenchmarkLoadFromConfigPaths_MissingFiles(b *testing.B) {
 }
 
 func BenchmarkLoadFromConfigPaths_Empty(b *testing.B) {
-	// Test with no config files.
 	tmpDir := b.TempDir()
 	configPaths := []string{
 		filepath.Join(tmpDir, "nonexistent1.json"),

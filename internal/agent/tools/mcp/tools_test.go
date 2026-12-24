@@ -19,7 +19,7 @@ func TestEnsureRawBytes(t *testing.T) {
 	}{
 		{
 			name:     "already base64 encoded",
-			input:    []byte("SGVsbG8gV29ybGQh"), // "Hello World!" in base64
+			input:    []byte("SGVsbG8gV29ybGQh"),
 			wantData: []byte("Hello World!"),
 		},
 		{
@@ -29,7 +29,7 @@ func TestEnsureRawBytes(t *testing.T) {
 		},
 		{
 			name:     "raw binary with high bytes",
-			input:    []byte{0xFF, 0xD8, 0xFF, 0xE0}, // JPEG header
+			input:    []byte{0xFF, 0xD8, 0xFF, 0xE0},
 			wantData: []byte{0xFF, 0xD8, 0xFF, 0xE0},
 		},
 		{
@@ -39,7 +39,7 @@ func TestEnsureRawBytes(t *testing.T) {
 		},
 		{
 			name:     "base64 with padding",
-			input:    []byte("YQ=="), // "a" in base64
+			input:    []byte("YQ=="),
 			wantData: []byte("a"),
 		},
 		{

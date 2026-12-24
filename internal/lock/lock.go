@@ -25,16 +25,8 @@ import (
 	"os"
 )
 
-// ErrContended is returned by TryFile when the lock is already held by
-// another process.
 var ErrContended = errors.New("file lock is held by another process")
 
-// File acquires an exclusive advisory lock on the file at path, blocking
-// until the lock is acquired or ctx is cancelled. It returns a release
-// function that drops the lock and closes the underlying file descriptor.
-//
-// Pass a context with a deadline (e.g. context.WithTimeout) to bound the
-// wait. Pass context.Background() to block indefinitely.
 func File(ctx context.Context, path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -53,9 +45,6 @@ func File(ctx context.Context, path string) (func(), error) {
 	}, nil
 }
 
-// TryFile is like File but returns ErrContended immediately if the lock
-// is already held by another process. Use this when you want to fail
-// fast rather than wait.
 func TryFile(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {

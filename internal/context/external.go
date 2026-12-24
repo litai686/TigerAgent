@@ -7,10 +7,6 @@ import (
 	"sync"
 )
 
-// StateStore externalizes volatile, bulky state (tool handles, credentials,
-// in-progress task IDs) out of the prompt. Callers store the payload and get
-// back a stable reference (ext://<id>) to inline instead of the raw value,
-// keeping Rail 1 small and avoiding leaking secrets into the model context.
 type StateStore struct {
 	mu    sync.Mutex
 	seq   uint64
@@ -19,12 +15,10 @@ type StateStore struct {
 
 var refRe = regexp.MustCompile(`ext://[^\s"')\]}]+`)
 
-// NewStateStore returns an empty store.
 func NewStateStore() *StateStore {
 	return &StateStore{items: make(map[string]string)}
 }
 
-// Put stores payload under a fresh reference of the form ext://<kind>-<seq>.
 func (s *StateStore) Put(kind, payload string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -34,7 +28,6 @@ func (s *StateStore) Put(kind, payload string) string {
 	return "ext://" + id
 }
 
-// Get returns the payload for a reference (with or without the ext:// prefix).
 func (s *StateStore) Get(ref string) (string, bool) {
 	id := strings.TrimPrefix(ref, "ext://")
 	s.mu.Lock()
@@ -43,7 +36,6 @@ func (s *StateStore) Get(ref string) (string, bool) {
 	return v, ok
 }
 
-// Resolve replaces every ext:// reference in text with its stored payload.
 func (s *StateStore) Resolve(text string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

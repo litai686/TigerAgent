@@ -159,7 +159,6 @@ func TestExpandValue_Errors(t *testing.T) {
 
 	t.Run("inner stderr is truncated to byte budget", func(t *testing.T) {
 		t.Parallel()
-		// Emit more than maxInnerStderrBytes bytes of 'X' on stderr.
 		long := strings.Repeat("X", maxInnerStderrBytes*2)
 		_, err := ExpandValue(
 			t.Context(),
@@ -176,11 +175,6 @@ func TestExpandValue_Errors(t *testing.T) {
 	})
 }
 
-// TestExpandValue_StrictToggle pins the NoUnset escape hatch: when a
-// caller flips strict mode on, bare $UNSET must error instead of
-// expanding to the empty string. Must not run in parallel: it mutates
-// the package-level NoUnset atomic, so a parallel peer observing the
-// flipped value would break the lenient default other tests assume.
 func TestExpandValue_StrictToggle(t *testing.T) {
 	NoUnset.Store(true)
 	t.Cleanup(func() { NoUnset.Store(false) })
@@ -195,10 +189,6 @@ func TestExpandValue_StrictToggle(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestExpandValue_RequiredOptIn pins the per-reference opt-in strict
-// idiom ${VAR:?msg}: it must error whether or not the global NoUnset
-// toggle is on, so config authors can mark individual credentials as
-// required without flipping the global default.
 func TestExpandValue_RequiredOptIn(t *testing.T) {
 	t.Parallel()
 

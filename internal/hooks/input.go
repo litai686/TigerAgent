@@ -28,7 +28,6 @@ type Payload struct {
 	ToolInput json.RawMessage `json:"tool_input"`
 }
 
-// BuildPayload constructs the JSON stdin payload for a hook command.
 func BuildPayload(eventName, sessionID, cwd, toolName, toolInputJSON string) []byte {
 	toolInput := json.RawMessage(toolInputJSON)
 	if !json.Valid(toolInput) {
@@ -88,7 +87,6 @@ func parseStdout(stdout string) HookResult {
 		return HookResult{Decision: DecisionNone}
 	}
 
-	// Claude Code compat: if hookSpecificOutput is present, parse that.
 	if hso, ok := raw["hookSpecificOutput"]; ok {
 		return parseClaudeCodeOutput(hso)
 	}
@@ -123,13 +121,10 @@ func parseStdout(stdout string) HookResult {
 	return result
 }
 
-// parseContext accepts either a single string or an array of strings and
-// returns a newline-joined value with empty entries dropped.
 func parseContext(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
 	}
-	// String form.
 	if raw[0] == '"' {
 		var s string
 		if err := json.Unmarshal(raw, &s); err == nil {
@@ -137,7 +132,6 @@ func parseContext(raw json.RawMessage) string {
 		}
 		return ""
 	}
-	// Array form.
 	if raw[0] == '[' {
 		var items []string
 		if err := json.Unmarshal(raw, &items); err != nil {
@@ -154,8 +148,6 @@ func parseContext(raw json.RawMessage) string {
 	return ""
 }
 
-// parseClaudeCodeOutput handles the Claude Code hook output format:
-// {"hookSpecificOutput": {"permissionDecision": "allow", ...}}
 func parseClaudeCodeOutput(data json.RawMessage) HookResult {
 	var hso struct {
 		PermissionDecision       string          `json:"permissionDecision"`
@@ -173,7 +165,6 @@ func parseClaudeCodeOutput(data json.RawMessage) HookResult {
 		Context:  hso.AdditionalContext,
 	}
 
-	// Marshal updatedInput back to a string for our opaque format.
 	if len(hso.UpdatedInput) > 0 && string(hso.UpdatedInput) != "null" {
 		result.UpdatedInput = string(hso.UpdatedInput)
 	}
@@ -181,21 +172,16 @@ func parseClaudeCodeOutput(data json.RawMessage) HookResult {
 	return result
 }
 
-// rawToString converts a json.RawMessage to a string suitable for use
-// as opaque tool input. It accepts both a JSON object (nested) and a
-// JSON string (stringified, for backward compatibility).
 func rawToString(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
 	}
-	// If it's a JSON string, unwrap it.
 	if raw[0] == '"' {
 		var s string
 		if err := json.Unmarshal(raw, &s); err == nil {
 			return s
 		}
 	}
-	// Otherwise it's an object/array — use as-is.
 	return string(raw)
 }
 

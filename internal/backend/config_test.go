@@ -37,9 +37,6 @@ func awaitConfigChanged(t *testing.T, evc <-chan pubsub.Event[tea.Msg], workspac
 	}
 }
 
-// newPublishingWorkspace creates a real workspace through the backend
-// so its embedded *app.App is wired up and SendEvent works. It returns
-// the backend, the workspace, and a fresh event subscription.
 func newPublishingWorkspace(t *testing.T) (*Backend, *Workspace, <-chan pubsub.Event[tea.Msg]) {
 	t.Helper()
 	xdgIsolated(t)
@@ -85,14 +82,6 @@ func TestRemoveConfigField_PublishesConfigChanged(t *testing.T) {
 
 func TestUpdatePreferredModel_PublishesConfigChanged(t *testing.T) {
 	if raceEnabled {
-		// UpdatePreferredModel writes config.Models concurrently
-		// with the agent coordinator's async sub-agent builder
-		// that reads it via buildAgentModels. That race is
-		// pre-existing in the codebase and unrelated to this
-		// item; ConfigStore mutations are not currently
-		// synchronized against background readers in [app.App].
-		// The mutator → publish wiring is unit-tested via
-		// publishConfigChanged regardless.
 		t.Skip("skipped under -race: pre-existing race between ConfigStore writes and agent coordinator startup")
 	}
 	b, ws, evc := newPublishingWorkspace(t)
@@ -109,9 +98,6 @@ func TestSetCompactMode_PublishesConfigChanged(t *testing.T) {
 	awaitConfigChanged(t, evc, ws.ID)
 }
 
-// TestReloadConfig_PublishesConfigChanged covers the endpoint the desktop uses
-// on workspace switches: reload the in-memory snapshot from disk without
-// writing anything, then tell subscribers the config changed.
 func TestReloadConfig_PublishesConfigChanged(t *testing.T) {
 	b, ws, evc := newPublishingWorkspace(t)
 
@@ -133,15 +119,9 @@ func TestMarkProjectInitialized_PublishesConfigChanged(t *testing.T) {
 	awaitConfigChanged(t, evc, ws.ID)
 }
 
-// TestDisableDockerMCP_PublishesConfigChanged seeds a Docker MCP entry
-// directly so DisableDockerMCP has something to remove without needing
-// a running Docker daemon for PrepareDockerMCPConfig's availability
-// probe.
 func TestDisableDockerMCP_PublishesConfigChanged(t *testing.T) {
 	b, ws, evc := newPublishingWorkspace(t)
 
-	// Persist a Docker MCP entry directly via the store so the
-	// downstream DisableDockerMCP path has something to remove.
 	require.NoError(t, ws.Cfg.PersistDockerMCPConfig(config.DockerMCPConfig()))
 	drainEvents(evc, 100*time.Millisecond)
 
@@ -149,9 +129,6 @@ func TestDisableDockerMCP_PublishesConfigChanged(t *testing.T) {
 	awaitConfigChanged(t, evc, ws.ID)
 }
 
-// drainEvents reads from evc until quiet for the given window. Used
-// to flush events emitted by setup steps so the assertion can target
-// the event from the action under test.
 func drainEvents(evc <-chan pubsub.Event[tea.Msg], quiet time.Duration) {
 	for {
 		select {
@@ -162,9 +139,6 @@ func drainEvents(evc <-chan pubsub.Event[tea.Msg], quiet time.Duration) {
 	}
 }
 
-// TestPublishConfigChanged_NilWorkspaceSafe documents that the helper
-// is safe to call on workspaces without an *app.App (e.g. synthetic
-// test workspaces).
 func TestPublishConfigChanged_NilWorkspaceSafe(t *testing.T) {
 	t.Parallel()
 	require.NotPanics(t, func() { publishConfigChanged(nil) })

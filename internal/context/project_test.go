@@ -50,9 +50,6 @@ func TestProjectStoreConcurrentSyncPreservesAllAnchors(t *testing.T) {
 	require.Empty(t, entries)
 }
 
-// TestProjectStoreSyncFiltersAndPersists verifies that only durable kinds
-// (constraints/decisions) cross the session boundary, and that a fresh store
-// over the same directory re-hydrates them from disk.
 func TestProjectStoreSyncFiltersAndPersists(t *testing.T) {
 	dir := t.TempDir()
 	p := NewProjectStore(dir)
@@ -72,16 +69,12 @@ func TestProjectStoreSyncFiltersAndPersists(t *testing.T) {
 	require.Contains(t, block, "(why: resists key-info loss)")
 	require.NotContains(t, block, "session-scoped goal")
 
-	// Simulate a new session/process: a fresh store re-hydrates from disk.
 	fresh := NewProjectStore(dir)
 	require.Equal(t, 2, fresh.Len())
 	require.Contains(t, fresh.Render(), "never commit secrets")
 	require.FileExists(t, filepath.Join(dir, projectMemoryFile))
 }
 
-// TestManagerCompactSyncsProjectMemory: a constraint extracted while
-// compacting session A must be visible in the project memory block that
-// session B's turns inject.
 func TestManagerCompactSyncsProjectMemory(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManager()
@@ -99,16 +92,11 @@ func TestManagerCompactSyncsProjectMemory(t *testing.T) {
 	require.Contains(t, block, "never edit the crush source directory",
 		"a session-A constraint must surface in the cross-session block")
 
-	// A separate manager (new process, session B) sees the same memory.
 	m2 := NewManager()
 	m2.Project = NewProjectStore(dir)
 	require.Contains(t, m2.ProjectRender(), "never edit the crush source directory")
 }
 
-// TestManagerCompactSkipsProjectMemorySync: options.project_memory_sync=false
-// must stop a compaction from persisting new entries, while entries already
-// stored keep being rendered into every turn. The session-scoped Rail 0
-// anchor is unaffected: only the cross-session sync is gated.
 func TestManagerCompactSkipsProjectMemorySync(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManager()
@@ -130,8 +118,6 @@ func TestManagerCompactSkipsProjectMemorySync(t *testing.T) {
 	require.Greater(t, m.AnchorsFor("session-a").Len(), 0,
 		"the session-scoped Rail 0 anchor must still be extracted")
 
-	// Re-enabling sync persists on the next compaction, and disabling again
-	// only stops new entries — what is stored keeps being injected.
 	m.ProjectMemorySync = func() bool { return true }
 	m.Compact("session-a", []message.Message{{
 		ID:   "u2",
@@ -147,14 +133,10 @@ func TestManagerCompactSkipsProjectMemorySync(t *testing.T) {
 		"existing entries keep being rendered while the sync is off")
 }
 
-// TestCompactToBudgetEvictsToRail3: anchors squeezed out by the session
-// budget are downgraded into the Rail 3 archive (recallable), not dropped.
 func TestCompactToBudgetEvictsToRail3(t *testing.T) {
 	m := NewManager()
-	m.AnchorBudget = 40 // tiny budget forces eviction
+	m.AnchorBudget = 40
 
-	// One high-salience constraint plus low-salience facts that will be
-	// evicted by the tiny budget.
 	m.Compact("s", []message.Message{{
 		ID:   "u1",
 		Role: message.User,
@@ -167,13 +149,7 @@ func TestCompactToBudgetEvictsToRail3(t *testing.T) {
 
 	anchors := m.AnchorsFor("s")
 	require.Greater(t, anchors.Len(), 0, "Rail 0 must never be emptied")
-	// Note: the rendered block may still exceed the tiny budget — the
-	// keep-at-least-one contract retains the most important anchor even when
-	// it alone overflows. What matters here is that eviction HAPPENED and
-	// went to Rail 3, asserted below.
 
-	// Whatever fell out of Rail 0 must be recallable from Rail 3, archived
-	// as a dedicated "anchor:" entry (not merely via the original message).
 	entries := m.Recall("s", "artifact-explorer-alpha staging config", 10)
 	require.NotEmpty(t, entries)
 	foundAnchorEntry := false
@@ -186,8 +162,6 @@ func TestCompactToBudgetEvictsToRail3(t *testing.T) {
 	require.True(t, foundAnchorEntry, "evicted anchors must be archived as anchor: entries in Rail 3")
 }
 
-// TestAnchorStoreCompactToBudgetReturnsEvicted verifies the eviction contract
-// directly: kept + evicted partitions the original set, highest salience wins.
 func TestAnchorStoreCompactToBudgetReturnsEvicted(t *testing.T) {
 	s := NewAnchorStore()
 	s.Upsert(Anchor{Kind: KindConstraint, Value: "critical constraint", Salience: 1.0})

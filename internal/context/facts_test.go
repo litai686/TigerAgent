@@ -48,7 +48,6 @@ func TestFactLedgerExtractsFilesAndCommits(t *testing.T) {
 
 	block := ledger.Render()
 	require.Contains(t, block, factHeader)
-	// login.ts is modified, session.ts was created then edited -> modified only.
 	require.Contains(t, block, "- Modified: ")
 	require.Contains(t, block, "login.ts")
 	require.Contains(t, block, "session.ts")
@@ -62,7 +61,6 @@ func TestFactLedgerCreatedWhenOnlyWritten(t *testing.T) {
 		callMsg("m1", "write", `{"file_path":"/w/src/new_file.go"}`),
 	}, nil)
 	block := ledger.Render()
-	// A single path has no shared root to trim, so it stays absolute.
 	require.Contains(t, block, "- Created: /w/src/new_file.go")
 	require.NotContains(t, block, "- Modified: ", "a written-only file is created, not modified")
 }
@@ -87,8 +85,6 @@ func TestFactLedgerHeredocCommitSubject(t *testing.T) {
 	require.Contains(t, ledger.Render(), "- Commits: fix: guard nil session")
 }
 
-// A one-word subject must survive: the body line is not the heredoc's
-// terminator just because it looks like an identifier.
 func TestFactLedgerSingleWordHeredocSubject(t *testing.T) {
 	ledger := NewFactLedger()
 	ledger.MergeFromMessages([]message.Message{
@@ -99,8 +95,6 @@ func TestFactLedgerSingleWordHeredocSubject(t *testing.T) {
 
 func TestCommitHashPrefersFirstLine(t *testing.T) {
 	require.Equal(t, "a1b2c3d", commitHash("[main a1b2c3d] subject\nsee also deadbeef1234"))
-	// Without the bracket form, only the first line may supply a hash: a token
-	// deeper in the output is not the commit's hash.
 	require.Equal(t, "", commitHash("nothing commit-shaped here\nhook id 1234abcd"))
 	require.Equal(t, "1234abcd", commitHash("main 1234abcd\nmore output"))
 }
@@ -118,8 +112,6 @@ func TestFactLedgerRoundTripIsIdempotent(t *testing.T) {
 	require.NotEmpty(t, first)
 	require.Contains(t, first, "- Archived: entries #1201..#1240")
 
-	// A fresh ledger that only reads the rendered text must reproduce it:
-	// this is how the block survives re-summarization and restarts.
 	restored := NewFactLedger()
 	restored.MergeFromText("---\n[Constraints & Decisions]\n- [goal] x\n\n" + first + "\n---\n\nsome summary prose")
 	require.Equal(t, first, restored.Render())
@@ -138,7 +130,6 @@ func TestStripFactBlock(t *testing.T) {
 	require.NotContains(t, stripped, anchorHeader)
 	require.Contains(t, stripped, "the summary prose")
 
-	// Text without a block is returned unchanged.
 	require.Equal(t, "plain", StripFactBlock("plain"))
 }
 
@@ -164,8 +155,6 @@ func TestFactLedgerArchivedRangeWidens(t *testing.T) {
 func TestClaimTurnBumpsOnCollision(t *testing.T) {
 	m := NewManager()
 	require.Equal(t, 5, m.claimTurn("s", 5))
-	// An undo deleted the message that owned 5; the next archived entry must
-	// not reuse the number, or a summary reference would resolve twice.
 	require.Equal(t, 6, m.claimTurn("s", 5))
 	require.Equal(t, 7, m.claimTurn("s", 7))
 	require.Equal(t, 8, m.claimTurn("s", 7))
@@ -204,7 +193,6 @@ func TestRecallRangeAndExpandOverArchive(t *testing.T) {
 			require.Contains(t, res.Entries[0].Text, "working on alpha")
 			require.Contains(t, res.Entries[1].Text, "more detail about alpha")
 
-			// Pagination stays honest about what exists.
 			page2 := m.RecallByRange("s", 1, 2, 2, 1, 10_000, 500)
 			require.Len(t, page2.Entries, 1)
 			require.Equal(t, 2, page2.Entries[0].Turn)
@@ -228,7 +216,6 @@ func TestBackfillTurnsRewritesLegacyIndices(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 
-	// Legacy rows: slice-local turns that do not match the session-global #N.
 	st.Save(Entry{ID: "m1", SessionID: "s", Text: "one", Turn: 0}, nil)
 	st.Save(Entry{ID: "m2", SessionID: "s", Text: "two", Turn: 1}, nil)
 	st.Save(Entry{ID: "gone", SessionID: "s", Text: "deleted", Turn: 2}, nil)
@@ -244,7 +231,6 @@ func TestBackfillTurnsRewritesLegacyIndices(t *testing.T) {
 	require.Equal(t, 6, byID["m2"].Turn)
 	require.Equal(t, -1, byID["gone"].Turn, "an entry whose message is gone must be marked unaddressable")
 
-	// Backfill runs at most once per session per process.
 	m.BackfillTurns("s", map[string]int{"m1": 0, "m2": 1})
 	byID = map[string]Entry{}
 	for _, se := range st.LoadAll("s") {
@@ -269,16 +255,13 @@ func TestCompactWithIndexNumbersArchivedEntries(t *testing.T) {
 	require.False(t, strings.Contains(got.Entries[0].Text, factHeader))
 }
 
-// TestRecallReportsBudgetClipping pins the honest-reporting contract of the #N
-// channels: whatever the token budget cuts off must be named, and an expand
-// must keep the order the caller asked for.
 func TestRecallReportsBudgetClipping(t *testing.T) {
 	st, err := NewSQLiteStore(t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	m := NewManagerWithStore(st)
 
-	long := strings.Repeat("alpha beta gamma delta ", 400) // far past the per-entry cap
+	long := strings.Repeat("alpha beta gamma delta ", 400)
 	m.CompactWithBudget("s", []message.Message{
 		textMsg("m0", message.User, "start the task"),
 		textMsg("m1", message.Assistant, long),
@@ -286,26 +269,22 @@ func TestRecallReportsBudgetClipping(t *testing.T) {
 		textMsg("m3", message.Assistant, long),
 	}, 0, map[string]int{"m0": 0, "m1": 1, "m2": 2, "m3": 3})
 
-	// A page the token budget cut short names the entries it left out.
 	clipped := m.RecallByRange("s", 1, 3, 1, 20, 600, 500)
 	require.Len(t, clipped.Entries, 1)
 	require.True(t, clipped.Truncated, "a budget-clipped page is a partial answer")
 	require.Equal(t, []int{2, 3}, clipped.Dropped, "the cut-off entries must be named, not lost")
 	require.True(t, clipped.ClippedText, "the returned entry was shortened to the per-entry cap")
 
-	// The same request with room to spare reports neither.
 	roomy := m.RecallByRange("s", 1, 3, 1, 20, 100_000, 50_000)
 	require.Len(t, roomy.Entries, 3)
 	require.False(t, roomy.Truncated)
 	require.Empty(t, roomy.Dropped)
 	require.False(t, roomy.ClippedText)
 
-	// expand keeps the order the caller asked for (loadTurns sorts by #N).
 	reversed := m.RecallByIndex("s", []int{3, 1}, 100_000, 50_000)
 	require.Len(t, reversed.Entries, 2)
 	require.Equal(t, []int{3, 1}, []int{reversed.Entries[0].Turn, reversed.Entries[1].Turn})
 
-	// An expand whose entries do not all fit names the ones that did not.
 	ex := m.RecallByIndex("s", []int{1, 2}, 600, 500)
 	require.Len(t, ex.Entries, 1)
 	require.Equal(t, []int{2}, ex.Dropped)

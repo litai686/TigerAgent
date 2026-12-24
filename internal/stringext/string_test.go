@@ -10,7 +10,6 @@ import (
 func TestIsValidBase64(t *testing.T) {
 	t.Parallel()
 
-	// Real PNG header encoded in standard base64.
 	pngHeader := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
 	pngBase64 := base64.StdEncoding.EncodeToString(pngHeader)
 

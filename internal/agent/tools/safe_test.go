@@ -55,14 +55,12 @@ func TestIsSafeReadOnlyCommand(t *testing.T) {
 		input string
 		want  bool
 	}{
-		// Plain read-only commands.
 		{"ls", "ls -la", true},
 		{"pwd", "pwd", true},
 		{"git status", "git status --short", true},
 		{"git log", "git log --oneline -5", true},
 		{"git diff", "git diff HEAD", true},
 
-		// Chaining, substitution, and redirection are never auto-approved.
 		{"pipe", "ls | grep x", false},
 		{"semicolon", "ls; rm x", false},
 		{"background", "ls & echo done", false},
@@ -77,7 +75,6 @@ func TestIsSafeReadOnlyCommand(t *testing.T) {
 		{"unknown command", "rm -rf /tmp/x", false},
 		{"empty", "", false},
 
-		// git subcommands are validated individually.
 		{"git branch list", "git branch", true},
 		{"git branch all", "git branch -a", true},
 		{"git branch show-current", "git branch --show-current", true},
@@ -102,7 +99,6 @@ func TestIsSafeReadOnlyCommand(t *testing.T) {
 		{"git config unset", "git config --unset user.name", false},
 		{"git unknown subcommand", "git push", false},
 
-		// Wrappers are unwrapped before the inner command is judged.
 		{"timeout inner safe", "timeout 5 ls", true},
 		{"timeout inner unsafe", "timeout 5 rm -rf /tmp/x", false},
 		{"timeout option", "timeout --preserve-status 10 ls", true},
@@ -166,8 +162,6 @@ func TestIsSafeGitCommandRejectsWriterAndExecFlags(t *testing.T) {
 func TestSafeCommandsExcludeProcessTermination(t *testing.T) {
 	t.Parallel()
 
-	// kill/killall do have process side effects, so they must reach the
-	// permission prompt instead of being auto-approved.
 	assert.False(t, isSafeReadOnlyCommand("kill 1234"))
 	assert.False(t, isSafeReadOnlyCommand("killall node"))
 }

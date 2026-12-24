@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// MCPState represents the current state of an MCP client.
 type MCPState int
 
 const (
@@ -17,12 +16,10 @@ const (
 	MCPStateError
 )
 
-// MarshalText implements the [encoding.TextMarshaler] interface.
 func (s MCPState) MarshalText() ([]byte, error) {
 	return []byte(s.String()), nil
 }
 
-// UnmarshalText implements the [encoding.TextUnmarshaler] interface.
 func (s *MCPState) UnmarshalText(data []byte) error {
 	switch string(data) {
 	case "disabled":
@@ -39,7 +36,6 @@ func (s *MCPState) UnmarshalText(data []byte) error {
 	return nil
 }
 
-// String returns the string representation of the MCPState.
 func (s MCPState) String() string {
 	switch s {
 	case MCPStateDisabled:
@@ -55,7 +51,6 @@ func (s MCPState) String() string {
 	}
 }
 
-// MCPEventType represents the type of MCP event.
 type MCPEventType string
 
 const (
@@ -65,18 +60,15 @@ const (
 	MCPEventResourcesListChanged MCPEventType = "resources_list_changed"
 )
 
-// MarshalText implements the [encoding.TextMarshaler] interface.
 func (t MCPEventType) MarshalText() ([]byte, error) {
 	return []byte(t), nil
 }
 
-// UnmarshalText implements the [encoding.TextUnmarshaler] interface.
 func (t *MCPEventType) UnmarshalText(data []byte) error {
 	*t = MCPEventType(data)
 	return nil
 }
 
-// MCPEvent represents an event in the MCP system.
 type MCPEvent struct {
 	Type          MCPEventType `json:"type"`
 	Name          string       `json:"name"`
@@ -87,7 +79,6 @@ type MCPEvent struct {
 	ResourceCount int          `json:"resource_count,omitempty"`
 }
 
-// MarshalJSON implements the [json.Marshaler] interface.
 func (e MCPEvent) MarshalJSON() ([]byte, error) {
 	type Alias MCPEvent
 	return json.Marshal(&struct {
@@ -104,7 +95,6 @@ func (e MCPEvent) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalJSON implements the [json.Unmarshaler] interface.
 func (e *MCPEvent) UnmarshalJSON(data []byte) error {
 	type Alias MCPEvent
 	aux := &struct {
@@ -123,8 +113,6 @@ func (e *MCPEvent) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MCPClientInfo is the wire-format representation of an MCP client's
-// state, suitable for JSON transport between server and client.
 type MCPClientInfo struct {
 	Name          string    `json:"name"`
 	State         MCPState  `json:"state"`
@@ -135,7 +123,6 @@ type MCPClientInfo struct {
 	ConnectedAt   time.Time `json:"connected_at"`
 }
 
-// MarshalJSON implements the [json.Marshaler] interface.
 func (i MCPClientInfo) MarshalJSON() ([]byte, error) {
 	type Alias MCPClientInfo
 	return json.Marshal(&struct {
@@ -152,7 +139,6 @@ func (i MCPClientInfo) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalJSON implements the [json.Unmarshaler] interface.
 func (i *MCPClientInfo) UnmarshalJSON(data []byte) error {
 	type Alias MCPClientInfo
 	aux := &struct {

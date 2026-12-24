@@ -33,10 +33,6 @@ func writeRequestStream(w http.ResponseWriter, deltas ...map[string]any) {
 	fmt.Fprintf(w, "data: [DONE]\n\n")
 }
 
-// A view call that returns an image must actually reach a vision-capable model:
-// the follow-up request of the same run has to carry the image as an image_url
-// part. Anything less (the image silently dropped with the tool result) makes
-// the feature useless, so this asserts on the wire body itself.
 func TestAgentLoopSendsViewedImageToVisionModel(t *testing.T) {
 	env := testEnv(t)
 	imagePath := filepath.Join(env.workingDir, "pic.png")
@@ -51,7 +47,6 @@ func TestAgentLoopSendsViewedImageToVisionModel(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		body := string(raw)
 
-		// The desktop/TUI also asks for a session title in parallel; ignore it.
 		if strings.Contains(body, "generate a short title") {
 			writeRequestStream(w, map[string]any{"role": "assistant", "content": "Image test"})
 			return
@@ -111,13 +106,9 @@ func TestAgentLoopSendsViewedImageToVisionModel(t *testing.T) {
 	require.Contains(t, followUpBody, `"tool_call_id":"call_1"`)
 	require.Contains(t, followUpBody, `"image_url"`, "the viewed image must reach the model")
 	require.Contains(t, followUpBody, "data:image/png;base64,")
-	// The tool message itself must not be empty: strict upstreams reject that.
 	require.NotContains(t, followUpBody, `{"role":"tool","content":"","tool_call_id":"call_1"}`)
 }
 
-// The text-only counterpart: the same view call must hand the model a text
-// description from the vision bridge and no image parts, which would otherwise
-// brick the conversation on a non-vision model.
 func TestAgentLoopSendsImageDescriptionToTextOnlyModel(t *testing.T) {
 	env := testEnv(t)
 	imagePath := filepath.Join(env.workingDir, "pic.png")

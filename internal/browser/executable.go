@@ -32,7 +32,6 @@ func resolveExecutable(cfg *config.BrowserConfig) (string, error) {
 		}
 	}
 
-	// Rod knows a few extra locations, including its own downloaded browser.
 	if path, ok := launcher.LookPath(); ok {
 		return path, nil
 	}
@@ -101,8 +100,6 @@ func linuxCandidates() []string {
 		"chromium-browser",
 		"microsoft-edge",
 		"microsoft-edge-stable",
-		// Snap/Flatpak variants are intentionally last: confinement can block
-		// a profile outside the user's home directory.
 		"/snap/bin/chromium",
 	}
 }

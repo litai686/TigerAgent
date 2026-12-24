@@ -35,10 +35,6 @@ func InsertWorkspaceForTest(b *Backend, ws *Workspace) {
 	}
 }
 
-// RegisterClientForTesting installs a creation hold for clientID on
-// ws using the backend's normal registerClient path. Intended for
-// tests in other packages that need to drive a hold-only client
-// (streams == 0) without booting a real CreateWorkspace flow.
 func RegisterClientForTesting(b *Backend, ws *Workspace, clientID string) error {
 	if _, err := validateClientID(clientID); err != nil {
 		return err
@@ -47,17 +43,10 @@ func RegisterClientForTesting(b *Backend, ws *Workspace, clientID string) error 
 	return nil
 }
 
-// SetWorkspaceShutdownFnForTest overrides the workspace teardown
-// callback. Useful for tests in other packages that drive synthetic
-// workspaces (where the embedded [app.App] is incomplete) through
-// detach paths that would otherwise crash inside App.Shutdown.
 func SetWorkspaceShutdownFnForTest(ws *Workspace, fn func()) {
 	ws.shutdownFn = fn
 }
 
-// WorkspaceLiveStreamCountForTest returns the number of clients on ws
-// that have at least one live SSE stream. Used by integration tests
-// in other packages to wait for SSE attaches before publishing events.
 func WorkspaceLiveStreamCountForTest(ws *Workspace) int {
 	ws.clientsMu.Lock()
 	defer ws.clientsMu.Unlock()

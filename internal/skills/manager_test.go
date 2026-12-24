@@ -12,7 +12,6 @@ import (
 )
 
 func TestManager_NoGlobalMirrorByDefault(t *testing.T) {
-	// Not parallel - touches package-level cache.
 	prev := GetLatestStates()
 	t.Cleanup(func() { SetLatestStates(prev) })
 
@@ -24,15 +23,12 @@ func TestManager_NoGlobalMirrorByDefault(t *testing.T) {
 	mgrA.PublishStates(mgrA.States())
 	mgrB.PublishStates(mgrB.States())
 
-	// Without WithGlobalMirror, the package-level cache must not be
-	// touched by manager construction or PublishStates calls.
 	require.Nil(t, GetLatestStates(), "package global must remain untouched")
 	require.Equal(t, "a", mgrA.States()[0].Name)
 	require.Equal(t, "b", mgrB.States()[0].Name)
 }
 
 func TestManager_GlobalMirror(t *testing.T) {
-	// Not parallel - touches package-level cache.
 	prev := GetLatestStates()
 	t.Cleanup(func() { SetLatestStates(prev) })
 
@@ -44,7 +40,6 @@ func TestManager_GlobalMirror(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Equal(t, "x", got[0].Name)
 
-	// PublishStates with mirror enabled forwards to the global cache.
 	mgr.SetLatestStates([]*SkillState{{Name: "y", State: StateNormal}})
 	got = GetLatestStates()
 	require.Len(t, got, 1)
@@ -52,8 +47,6 @@ func TestManager_GlobalMirror(t *testing.T) {
 }
 
 func TestManager_PublishStatesUpdatesCache(t *testing.T) {
-	// Not parallel - exercises WithGlobalMirror, which touches the
-	// package-level cache.
 	prev := GetLatestStates()
 	t.Cleanup(func() { SetLatestStates(prev) })
 
@@ -62,10 +55,6 @@ func TestManager_PublishStatesUpdatesCache(t *testing.T) {
 	mgr := NewManager(nil, nil, []*SkillState{{Name: "old"}}, WithGlobalMirror())
 	t.Cleanup(mgr.Shutdown)
 
-	// PublishStates must update every observable snapshot, not just the
-	// SSE subscribers: Manager.States() (used by workspaceToProto on
-	// the backend) and skills.GetLatestStates() (read by the TUI on the
-	// client process and in local mode) must reflect the new value.
 	mgr.PublishStates([]*SkillState{{Name: "new"}})
 
 	got := mgr.States()
@@ -78,8 +67,6 @@ func TestManager_PublishStatesUpdatesCache(t *testing.T) {
 }
 
 func TestManager_RefreshReplacesSnapshot(t *testing.T) {
-	// Not parallel - exercises WithGlobalMirror, which touches the
-	// package-level cache.
 	prev := GetLatestStates()
 	t.Cleanup(func() { SetLatestStates(prev) })
 
@@ -96,7 +83,6 @@ func TestManager_RefreshReplacesSnapshot(t *testing.T) {
 	newSkill := &Skill{Name: "new"}
 	mgr.Refresh([]*Skill{newSkill}, []*Skill{newSkill}, []*SkillState{{Name: "new"}})
 
-	// The skill slices must be swapped, not just the states.
 	require.Len(t, mgr.AllSkills(), 1)
 	require.Equal(t, "new", mgr.AllSkills()[0].Name)
 	require.Len(t, mgr.ActiveSkills(), 1)
@@ -105,7 +91,6 @@ func TestManager_RefreshReplacesSnapshot(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Equal(t, "new", got[0].Name)
 
-	// The global mirror and subscribers must observe the refresh too.
 	cached := GetLatestStates()
 	require.Len(t, cached, 1)
 	require.Equal(t, "new", cached[0].Name)
@@ -142,8 +127,6 @@ func TestManager_SubscribeReceivesPublishedStates(t *testing.T) {
 func TestManager_ConcurrentWorkspacesAreIsolated(t *testing.T) {
 	t.Parallel()
 
-	// Two managers without WithGlobalMirror should not see each other's
-	// events; this models the multi-workspace backend.
 	mgrA := NewManager(nil, nil, nil)
 	mgrB := NewManager(nil, nil, nil)
 	t.Cleanup(mgrA.Shutdown)
@@ -167,7 +150,6 @@ func TestManager_ConcurrentWorkspacesAreIsolated(t *testing.T) {
 	case ev := <-chB:
 		t.Fatalf("workspace B received workspace A's event: %v", ev)
 	case <-time.After(100 * time.Millisecond):
-		// Expected — B's stream is isolated.
 	}
 }
 
@@ -188,15 +170,11 @@ func TestDiscoverFromConfig(t *testing.T) {
 		DisabledSkills: nil,
 	})
 
-	// Builtins plus our one custom skill.
 	require.NotEmpty(t, allSkills)
 	require.NotEmpty(t, activeSkills)
 	require.GreaterOrEqual(t, len(allSkills), 2)
 	require.GreaterOrEqual(t, len(activeSkills), 2)
 
-	// The custom skill is present with full Instructions populated, so
-	// the coordinator can render system prompts without re-walking the
-	// filesystem.
 	var custom *Skill
 	for _, s := range allSkills {
 		if s.Name == "custom-skill" {
@@ -207,7 +185,6 @@ func TestDiscoverFromConfig(t *testing.T) {
 	require.NotNil(t, custom)
 	require.NotEmpty(t, custom.Instructions, "DiscoverFromConfig must return Skill.Instructions")
 
-	// State snapshot includes the custom skill too.
 	foundCustom := false
 	for _, s := range states {
 		if s.Name == "custom-skill" {
@@ -235,7 +212,6 @@ func TestDiscoverFromConfig_DisabledFiltered(t *testing.T) {
 		DisabledSkills: []string{"off-skill"},
 	})
 
-	// All discovered: yes; active: no.
 	hasInAll := false
 	for _, s := range allSkills {
 		if s.Name == "off-skill" {
@@ -248,7 +224,6 @@ func TestDiscoverFromConfig_DisabledFiltered(t *testing.T) {
 		require.NotEqual(t, "off-skill", s.Name, "DisabledSkills must be removed from activeSkills")
 	}
 
-	// State snapshot still carries discovered entries (UI re-applies filter).
 	hasInStates := false
 	for _, s := range states {
 		if s.Name == "off-skill" {

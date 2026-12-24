@@ -13,7 +13,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/permission"
 )
 
-// whitelistDockerTools contains Docker MCP tools that don't require permission.
 var whitelistDockerTools = []string{
 	"mcp_docker_mcp-find",
 	"mcp_docker_mcp-add",
@@ -22,7 +21,6 @@ var whitelistDockerTools = []string{
 	"mcp_docker_code-mode",
 }
 
-// GetMCPTools gets all the currently available MCP tools.
 func GetMCPTools(permissions permission.Service, cfg *config.ConfigStore, wd string) []*Tool {
 	var result []*Tool
 	for mcpName, tools := range mcp.Tools() {
@@ -39,7 +37,6 @@ func GetMCPTools(permissions permission.Service, cfg *config.ConfigStore, wd str
 	return result
 }
 
-// Tool is a tool from a MCP.
 type Tool struct {
 	mcpName         string
 	tool            *mcp.Tool
@@ -79,8 +76,6 @@ func (m *Tool) Info() fantasy.ToolInfo {
 		}
 	}
 
-	// A server may wrap the whole parameter object in a reference; follow it so
-	// the tool is still advertised with usable properties.
 	root := resolveTopLevelRef(input)
 
 	parameters := make(map[string]any)
@@ -90,14 +85,12 @@ func (m *Tool) Info() fantasy.ToolInfo {
 		parameters = props
 	}
 	if req, ok := root["required"].([]any); ok {
-		// Convert []any -> []string when elements are strings
 		for _, v := range req {
 			if s, ok := v.(string); ok {
 				required = append(required, s)
 			}
 		}
 	} else if reqStr, ok := root["required"].([]string); ok {
-		// Handle case where it's already []string
 		required = reqStr
 	}
 
@@ -110,15 +103,8 @@ func (m *Tool) Info() fantasy.ToolInfo {
 	}
 }
 
-// maxSchemaRefDepth bounds how many "$ref" hops resolveTopLevelRef follows.
 const maxSchemaRefDepth = 8
 
-// resolveTopLevelRef follows a "$ref" chain at the root of the tool's own
-// schema document and returns the object it points at. Servers that describe a
-// single wrapped argument (pydantic "RootModel", a lone `$ref` at the root)
-// would otherwise be advertised as a tool that takes no arguments at all.
-// Unresolvable or cyclic references are returned as-is, keeping the previous
-// behaviour.
 func resolveTopLevelRef(doc map[string]any) map[string]any {
 	schema := doc
 	seen := make(map[string]bool)
@@ -143,8 +129,6 @@ func resolveTopLevelRef(doc map[string]any) map[string]any {
 	return schema
 }
 
-// lookupLocalRef resolves a same-document JSON Pointer such as
-// "#/$defs/Foo". External references (another file or a URL) are not followed.
 func lookupLocalRef(doc map[string]any, ref string) (map[string]any, bool) {
 	pointer, ok := strings.CutPrefix(ref, "#/")
 	if !ok {
@@ -168,18 +152,6 @@ func lookupLocalRef(doc map[string]any, ref string) (map[string]any, bool) {
 	return target, ok
 }
 
-// toolSchema returns the schema to advertise on the wire, or nil to let the
-// caller rebuild one from Parameters.
-//
-// The wire schema used to be rebuilt from "properties" alone, which dropped
-// every sibling keyword. "$defs" left each "$ref" dangling — strict upstreams
-// then reject the whole request (DeepSeek answers "Invalid schema for function
-// 'mcp_x_y': Pointer '/$defs/__schema2' does not exist") — while a root-level
-// "$ref", "allOf" or "anyOf" left the tool advertised with no properties at
-// all, so every call failed on missing arguments. MCP servers generate those
-// shapes (zod, pydantic), so their own document is sent unchanged; only the
-// object type is filled in when the server omitted it, because weak local
-// models treat a typeless schema as unstructured.
 func toolSchema(input any) map[string]any {
 	doc, ok := input.(map[string]any)
 	if !ok || len(doc) == 0 {
@@ -198,15 +170,10 @@ func toolSchema(input any) map[string]any {
 	return copied
 }
 
-// isObjectSchema reports whether a tool's parameters describe an object, the
-// only shape providers accept for function parameters.
 func isObjectSchema(schema map[string]any) bool {
 	if _, ok := schema["properties"].(map[string]any); ok {
 		return true
 	}
-	// A reference or composition keyword may still describe an object, and the
-	// document carrying it is self-contained, so it is preferable to send it
-	// as-is rather than rebuild an empty parameter list.
 	if _, ok := schema["$ref"].(string); ok {
 		return true
 	}
@@ -224,7 +191,6 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for creating a new file")
 	}
 
-	// Skip permission for whitelisted Docker MCP tools.
 	if !slices.Contains(whitelistDockerTools, params.Name) {
 		permissionDescription := fmt.Sprintf("execute %s with the following parameters:", m.Info().Name)
 		p, err := m.permissions.Request(
@@ -254,8 +220,6 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 
 	switch result.Type {
 	case "image", "media":
-		// MCP 返回图片：不内联 media，也不再有 vision 子命令可引导。
-		// 直接返回错误文本，提示用户改以附件发送图片。
 		return fantasy.NewTextErrorResponse(
 			"MCP returned an image that cannot be displayed to a text-only model. Ask the user to send the image as an attachment if recognition is needed."), nil
 	default:

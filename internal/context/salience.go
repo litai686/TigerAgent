@@ -7,18 +7,10 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/message"
 )
 
-// Extractor pulls protected anchors (Rail 0 candidates) from the history that
-// is about to be compressed. The default RuleExtractor is offline and fast; a
-// higher-recall LLM-backed extractor can be supplied instead.
 type Extractor interface {
 	Extract(msgs []message.Message) *AnchorStore
 }
 
-// RuleExtractor is the offline, heuristic implementation of Extractor. It
-// scores each sentence by importance signals (constraint words, decision
-// words, "why" rationale, durable entities such as paths/IDs/errors) rather
-// than by recency or frequency -- which is exactly what prevents the
-// low-frequency / high-stakes facts from being dropped.
 type RuleExtractor struct{}
 
 var (
@@ -31,9 +23,6 @@ var (
 	reWhy        = regexp.MustCompile(`(?i)(因为|由于|原因是|because|since|so that|to avoid|in order to)`)
 )
 
-// Extract scans compressible history and returns the protected anchors. The
-// first user message is treated as the primary task goal; every subsequent
-// sentence is tested for constraint/decision/preference/fact signals.
 func (RuleExtractor) Extract(msgs []message.Message) *AnchorStore {
 	store := NewAnchorStore()
 	firstUser := true
@@ -69,7 +58,6 @@ func (RuleExtractor) Extract(msgs []message.Message) *AnchorStore {
 			if rePreference.MatchString(s) {
 				store.Upsert(Anchor{Kind: KindPreference, Value: s, Salience: 0.7, Source: m.ID})
 			}
-			// Durable entities are easy to lose in abstractive summaries.
 			if p := rePath.FindString(s); p != "" {
 				store.Upsert(Anchor{Kind: KindFact, Value: "path: " + p, Salience: 0.85, Source: m.ID})
 			}
@@ -86,14 +74,10 @@ func (RuleExtractor) Extract(msgs []message.Message) *AnchorStore {
 
 var reSplitSentences = regexp.MustCompile(`[。！？!?\n]+`)
 
-// splitSentences breaks text on sentence/line boundaries. It deliberately does
-// NOT split on the ASCII period ('.') so that file paths (node.exe), version
-// numbers (22.22.2) and dotted identifiers survive intact for fact extraction.
 func splitSentences(s string) []string {
 	return reSplitSentences.Split(s, -1)
 }
 
-// firstSentence returns the first non-empty sentence of s.
 func firstSentence(s string) string {
 	for _, p := range splitSentences(s) {
 		if t := strings.TrimSpace(p); t != "" {

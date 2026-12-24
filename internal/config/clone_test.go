@@ -27,7 +27,6 @@ func TestCloneForWrite_Isolation(t *testing.T) {
 
 	clone := orig.cloneForWrite()
 
-	// Mutate every field the typed mutators touch.
 	clone.ActiveModel = SelectedModel{Provider: "anthropic", Model: "claude"}
 	clone.RecentModels = []SelectedModel{{Provider: "anthropic", Model: "claude"}}
 	clone.MCP["b"] = MCPConfig{}
@@ -35,7 +34,6 @@ func TestCloneForWrite_Isolation(t *testing.T) {
 	enabled := true
 	clone.Options.TUI.Transparent = &enabled
 
-	// The original must be untouched.
 	require.Equal(t, "openai", orig.ActiveModel.Provider, "ActiveModel leaked")
 	require.Equal(t, "openai", orig.RecentModels[0].Provider, "RecentModels leaked")
 	require.NotContains(t, orig.MCP, "b", "MCP leaked")

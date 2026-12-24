@@ -33,9 +33,6 @@ func TestPermissionService_EditAutoApproveStaysInsideWorkingDir(t *testing.T) {
 
 	t.Run("working dir parent still prompts", func(t *testing.T) {
 		service := NewPermissionService(workingDir, false, nil)
-		// The parent of the working directory reports rel == "..", which is
-		// outside the sandbox: the request must wait for a grant (and end on
-		// the context deadline) instead of being auto-approved.
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
 		granted, err := service.Request(ctx, CreatePermissionRequest{
@@ -99,11 +96,8 @@ func TestPermissionService_AllowedCommands(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			service := NewPermissionService("/tmp", false, tt.allowedTools)
 
-			// Create a channel to capture the permission request
-			// Since we're testing the allowlist logic, we need to simulate the request
 			ps := service.(*permissionService)
 
-			// Test the allowlist logic directly
 			commandKey := tt.toolName + ":" + tt.action
 			allowed := false
 			for _, cmd := range ps.allowedTools {
@@ -178,10 +172,8 @@ func TestPermissionService_HookApproval(t *testing.T) {
 		t.Parallel()
 		service := NewPermissionService("/tmp", false, nil)
 
-		// Stamp for call-42, ask for a different call ID — must not leak.
 		ctx := WithHookApproval(t.Context(), "call-42")
 
-		// Kick off a real request that will need a subscriber to resolve it.
 		events := service.Subscribe(t.Context())
 		var (
 			wg      sync.WaitGroup
@@ -199,7 +191,6 @@ func TestPermissionService_HookApproval(t *testing.T) {
 			})
 		})
 
-		// Confirm the service published a real request (i.e. didn't bypass).
 		event := <-events
 		service.Deny(event.Payload)
 		wg.Wait()
@@ -263,7 +254,6 @@ func TestPermissionService_SequentialProperties(t *testing.T) {
 		wg.Wait()
 		assert.True(t, result1, "First request should be granted")
 
-		// Second identical request should be automatically approved due to persistent permission
 		req2 := CreatePermissionRequest{
 			SessionID:   "session1",
 			ToolName:    "file_tool",
@@ -385,10 +375,6 @@ func TestPermissionService_SequentialProperties(t *testing.T) {
 	})
 }
 
-// TestPermissionService_ResolveIdempotency covers the multi-subscriber
-// resolve guarantees added for client/server mode: exactly one
-// notification per resolution, racing callers see "already resolved",
-// and stray Grant/Deny calls for unknown IDs are safe no-ops.
 func TestPermissionService_ResolveIdempotency(t *testing.T) {
 	t.Parallel()
 
@@ -416,8 +402,6 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 			granted, requestErr = service.Request(t.Context(), req)
 		})
 
-		// Wait for the request to be published so we have a real
-		// PermissionRequest (with its server-side ID) to race on.
 		var pending PermissionRequest
 		select {
 		case ev := <-events:
@@ -426,9 +410,6 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 			t.Fatal("permission request was never published")
 		}
 
-		// Drain the initial "request opened" notification (Granted ==
-		// false && Denied == false) so the next read is the resolution
-		// itself.
 		select {
 		case ev := <-notifications:
 			require.False(t, ev.Payload.Granted, "initial notification must not be granted")
@@ -437,7 +418,6 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 			t.Fatal("initial notification was never published")
 		}
 
-		// Race two grants from two goroutines.
 		var (
 			resolvedCount atomic.Int32
 			start         = make(chan struct{})
@@ -454,16 +434,13 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 		close(start)
 		racers.Wait()
 
-		// Original Request must return granted exactly once.
 		wg.Wait()
 		require.NoError(t, requestErr)
 		assert.True(t, granted, "request should observe its grant")
 
-		// Exactly one of the two grants resolved the request.
 		assert.Equal(t, int32(1), resolvedCount.Load(),
 			"exactly one Grant should report it resolved the request")
 
-		// Exactly one resolution notification, and no further ones.
 		select {
 		case ev := <-notifications:
 			assert.True(t, ev.Payload.Granted, "resolution notification should be granted")
@@ -475,11 +452,8 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 		case ev := <-notifications:
 			t.Fatalf("unexpected duplicate notification: %+v", ev.Payload)
 		case <-time.After(50 * time.Millisecond):
-			// good: no duplicate.
 		}
 
-		// pendingRequests must be empty: no goroutine is left blocked
-		// on a send, and a future Grant for the same ID is a no-op.
 		ps := service.(*permissionService)
 		assert.Equal(t, 0, ps.pendingRequests.Len(),
 			"pendingRequests must be empty after resolution")
@@ -520,7 +494,6 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 			t.Fatal("permission request was never published")
 		}
 
-		// Drain the initial neither-granted-nor-denied notification.
 		<-notifications
 
 		assert.True(t, service.Deny(pending), "Deny should resolve the request")
@@ -528,15 +501,11 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 		require.NoError(t, requestErr)
 		assert.False(t, granted, "request should observe denial")
 
-		// A follow-up Grant must be a no-op and must not flip the
-		// outcome or publish anything new.
 		assert.False(t, service.Grant(pending),
 			"Grant after Deny should report already-resolved")
 
 		select {
 		case ev := <-notifications:
-			// The first resolution notification (denial) is expected;
-			// anything after that is a bug.
 			require.True(t, ev.Payload.Denied,
 				"the only post-initial notification must be the denial")
 		case <-time.After(2 * time.Second):
@@ -546,7 +515,6 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 		case ev := <-notifications:
 			t.Fatalf("Grant after Deny must not publish: %+v", ev.Payload)
 		case <-time.After(50 * time.Millisecond):
-			// good.
 		}
 	})
 
@@ -574,8 +542,6 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 			granted, requestErr = service.Request(t.Context(), req)
 		})
 
-		// Wait for the request to be published so we have the real
-		// pending PermissionRequest to race on.
 		var pending PermissionRequest
 		select {
 		case ev := <-events:
@@ -584,10 +550,8 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 			t.Fatal("permission request was never published")
 		}
 
-		// Drain the initial neither-granted-nor-denied notification.
 		<-notifications
 
-		// Deny wins, then a competing GrantPersistent loses.
 		assert.True(t, service.Deny(pending), "Deny should resolve the request")
 		assert.False(t, service.GrantPersistent(pending),
 			"GrantPersistent after Deny should report already-resolved")
@@ -596,10 +560,6 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 		require.NoError(t, requestErr)
 		assert.False(t, granted, "request should observe denial")
 
-		// The losing GrantPersistent must not have inserted an
-		// auto-approve entry. Issue a matching follow-up request and
-		// confirm the service still publishes a pending request (i.e.
-		// not auto-approved). We then Deny it to drain the goroutine.
 		var (
 			wg2         sync.WaitGroup
 			granted2    bool
@@ -649,7 +609,6 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 		case ev := <-notifications:
 			t.Fatalf("unknown-ID resolution must not publish: %+v", ev.Payload)
 		case <-time.After(50 * time.Millisecond):
-			// good: no notification.
 		}
 	})
 }

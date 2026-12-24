@@ -117,17 +117,14 @@ func (s *ConfigStore) setConfig(cfg *Config) {
 	}
 }
 
-// WorkingDir returns the current working directory.
 func (s *ConfigStore) WorkingDir() string {
 	return s.workingDir
 }
 
-// Resolver returns the variable resolver.
 func (s *ConfigStore) Resolver() VariableResolver {
 	return s.resolver
 }
 
-// Resolve resolves a variable reference using the configured resolver.
 func (s *ConfigStore) Resolve(key string) (string, error) {
 	if s.resolver == nil {
 		return "", fmt.Errorf("no variable resolver configured")
@@ -135,24 +132,14 @@ func (s *ConfigStore) Resolve(key string) (string, error) {
 	return s.resolver.ResolveValue(key)
 }
 
-// SetupAgents configures the coder and task agents on the config.
 func (s *ConfigStore) SetupAgents() {
 	s.Config().SetupAgents()
 }
 
-// LoadedPaths returns the config file paths that were successfully loaded.
 func (s *ConfigStore) LoadedPaths() []string {
 	return slices.Clone(s.loadedPaths)
 }
 
-// lockConfig acquires both the in-process mutex and a cross-process flock
-// on the config file for the given scope. Callers that need to do I/O
-// between reading and writing (e.g. an HTTP token exchange) must use
-// lockConfig explicitly rather than atomicWrite.
-//
-// The returned release function drops both locks. Callers must call it
-// as soon as the file access is complete — no I/O should be performed
-// while the lock is held.
 func (s *ConfigStore) lockConfig(scope Scope) (func(), error) {
 	s.mu.Lock()
 	path, err := s.configPath(scope)
@@ -177,10 +164,6 @@ func (s *ConfigStore) lockConfig(scope Scope) (func(), error) {
 	}, nil
 }
 
-// atomicWrite handles the lock-read-transform-write-unlock cycle for
-// config file mutations. The fn callback receives the current file
-// contents (raw bytes, or {} if the file is missing) and must return the
-// new contents. fn must be pure — no I/O, no network calls.
 func (s *ConfigStore) atomicWrite(scope Scope, fn func(current []byte) ([]byte, error)) error {
 	unlock, err := s.lockConfig(scope)
 	if err != nil {
@@ -221,18 +204,29 @@ func (s *ConfigStore) atomicWrite(scope Scope, fn func(current []byte) ([]byte, 
 		return err
 	}
 
-	// 写前留一份可回滚的快照。备份失败不阻断主流程。
-	if fi, statErr := os.Stat(path); statErr == nil && fi.Size() > 0 {
+	return writeConfigFile(path, newData)
+}
+
+func encodeConfigRoot(root map[string]any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(root); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeConfigFile(path string, data []byte) error {
+	if fi, err := os.Stat(path); err == nil && fi.Size() > 0 {
 		if bErr := copyFile(path, path+".bak"); bErr != nil {
 			slog.Warn("Failed to back up config before write", "path", path, "error", bErr)
 		}
 	}
-
-	return atomicWriteFile(path, newData, 0o600)
+	return atomicWriteFile(path, data, 0o600)
 }
 
-// copyFile copies src to dst, preserving the source file mode. Used for the
-// pre-write config backup; the destination is overwritten if it exists.
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -256,7 +250,6 @@ func copyFile(src, dst string) error {
 	return out.Close()
 }
 
-// configPath returns the file path for the given scope.
 func (s *ConfigStore) configPath(scope Scope) (string, error) {
 	switch scope {
 	case ScopeWorkspace:
@@ -269,8 +262,6 @@ func (s *ConfigStore) configPath(scope Scope) (string, error) {
 	}
 }
 
-// HasConfigField checks whether a key exists in the config file for the given
-// scope.
 func (s *ConfigStore) HasConfigField(scope Scope, key string) bool {
 	path, err := s.configPath(scope)
 	if err != nil {
@@ -283,46 +274,21 @@ func (s *ConfigStore) HasConfigField(scope Scope, key string) bool {
 	return gjson.Get(string(data), key).Exists()
 }
 
-// SetConfigField sets a key/value pair in the config file for the given scope.
-// After a successful write, it automatically reloads config to keep in-memory
-// state fresh.
 func (s *ConfigStore) SetConfigField(scope Scope, key string, value any) error {
 	return s.SetConfigFields(scope, map[string]any{key: value})
 }
 
-// SetConfigFields sets multiple key/value pairs in the config file for the
-// given scope in a single write, then reloads in-memory state from disk.
-//
-// Use this for arbitrary external edits where the in-memory effect of the
-// change is not known ahead of time. The typed mutators (which know exactly
-// what changed) go through update instead and skip the reload.
-//
-// The write is protected by an in-process mutex and a cross-process flock
-// to prevent races between concurrent writers in different processes.
 func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any) error {
 	if err := s.writeConfigFields(scope, kv); err != nil {
 		return err
 	}
-	// Auto-reload to keep in-memory state fresh after config edits.
-	// We use context.Background() since this is an internal operation that
-	// shouldn't be cancelled by user context.
 	if err := s.autoReload(context.Background()); err != nil {
-		// Log warning but don't fail the write - disk is already updated.
 		slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
 	}
 	return nil
 }
 
-// writeConfigFields persists key/value pairs to the config file. It does not
-// touch in-memory config state or the staleness snapshot: callers either
-// reload (SetConfigFields, whose reload recaptures the snapshot) or have
-// already published an updated clone and capture the snapshot themselves
-// (update). Both of those run under writeMu, which is what keeps the
-// snapshot map free of concurrent writers.
 func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
-	// Sort keys for deterministic output regardless of map iteration
-	// order. This also ensures consistent results when callers pass
-	// overlapping JSONPath keys (e.g. "a" and "a.b").
 	keys := make([]string, 0, len(kv))
 	for k := range kv {
 		keys = append(keys, k)
@@ -337,9 +303,6 @@ func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
 				return nil, fmt.Errorf("failed to set config field %s: %w", key, sErr)
 			}
 		}
-		// sjson 以紧凑单行插入新键，会把文件既有的缩进撕开（每次切模型
-		// model / recent_models 就多烂一点）。统一重整为 2 空格缩进。
-		// json.Indent 只做格式化，不改变键顺序。
 		var buf bytes.Buffer
 		if err := json.Indent(&buf, []byte(v), "", "  "); err != nil {
 			return nil, fmt.Errorf("failed to reformat config: %w", err)
@@ -348,11 +311,6 @@ func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
 	})
 }
 
-// mutateInMemory applies a copy-on-write change to the config without
-// persisting. Under writeMu it clones the live config, lets mutate edit the
-// clone, and publishes it. This is the single primitive every in-memory
-// config change goes through, so a published Config is never mutated in
-// place and readers always see a consistent snapshot.
 func (s *ConfigStore) mutateInMemory(mutate func(*Config)) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -362,17 +320,12 @@ func (s *ConfigStore) mutateInMemory(mutate func(*Config)) {
 	s.setConfig(nc)
 }
 
-// update applies a copy-on-write change and persists the reported fields.
-// mutate edits the clone and returns the JSON-path fields to write to disk;
-// because the clone already reflects the change, no reload is needed.
-// Returning an empty map publishes the clone without a disk write.
 func (s *ConfigStore) update(scope Scope, mutate func(*Config) map[string]any) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.updateLocked(scope, mutate)
 }
 
-// updateLocked is the lock-free core of update. Caller must hold writeMu.
 func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]any) error {
 	nc := s.Config().cloneForWrite()
 	fields := mutate(nc)
@@ -387,7 +340,7 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 	// our own write as an external change. Safe to touch the snapshot map
 	// here because we hold writeMu.
 	if path, err := s.configPath(scope); err == nil {
-		s.captureStalenessSnapshot(append(slices.Clone(s.loadedPaths), path))
+		s.CaptureStalenessSnapshot(append(slices.Clone(s.loadedPaths), path))
 	}
 	return nil
 }
@@ -440,23 +393,13 @@ func (s *ConfigStore) RemoveConfigFields(scope Scope, keys []string) error {
 	return nil
 }
 
-// UpdatePreferredModel updates the preferred model for the given type and
-// persists it to the config file at the given scope. The selected model and
-// the recent-models list are written together in a single config write.
-//
-// The write skips the full disk reparse/reload (which would rebuild the
-// provider catalog and agents on every model switch and dominate selection
-// latency); agents are refreshed separately by the caller (see
-// UpdateAgentModel).
 func (s *ConfigStore) UpdatePreferredModel(scope Scope, model SelectedModel) error {
+	model = normalizeBuiltinSelection(model)
 	return s.update(scope, func(c *Config) map[string]any {
 		return s.updateActiveModelFields(c, model)
 	})
 }
 
-// updatePreferredModelFields builds the fields map for persisting a preferred
-// model change. Shared between UpdatePreferredModel and direct updateLocked
-// callers (e.g. Load).
 func (s *ConfigStore) updateActiveModelFields(c *Config, model SelectedModel) map[string]any {
 	c.ActiveModel = model
 
@@ -470,12 +413,7 @@ func (s *ConfigStore) updateActiveModelFields(c *Config, model SelectedModel) ma
 	return fields
 }
 
-// SetCompactMode sets the compact mode setting and persists it.
 func (s *ConfigStore) SetCompactMode(scope Scope, enabled bool) error {
-	// Clients post this on every workspace activation. Skip the disk write (and
-	// the config revision bump it implies) when the value already matches:
-	// rewriting the file just to re-assert the same flag used to cost a full
-	// write + in-memory swap per switch.
 	current := false
 	if cur := s.Config(); cur != nil && cur.Options != nil && cur.Options.TUI != nil {
 		current = cur.Options.TUI.CompactMode
@@ -489,7 +427,6 @@ func (s *ConfigStore) SetCompactMode(scope Scope, enabled bool) error {
 	})
 }
 
-// SetTransparentBackground sets the transparent background setting and persists it.
 func (s *ConfigStore) SetTransparentBackground(scope Scope, enabled bool) error {
 	return s.update(scope, func(c *Config) map[string]any {
 		c.ensureTUI().Transparent = &enabled
@@ -497,7 +434,6 @@ func (s *ConfigStore) SetTransparentBackground(scope Scope, enabled bool) error 
 	})
 }
 
-// SetProviderAPIKey sets the API key for a provider and persists it.
 func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey any) error {
 	v, ok := apiKey.(string)
 	if !ok {
@@ -510,9 +446,6 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 	cfg := s.Config()
 	providerConfig, exists := cfg.Providers.Get(providerID)
 	if !exists {
-		// Provider is not yet present in the config; create a minimal
-		// entry. configureProviders enriches it with protocol, base URL,
-		// and models on the next reload.
 		providerConfig = ProviderConfig{
 			ID:           providerID,
 			Disable:      false,
@@ -525,11 +458,6 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 	return nil
 }
 
-// nextRecentModels computes the recent-models list for the given type
-// after recording the supplied model at the front, operating on the
-// provided config without persisting anything. It returns the new slice
-// and whether it differs from cfg's current list. Callers fold the result
-// into a clone they are about to publish.
 func nextRecentModels(cfg *Config, model SelectedModel) ([]SelectedModel, bool) {
 	if model.Provider == "" || model.Model == "" {
 		return nil, false
@@ -561,7 +489,6 @@ func nextRecentModels(cfg *Config, model SelectedModel) ([]SelectedModel, bool) 
 	return updated, true
 }
 
-// NewTestStore creates a ConfigStore for testing purposes.
 func NewTestStore(cfg *Config, loadedPaths ...string) *ConfigStore {
 	return &ConfigStore{
 		config:      cfg,
@@ -569,18 +496,13 @@ func NewTestStore(cfg *Config, loadedPaths ...string) *ConfigStore {
 	}
 }
 
-// StalenessResult contains the result of a staleness check.
 type StalenessResult struct {
 	Dirty   bool
 	Changed []string
 	Missing []string
-	Errors  map[string]error // stat errors by path
+	Errors  map[string]error
 }
 
-// ConfigStaleness checks whether any tracked config files have changed on disk
-// since the last snapshot. Returns dirty=true if any files changed or went
-// missing, along with sorted lists of affected paths. Stat errors are
-// captured in Errors map but still treated as non-existence for dirty detection.
 func (s *ConfigStore) ConfigStaleness() StalenessResult {
 	var result StalenessResult
 	result.Errors = make(map[string]error)
@@ -592,44 +514,36 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 		exists := err == nil && !info.IsDir()
 
 		if err != nil && !os.IsNotExist(err) {
-			// Capture permission/IO errors separately from non-existence
 			result.Errors[path] = err
 			result.Dirty = true
 		}
 
 		if !exists {
 			if hadSnapshot && snapshot.Exists {
-				// File existed before but now missing
 				result.Missing = append(result.Missing, path)
 				result.Dirty = true
 			}
 			continue
 		}
 
-		// File exists now
 		if !hadSnapshot || !snapshot.Exists {
-			// File didn't exist before but does now
 			result.Changed = append(result.Changed, path)
 			result.Dirty = true
 			continue
 		}
 
-		// Check for content or metadata changes
 		if snapshot.Size != info.Size() || snapshot.ModTime != info.ModTime().UnixNano() {
 			result.Changed = append(result.Changed, path)
 			result.Dirty = true
 		}
 	}
 
-	// Sort for deterministic output
 	slices.Sort(result.Changed)
 	slices.Sort(result.Missing)
 
 	return result
 }
 
-// RefreshStalenessSnapshot captures fresh snapshots of all tracked config files.
-// Call this after reloading config to clear dirty state.
 func (s *ConfigStore) RefreshStalenessSnapshot() error {
 	if s.snapshots == nil {
 		s.snapshots = make(map[string]fileSnapshot)
@@ -655,16 +569,12 @@ func (s *ConfigStore) RefreshStalenessSnapshot() error {
 	return nil
 }
 
-// CaptureStalenessSnapshot captures snapshots for the given paths, building the
-// tracked config paths list. Paths are deduplicated and normalized.
 func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
-	// Build unique set of normalized paths
 	seen := make(map[string]struct{})
 	for _, p := range paths {
 		if p == "" {
 			continue
 		}
-		// Normalize path
 		abs, err := filepath.Abs(p)
 		if err != nil {
 			abs = p
@@ -672,7 +582,6 @@ func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
 		seen[abs] = struct{}{}
 	}
 
-	// Also track workspace and global config paths if set
 	if s.workspacePath != "" {
 		abs, err := filepath.Abs(s.workspacePath)
 		if err == nil {
@@ -686,25 +595,15 @@ func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
 		}
 	}
 
-	// Build sorted list for deterministic ordering
 	s.trackedConfigPaths = make([]string, 0, len(seen))
 	for p := range seen {
 		s.trackedConfigPaths = append(s.trackedConfigPaths, p)
 	}
 	slices.Sort(s.trackedConfigPaths)
 
-	// Capture initial snapshots
 	s.RefreshStalenessSnapshot()
 }
 
-// captureStalenessSnapshot is an alias for CaptureStalenessSnapshot for internal use.
-func (s *ConfigStore) captureStalenessSnapshot(paths []string) {
-	s.CaptureStalenessSnapshot(paths)
-}
-
-// hasConfigField reports whether the given JSON-path key exists in the config
-// file for scope. It is used to avoid needless disk writes when clearing
-// stale on-disk copies of code-defined providers.
 func (s *ConfigStore) hasConfigField(scope Scope, key string) bool {
 	path, err := s.configPath(scope)
 	if err != nil {
@@ -717,10 +616,6 @@ func (s *ConfigStore) hasConfigField(scope Scope, key string) bool {
 	return gjson.GetBytes(data, key).Exists()
 }
 
-// ReloadFromDisk re-runs the config load/merge flow and updates the in-memory
-// config atomically. It rebuilds the staleness snapshot after successful reload.
-// On failure, the store state is rolled back to its previous state.
-// Concurrent calls are serialised via writeMu.
 func (s *ConfigStore) ReloadFromDisk(ctx context.Context) error {
 	if s.workingDir == "" {
 		return fmt.Errorf("cannot reload: working directory not set")
@@ -781,6 +676,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) (bool, error) {
 		if !json.Valid(wsData) {
 			return false, fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
+		// The desktop section lives only in the global admAgent.json; a
+		// workspace config must not override it.
+		wsData = stripDesktopSection(wsData)
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
 		if mergeErr == nil {
 			dataDir := cfg.Options.DataDirectory
@@ -790,13 +688,10 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) (bool, error) {
 		}
 	}
 
-	// Validate hooks after all config merging is complete so matcher
-	// regexes are recompiled on the reloaded config (mirrors Load).
 	if err := cfg.ValidateHooks(); err != nil {
 		return false, fmt.Errorf("invalid hook configuration on reload: %w", err)
 	}
 
-	// Reconfigure providers
 	env := env.New()
 	resolver := NewShellVariableResolver(env)
 
@@ -804,22 +699,19 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
-	// Re-inject source-defined custom providers (keys never touch disk).
 	cfg.injectCustomProviders(s)
+	normalizeLegacyBuiltinModels(cfg)
 
-	// Save current state for potential rollback
 	oldConfig := s.Config()
 	oldLoadedPaths := s.loadedPaths
 	oldResolver := s.resolver
 	oldWorkspacePath := s.workspacePath
 
-	// Update store state BEFORE running model/agent setup (so they see new config)
 	s.setConfig(cfg)
 	s.loadedPaths = loadedPaths
 	s.resolver = resolver
 	s.workspacePath = workspacePath
 
-	// Mirror startup flow: setup models and agents against NEW config.
 	var setupErr error
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured after reload")
@@ -833,7 +725,6 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) (bool, error) {
 		}
 	}
 
-	// Rollback on setup failure
 	if setupErr != nil {
 		s.setConfig(oldConfig)
 		s.loadedPaths = oldLoadedPaths
@@ -843,7 +734,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) (bool, error) {
 	}
 
 	// Rebuild staleness tracking
-	s.captureStalenessSnapshot(loadedPaths)
+	s.CaptureStalenessSnapshot(loadedPaths)
 	finalFingerprintEntries := slices.Clone(configEntries)
 	if dataDir := cfg.Options.DataDirectory; dataDir != "" {
 		effectiveWorkspacePath := filepath.Join(dataDir, fmt.Sprintf("%s.json", appName))

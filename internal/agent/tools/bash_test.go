@@ -134,7 +134,6 @@ func TestBashTool_ChainedCommandsRequirePermission(t *testing.T) {
 	tool, perms := newBashToolWithRecordingPerms(workingDir, true)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 
-	// ls && echo should trigger permission check.
 	resp := runBashTool(t, tool, ctx, BashParams{
 		Description: "chained ls",
 		Command:     "ls && echo done",
@@ -143,7 +142,6 @@ func TestBashTool_ChainedCommandsRequirePermission(t *testing.T) {
 	require.False(t, resp.IsError)
 	require.Equal(t, 1, perms.requestCount, "chained command should trigger permission request")
 
-	// Plain ls should NOT trigger permission check.
 	perms.requestCount = 0
 	resp = runBashTool(t, tool, ctx, BashParams{
 		Description: "plain ls",
@@ -187,8 +185,6 @@ func runBashTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, para
 
 func TestTruncateOutputValidUTF8(t *testing.T) {
 	t.Parallel()
-	// CJK characters are 2 cells wide; this string is far wider than
-	// MaxOutputLength so TruncateOutput must truncate it.
 	content := strings.Repeat("你好世界", MaxOutputLength)
 
 	out := TruncateOutput(content)
@@ -204,7 +200,6 @@ func TestTruncateOutputShortContent(t *testing.T) {
 
 func TestTruncateOutputEmoji(t *testing.T) {
 	t.Parallel()
-	// Emoji with ZWJ sequences should not be split.
 	content := strings.Repeat("👨‍👩‍👧‍👦", MaxOutputLength)
 
 	out := TruncateOutput(content)

@@ -62,7 +62,7 @@ func TestNewLazyMap(t *testing.T) {
 		m := NewLazyMap(loadFunc)
 		require.NotNil(t, m)
 
-		waiter.Unlock() // Allow the load function to proceed
+		waiter.Unlock()
 		time.Sleep(100 * time.Millisecond)
 		require.True(t, loadCalled.Load())
 		require.Equal(t, 2, m.Len())

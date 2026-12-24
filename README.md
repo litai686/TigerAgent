@@ -2,7 +2,7 @@
 
 > 本地优先的 AI 编码助手：单个 Go 二进制同时提供 Agent 服务端与内嵌 Web UI，模型由你决定。
 
-Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、跑命令、修测试、提交 Git）。浏览器打开 `/app/` 即可使用 **Agent、模型、项目、技能、设置** 5 个视图；模型可用内置池模型 `tigerAgent/adm-models`（无需自备推理服务），也可接任意 OpenAI 兼容 API，或 Anthropic / Google / Vertex / Bedrock / OpenRouter / Vercel / Azure 等协议的云端服务。
+Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、跑命令、修测试、提交 Git）。浏览器打开 `/app/` 即可使用 **Agent、模型、项目、技能、统计、设置** 6 个视图；模型可用内置池模型 `tigerAgent/auto-model`（无需自备推理服务），也可接任意 OpenAI 兼容 API，或 Anthropic / Google / Vertex / Bedrock / OpenRouter / Vercel / Azure 等协议的云端服务。
 
 | 组成 | 位置 | 说明 |
 | --- | --- | --- |
@@ -20,13 +20,14 @@ Go 服务端驱动 Agent 回合循环与工具执行（读代码、改文件、�
 
 - **自主回合循环**：观察 → 规划 → 执行 → 校验；输出退化 / 流中断自动重试（逐字 2048B 与归一化 80 字符两道复读门，判定写 `llm.output.degraded`）；会话级复读 / 空转闸门跨轮持久，暂停提示改用别的做法继续；正文停止即终稿，未完成 todo 不再自动续跑（`run_complete.incomplete_todos` 仍上报，用户可发送「继续」）。
 - **内置工具集**：`bash`、`view` / `edit` / `multiedit` / `write`、`grep` / `glob` / `ls`、`todos`、`job_output` / `job_kill`、`fetch` / `web_fetch` / `web_search` / `agentic_fetch` / `download`、`sourcegraph`、`agent`（子代理）、`recall`、MCP 资源工具、`tigerAgent_info` / `tigerAgent_logs`；可选 `browser`（`browser.enabled=true` 开启，固定无头运行，需本机 Chrome/Chromium/Edge；空闲回收或服务重启后非 start 动作自动重开）；MCP 工具按配置动态追加。后台任务按工作区归属隔离，仅运行中任务占用全局并发配额，已完成任务保留 8 小时 / 128 条供 `job_output` 读取。
-- **Skills 按需加载**：内置 skill（`git-commit`、`jq`、`tigerAgent-config`、`tigerAgent-hooks`）嵌入二进制分发，仓库级 skill 放在 `.agents/skills/`；Web「技能」页支持技能商店安装与 zip 上传。
+- **Skills 按需加载**：内置 skill（`git-commit`、`jq`、`tigerAgent-config`）嵌入二进制分发，仓库级 skill（含 hooks 编写指南 `tigerAgent-hooks`）放在 `.agents/skills/`；Web「技能」页支持技能商店安装与 zip 上传。
 - **MCP 直连**：接入任意 MCP 服务器，工具 JSON Schema 原样透传（`$ref` 与组合关键字不丢），并可读取 MCP 资源。
 - **长上下文不崩**：自动压缩（按上下文窗口取 62% / 70% 阈值）+ 压缩摘要固定六小节（目标 / 已确认 / 改动 / 检查 / 死路 / 下一步，篇幅按档位预算动态给出）+ 代码生成的 `[Session Facts]` 事实块 + 归档编号 `#N`，需要细节时用 `recall` 取回。
 - **每轮可撤销**：git 工作树中每轮开始前保存快照；跨轮撤销保留最近 `undo_checkpoints`（默认 10）轮，撤销会删除该轮消息并把文件回退到本轮开始前。
 - **多会话并行**：默认关闭；开启后同一工作目录最多 3 个会话并行，进程级文件写锁 + 读后写守卫。
 - **模型自由**：单一 ActiveModel 驱动全部 Agent 工作，另有可选视觉模型为纯文本模型转述图片；支持推理强度与 thinking 开关；PDF 自动按页分批发送。
-- **Hooks**：`PreToolUse` 钩子可拦截、改写工具输入、注入上下文或自动批准，与 Claude Code 兼容。
+- **Hooks**：`PreToolUse` 钩子可拦截、改写工具输入、注入上下文或自动批准，与 Claude Code 兼容；编写指南为项目级 skill（`.agents/skills/`）。
+- **统一设置与统计**：`/v1/settings` 统一读写桌面端配置（工作目录、启动参数、界面偏好、模型/代理/视觉模型等），提供工作目录管理、旧配置一次性导入与客户端租约（空闲退出开启时租约保持服务常驻）；`/v1/stats/overview` 按工作目录汇总轮次、用时、工具调用与 Token 构成，带近 30 天趋势与增量缓存。
 - **边界与安全**：服务端固定 YOLO 自动放行全部工具调用（无权限弹窗与跳过开关）、bash 危险命令 deny-list、hooks 拦截、工作区包含性校验与符号链接防护。
 
 ---
@@ -47,7 +48,7 @@ tigerAgent 服务端（Go 单二进制）
 
 服务端只支持 **tcp** 监听（默认 `tcp://127.0.0.1:6464`，`--host` 可直接写 `host:port` 或 `tcp://host:port`），以纯 HTTP 提供 Web UI 与 API。浏览器用启动日志打印的 token 登录，登录后使用 `tiger_web` HttpOnly cookie（SameSite=Strict，有效期 1 年）鉴权；写请求还需带 `X-Requested-With: tigerAgent-web`。服务端不提供桌面安装包、Admin 页面、Bearer 或连接串模式。
 
-远程访问建议只绑定可信内网，或在前置反向代理 / 隧道（WireGuard、Tailscale、Nginx 等）后面终止 TLS；服务端自身不管理证书。
+远程访问建议只绑定可信内网，或在前置反向代理 / 隧道（WireGuard、Tailscale、Nginx 等）后面终止 TLS；服务端自身不管理证书。已登录的 Web 会话（`tiger_web` cookie + CSRF 头）可通过任意绑定地址执行设置、模型切换与统计查询；设置/配置写接口仍拒绝未认证的非回环请求。
 
 ---
 
@@ -80,7 +81,7 @@ WARNING: HTTP is unencrypted; bind loopback or use an external TLS tunnel.
 
 ### 3. 配置模型
 
-首次启动会在全局配置目录写入 `tigerAgent.json`，默认使用内置池模型 `tigerAgent/adm-models`：在远端后端池中粘性随机选一个后端，失败自动换下一个，图片请求会路由到支持图片的后端，无需本地推理服务。可在 Web「模型」页添加 / 修改 / 删除 provider、切换模型、设置视觉模型，也可直接编辑配置文件。
+首次启动会在全局配置目录写入 `tigerAgent.json`，默认使用内置池模型 `tigerAgent/auto-model`：在远端后端池中粘性随机选一个后端，失败自动换下一个，图片请求会路由到支持图片的后端，无需本地推理服务。可在 Web「模型」页添加 / 修改 / 删除 provider、切换模型、设置视觉模型，也可直接编辑配置文件。
 
 流式响应按「两次数据块之间的间隔」判定超时，默认 10 分钟：本地模型加载大上下文时可能数分钟不产出首个 token，不会被误判为断流。个别 provider 可在 `tigerAgent.json` 的 provider 对象里设 `idle_timeout_seconds`（秒）：正数覆盖默认值，`0` 用默认，`-1` 关闭空闲超时（适合极慢的本地推理）。修改后需重启服务生效。
 

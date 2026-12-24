@@ -10,26 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ---------------------------------------------------------------------------
-// Offline recall replay harness
-//
-// Goal: measure Rail 3 recall hit-rate WITHOUT an embedding model, comparing
-// three retrievers on the same archive:
-//
-//   A  n-gram only                       (current production baseline)
-//   B  n-gram + entity (②)               (entity-weighted sparse retriever)
-//   C  n-gram + entity + expansion (①②) (LLM/Heuristic query expansion)
-//
-// Relevance proxy (held-out, no human labels needed): for each turn i used as
-// a query, the "relevant" set is every earlier turn that shares a significant
-// code ENTITY (path/symbol/ID) with it. A retriever that ranks those relevant
-// turns near the top is doing its job. Filler-only turns share no entity, so
-// they are correctly excluded from relevance and from the entity index.
-//
-// Run against a real archive with: RAIL3_REPLAY_DB=/path/to/datadir go test
-// -run TestReplayRealDB ./internal/context -v
-// ---------------------------------------------------------------------------
-
 func genSyntheticCorpus(seed int64) []Entry {
 	rng := rand.New(rand.NewSource(seed))
 	modules := []struct {
@@ -98,7 +78,6 @@ func newManagerC(entries []Entry) *Manager {
 	return m
 }
 
-// evalRecall returns recall@K and MRR for a manager over a held-out corpus.
 func evalRecall(m *Manager, entries []Entry, Ks []int) (map[int]float64, float64) {
 	recall := make(map[int]float64, len(Ks))
 	for _, k := range Ks {
@@ -113,7 +92,7 @@ func evalRecall(m *Manager, entries []Entry, Ks []int) (map[int]float64, float64
 			qEnt[e] = true
 		}
 		if len(qEnt) == 0 {
-			continue // filler query: no entity signal, excluded from eval
+			continue
 		}
 		rel := map[string]bool{}
 		for j := 0; j < i; j++ {
@@ -167,9 +146,6 @@ func printReplayTable(t *testing.T, name string, a, b, c map[int]float64, ma, mb
 	t.Logf("%-10s | %-12.3f | %-12.3f | %-12.3f", "MRR", ma, mb, mc)
 }
 
-// TestReplayOffline runs the held-out recall evaluation on a synthetic
-// code-conversation corpus. It proves ② (entity index) lifts recall above the
-// n-gram baseline, and that ① (expansion) does not regress it.
 func TestReplayOffline(t *testing.T) {
 	entries := genSyntheticCorpus(42)
 	Ks := []int{5, 10}
@@ -179,15 +155,11 @@ func TestReplayOffline(t *testing.T) {
 	cRec, cMRR := evalRecall(newManagerC(entries), entries, Ks)
 	printReplayTable(t, "synthetic corpus (6 sessions x 40 turns)", aRec, bRec, cRec, aMRR, bMRR, cMRR)
 
-	// Entity index must not regress recall vs n-gram baseline.
 	require.GreaterOrEqual(t, bRec[10], aRec[10], "entity index should improve or match recall@10")
 	require.GreaterOrEqual(t, bMRR, aMRR, "entity index should improve or match MRR")
-	// Expansion must not regress the entity-only config.
 	require.GreaterOrEqual(t, cRec[10], bRec[10], "expansion should not regress recall@10")
 }
 
-// TestReplayRealDB replays against a real rail3.db when pointed at one. It is
-// skipped unless RAIL3_REPLAY_DB names a data directory containing rail3.db.
 func TestReplayRealDB(t *testing.T) {
 	dir := os.Getenv("RAIL3_REPLAY_DB")
 	if dir == "" {
@@ -195,7 +167,7 @@ func TestReplayRealDB(t *testing.T) {
 	}
 	store, err := NewSQLiteStore(dir)
 	require.NoError(t, err)
-	defer store.Close() //nolint:errcheck
+	defer store.Close()
 	all := store.LoadAll("")
 	if len(all) == 0 {
 		t.Skip("rail3.db has no archived entries")
@@ -211,11 +183,6 @@ func TestReplayRealDB(t *testing.T) {
 	printReplayTable(t, fmt.Sprintf("real rail3.db (%d entries)", len(entries)), aRec, bRec, cRec, aMRR, bMRR, cMRR)
 }
 
-// TestQueryExpansionRecoversParaphrase proves the core value of ①: a Chinese
-// (paraphrase) query that names no English entity still recalls the
-// English-archived detail once the expander maps 超时 -> timeout. Without
-// expansion it misses; with expansion it is recovered. This is the exact gap
-// embedding models are usually bought to close — demonstrated with zero infra.
 func TestQueryExpansionRecoversParaphrase(t *testing.T) {
 	archived := Entry{
 		ID:        "a1",
@@ -224,11 +191,11 @@ func TestQueryExpansionRecoversParaphrase(t *testing.T) {
 		Turn:      0,
 	}
 
-	raw := newManagerB([]Entry{archived}) // entity + ngram, NO expander
+	raw := newManagerB([]Entry{archived})
 	rawRanked := raw.RecallRanked(context.Background(), "s", "之前那个内部协调器的超时问题怎么修", 10)
 	rawHit := containsID(rawRanked, "a1")
 
-	exp := newManagerC([]Entry{archived}) // entity + ngram + HeuristicExpander
+	exp := newManagerC([]Entry{archived})
 	expRanked := exp.RecallRanked(context.Background(), "s", "之前那个内部协调器的超时问题怎么修", 10)
 	expHit := containsID(expRanked, "a1")
 

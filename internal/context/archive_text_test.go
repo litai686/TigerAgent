@@ -66,9 +66,6 @@ func TestArchiveTextSkipsSummaryMessages(t *testing.T) {
 	require.Empty(t, ArchiveText(m))
 }
 
-// TestCompactArchivesToolMessages pins the gap ArchiveText closes: a tool
-// result must be recallable after compaction, not silently dropped because the
-// message carries no TextContent.
 func TestCompactArchivesToolMessages(t *testing.T) {
 	m := NewManager()
 	m.CompactWithBudget("s", []message.Message{
@@ -88,8 +85,6 @@ func TestCompactArchivesToolMessages(t *testing.T) {
 	require.Contains(t, got.Entries[0].Text, "[tool result view]")
 }
 
-// TestArchiveOriginalIsQueryableButNotAddressable verifies the outlier path's
-// archive entry: it must be findable by query and must not invent a #N.
 func TestArchiveOriginalIsQueryableButNotAddressable(t *testing.T) {
 	m := NewManager()
 	m.ArchiveOriginal("s", "m1", "the original oversized grep output about frobnicate")

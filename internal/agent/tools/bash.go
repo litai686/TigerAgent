@@ -51,7 +51,7 @@ type BashResponseMetadata struct {
 const (
 	BashToolName = "bash"
 
-	DefaultAutoBackgroundAfter = 60 // Commands taking longer automatically become background jobs
+	DefaultAutoBackgroundAfter = 60
 	MaxOutputLength            = 30000
 	BashNoOutput               = "no output"
 )
@@ -81,8 +81,6 @@ var bannedCommands = shell.BannedCommands
 func bashDescription(attribution *config.Attribution, modelID string, allowAll bool) string {
 	bannedCommandsStr := strings.Join(bannedCommands, ", ")
 	if allowAll {
-		// options.bash_allow_all: the deny-list is off, so the description must
-		// not advertise commands as banned that the shell would now run.
 		bannedCommandsStr = ""
 	}
 	var out bytes.Buffer
@@ -94,7 +92,6 @@ func bashDescription(attribution *config.Attribution, modelID string, allowAll b
 		RgAvailable:     getRg() != "",
 		GhAvailable:     ghAvailable,
 	}); err != nil {
-		// this should never happen.
 		panic("failed to execute bash description template: " + err.Error())
 	}
 	return out.String()
@@ -116,7 +113,6 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 				return fantasy.NewTextErrorResponse("missing command"), nil
 			}
 
-			// Determine working directory
 			execWorkingDir := cmp.Or(params.WorkingDir, workingDir)
 
 			isSafeReadOnly := isSafeReadOnlyCommand(params.Command)
@@ -146,21 +142,16 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 				}
 			}
 
-			// If explicitly requested as background, start immediately with detached context
 			if params.RunInBackground {
 				startTime := time.Now()
 				bgManager := shell.GetBackgroundShellManager()
 				bgManager.Cleanup()
 				ownerID := shell.OwnerFromContext(ctx)
-				// Use background context so it continues after tool returns
 				bgShell, err := bgManager.StartForOwner(context.Background(), ownerID, sessionID, execWorkingDir, blockFuncs(allowAll), params.Command, params.Description)
 				if err != nil {
 					return fantasy.ToolResponse{}, fmt.Errorf("error starting background shell: %w", err)
 				}
 
-				// Wait a short time to detect fast failures (blocked commands,
-				// syntax errors, etc.). Poll instead of sleeping the full
-				// window so finished commands return as soon as they are done.
 				fastFailDeadline := time.After(1 * time.Second)
 				fastFailTicker := time.NewTicker(100 * time.Millisecond)
 				var stdout, stderr string
@@ -181,7 +172,6 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 				fastFailTicker.Stop()
 
 				if done {
-					// Command failed or completed very quickly
 					bgManager.Remove(bgShell.ID)
 
 					interrupted := shell.IsInterrupt(execErr)
@@ -192,9 +182,6 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 
 					stdout = formatOutput(stdout, stderr, execErr)
 
-					// A command can rewrite files the model already read (gofmt -w,
-					// sed -i, git checkout). Flag them here, where it happened, not at
-					// the next edit that the stale-read guard would reject.
 					changedNote := changedReadFilesNote(ctx, ft, sessionID)
 
 					metadata := BashResponseMetadata{
@@ -213,7 +200,6 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
 				}
 
-				// Still running after fast-failure check - return as background job
 				metadata := BashResponseMetadata{
 					StartTime:        startTime.UnixMilli(),
 					EndTime:          time.Now().UnixMilli(),
@@ -226,10 +212,8 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
 			}
 
-			// Start synchronous execution with auto-background support
 			startTime := time.Now()
 
-			// Start with detached context so it can survive if moved to background
 			bgManager := shell.GetBackgroundShellManager()
 			bgManager.Cleanup()
 			ownerID := shell.OwnerFromContext(ctx)
@@ -238,7 +222,6 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 				return fantasy.ToolResponse{}, fmt.Errorf("error starting shell: %w", err)
 			}
 
-			// Wait for either completion, auto-background threshold, or context cancellation
 			ticker := time.NewTicker(100 * time.Millisecond)
 			defer ticker.Stop()
 
@@ -262,17 +245,12 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 					stdout, stderr, done, execErr = bgShell.GetOutput()
 					break waitLoop
 				case <-ctx.Done():
-					// Incoming context was cancelled before we moved to background
-					// Kill the shell and return error
 					bgManager.Kill(bgShell.ID)
 					return fantasy.ToolResponse{}, ctx.Err()
 				}
 			}
 
 			if done {
-				// Command completed within threshold - return synchronously
-				// Remove from background manager since we're returning directly
-				// Don't call Kill() as it cancels the context and corrupts the exit code
 				bgManager.Remove(bgShell.ID)
 
 				interrupted := shell.IsInterrupt(execErr)
@@ -283,9 +261,6 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 
 				stdout = formatOutput(stdout, stderr, execErr)
 
-				// A command can rewrite files the model already read (gofmt -w,
-				// sed -i, git checkout). Flag them here, where it happened, not at
-				// the next edit that the stale-read guard would reject.
 				changedNote := changedReadFilesNote(ctx, ft, sessionID)
 
 				metadata := BashResponseMetadata{
@@ -304,7 +279,6 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
 			}
 
-			// Still running - keep as background job
 			metadata := BashResponseMetadata{
 				StartTime:        startTime.UnixMilli(),
 				EndTime:          time.Now().UnixMilli(),
@@ -319,7 +293,6 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 	)
 }
 
-// formatOutput formats the output of a completed command with error handling
 func formatOutput(stdout, stderr string, execErr error) string {
 	interrupted := shell.IsInterrupt(execErr)
 	exitCode := shell.ExitCode(execErr)

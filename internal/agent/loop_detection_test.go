@@ -10,7 +10,6 @@ import (
 	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
 )
 
-// makeStep creates a ResponseContent with the given tool calls and results.
 func makeStep(calls []fantasy.ToolCallContent, results []fantasy.ToolResultContent) fantasy.ResponseContent {
 	var content fantasy.ResponseContent
 	for _, c := range calls {
@@ -22,7 +21,6 @@ func makeStep(calls []fantasy.ToolCallContent, results []fantasy.ToolResultConte
 	return content
 }
 
-// makeToolStep creates a step with a single tool call and matching text result.
 func makeToolStep(name, input, output string) fantasy.ResponseContent {
 	callID := fmt.Sprintf("call_%s_%s", name, input)
 	return makeStep(
@@ -35,7 +33,6 @@ func makeToolStep(name, input, output string) fantasy.ResponseContent {
 	)
 }
 
-// makeEmptyStep creates a step with no tool calls (e.g. a text-only response).
 func makeEmptyStep() fantasy.ResponseContent {
 	return fantasy.ResponseContent{
 		fantasy.TextContent{Text: "thinking..."},
@@ -106,7 +103,6 @@ func TestSignatureWindow(t *testing.T) {
 	if got := trailingSignatureRun(window, "same"); got != 0 {
 		t.Fatalf("after a different signature the trailing run = %d, want 0", got)
 	}
-	// A repeat that is not consecutive must not continue the old run.
 	window = pushSignatureWindow(window, "same", loopGuardWindowSize)
 	if got := trailingSignatureRun(window, "same"); got != 1 {
 		t.Fatalf("non-consecutive repeat produced run = %d, want 1", got)
@@ -116,7 +112,6 @@ func TestSignatureWindow(t *testing.T) {
 func TestSessionLoopGuardPersistsAcrossTurns(t *testing.T) {
 	sa := &sessionAgent{}
 
-	// Three consecutive identical assistant outputs reach the repeat limit.
 	if n := sa.recordAssistantSignature("s1", "sig-a"); n != 1 {
 		t.Fatalf("first repeat = %d, want 1", n)
 	}
@@ -126,7 +121,6 @@ func TestSessionLoopGuardPersistsAcrossTurns(t *testing.T) {
 	if n := sa.recordAssistantSignature("s1", "sig-b"); n != 1 {
 		t.Fatalf("different sig = %d, want 1", n)
 	}
-	// A non-consecutive repeat restarts the run instead of accumulating.
 	if n := sa.recordAssistantSignature("s1", "sig-a"); n != 1 {
 		t.Fatalf("non-consecutive repeat = %d, want 1", n)
 	}
@@ -140,9 +134,6 @@ func TestSessionLoopGuardPersistsAcrossTurns(t *testing.T) {
 		t.Fatalf("empty signature = %d, want 0", n)
 	}
 
-	// A fresh turn clears the run-scoped write flag but must keep the
-	// repetition window: this is what catches a loop that re-enters on the
-	// next user message.
 	if !sa.recordGuardWrite("s1", true) {
 		t.Fatal("expected the run to be marked as mutated")
 	}
@@ -154,7 +145,6 @@ func TestSessionLoopGuardPersistsAcrossTurns(t *testing.T) {
 		t.Fatalf("repeat after turn boundary = %d, want 4", n)
 	}
 
-	// Sessions are isolated from each other.
 	if n := sa.recordAssistantSignature("s2", "sig-a"); n != 1 {
 		t.Fatalf("other session repeat = %d, want 1", n)
 	}

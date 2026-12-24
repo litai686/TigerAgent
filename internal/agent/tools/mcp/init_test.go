@@ -13,10 +13,6 @@ import (
 	"go.uber.org/goleak"
 )
 
-// shellResolverWithPath builds a shell resolver whose env carries PATH
-// plus any caller-supplied overrides. Without PATH, $(cat), $(echo),
-// etc. can't find their binaries in a test process where the shell env
-// is otherwise empty.
 func shellResolverWithPath(t *testing.T, overrides map[string]string) config.VariableResolver {
 	t.Helper()
 	m := map[string]string{"PATH": os.Getenv("PATH")}
@@ -42,21 +38,14 @@ func TestMCPSession_CancelOnClose(t *testing.T) {
 
 	sess := &ClientSession{clientSession, cancel}
 
-	// Verify the context is not cancelled before close.
 	require.NoError(t, ctx.Err())
 
 	err = sess.Close()
 	require.NoError(t, err)
 
-	// After Close, the context must be cancelled.
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 }
 
-// TestCreateTransport_URLResolution pins that m.URL goes through the
-// same resolver seam as command, args, env, and headers. Covers both
-// the HTTP and SSE branches, success and failure, so a regression in
-// ResolvedURL wiring is caught at the transport layer rather than only
-// at the config layer.
 func TestCreateTransport_URLResolution(t *testing.T) {
 	t.Parallel()
 
@@ -93,10 +82,6 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 
 	t.Run("http failing $(cmd) surfaces error, no transport created", func(t *testing.T) {
 		t.Parallel()
-		// Under lenient nounset, unset $VAR expands to "" silently,
-		// so the only way a URL resolution *errors* is a failing
-		// $(cmd). Mirror the SSE subtest so both transports share
-		// coverage for the url-resolve-failure path.
 		m := config.MCPConfig{
 			Type: config.MCPHttp,
 			URL:  "https://$(false)/api",
@@ -110,12 +95,6 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 
 	t.Run("http unset var expands empty", func(t *testing.T) {
 		t.Parallel()
-		// Pinning test for the new lenient-nounset default: an
-		// unset bare $VAR in the URL is *not* an error. It
-		// expands to "" and, here, leaves a syntactically weird
-		// but non-empty URL that the existing non-empty guard
-		// still lets through. Guards against a future regression
-		// that flips strict-by-default back on.
 		m := config.MCPConfig{
 			Type: config.MCPHttp,
 			URL:  "https://$MCP_MISSING_HOST/api",
@@ -142,9 +121,6 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 
 	t.Run("http empty-after-resolve still fails the non-empty guard", func(t *testing.T) {
 		t.Parallel()
-		// ${MCP_EMPTY:-} resolves to the empty string (no error),
-		// then the existing TrimSpace guard in createTransport must
-		// reject it so we never spawn a transport against "".
 		m := config.MCPConfig{
 			Type: config.MCPHttp,
 			URL:  "${MCP_EMPTY:-}",
@@ -157,8 +133,6 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 
 	t.Run("identity resolver round-trips template verbatim", func(t *testing.T) {
 		t.Parallel()
-		// Client mode forwards the template to the server; no local
-		// expansion, no error on unset vars.
 		tmpl := "https://$MCP_MISSING_HOST/api"
 		m := config.MCPConfig{Type: config.MCPHttp, URL: tmpl}
 		tr, err := createTransport(t.Context(), m, config.IdentityResolver())
@@ -169,11 +143,6 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 	})
 }
 
-// TestCreateTransport_StdioResolution pins that command, args, and env
-// for stdio MCPs go through the same resolver seam as the other
-// transports. Covers both success (expansion produced the expected
-// exec.Cmd) and failure (any one field erroring prevents transport
-// creation).
 func TestCreateTransport_StdioResolution(t *testing.T) {
 	t.Parallel()
 
@@ -199,12 +168,8 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 		ct, ok := tr.(*mcp.CommandTransport)
 		require.True(t, ok, "expected CommandTransport, got %T", tr)
 
-		// exec.Cmd.Args[0] is the command name; the rest are positional
-		// args as passed.
 		require.Equal(t, []string{"forgejo-mcp", "--token", "hunter2", "--host", "example.com"}, ct.Command.Args)
 
-		// Env is os.Environ() + resolved entries (sorted). Check the
-		// resolved entries are present with their expanded values.
 		require.Contains(t, ct.Command.Env, "SECRET=shh")
 		require.Contains(t, ct.Command.Env, "PLAIN=literal")
 		require.Contains(t, ct.Command.Env, "REFERENCE=hunter2")
@@ -226,11 +191,6 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 
 	t.Run("failing env command is a hard error", func(t *testing.T) {
 		t.Parallel()
-		// Under lenient nounset a bare $UNSET expands to ""
-		// silently — see the pinning subtest below. The remaining
-		// failure mode for env resolution is a $(cmd) that exits
-		// non-zero, which must still error out and prevent exec so
-		// we never hand a broken credential to the child process.
 		r := shellResolverWithPath(t, nil)
 		m := config.MCPConfig{
 			Type:    config.MCPStdio,
@@ -245,13 +205,6 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 
 	t.Run("unset env var expands empty", func(t *testing.T) {
 		t.Parallel()
-		// Pinning test for the lenient-nounset default: a bare
-		// $UNSET in an env value expands to "" without error, and
-		// the empty entry is kept on the resulting exec.Cmd (env
-		// entries, unlike headers, are not dropped — see design
-		// decision #18). Guards against a regression that flips
-		// strict-by-default back on and silently breaks users
-		// with configs like FORGEJO_ACCESS_TOKEN=$FORGEJO_TOKEN.
 		r := shellResolverWithPath(t, nil)
 		m := config.MCPConfig{
 			Type:    config.MCPStdio,
@@ -294,7 +247,6 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 
 	t.Run("identity resolver round-trips templates verbatim", func(t *testing.T) {
 		t.Parallel()
-		// Client mode: no local expansion, no error on unset vars.
 		m := config.MCPConfig{
 			Type:    config.MCPStdio,
 			Command: "forgejo-mcp",
@@ -310,9 +262,6 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 	})
 }
 
-// TestCreateTransport_HeadersResolution pins that a single failing
-// header aborts HTTP/SSE transport creation and that the successful
-// resolver passes every expanded header through to the round tripper.
 func TestCreateTransport_HeadersResolution(t *testing.T) {
 	t.Parallel()
 
@@ -358,10 +307,6 @@ func TestCreateTransport_HeadersResolution(t *testing.T) {
 
 	t.Run("sse failing header surfaces error, no transport", func(t *testing.T) {
 		t.Parallel()
-		// Under lenient nounset a bare $MISSING expands to "",
-		// which ResolvedHeaders drops — no error. The failing
-		// $(cmd) path is the remaining way this can fail loudly;
-		// cover it on the SSE branch to mirror the HTTP subtest.
 		r := shellResolverWithPath(t, nil)
 		m := config.MCPConfig{
 			Type:    config.MCPSSE,
@@ -376,12 +321,6 @@ func TestCreateTransport_HeadersResolution(t *testing.T) {
 
 	t.Run("sse unset var header drops silently", func(t *testing.T) {
 		t.Parallel()
-		// Pinning test for empty-header drop + lenient nounset:
-		// a header whose value resolves to "" (here because the
-		// bare $VAR is unset) is omitted from the round tripper
-		// rather than sent as "X-Header:". Guards against a
-		// regression that either re-introduces strict-by-default
-		// or stops dropping empty headers.
 		r := shellResolverWithPath(t, nil)
 		m := config.MCPConfig{
 			Type:    config.MCPSSE,
@@ -429,9 +368,6 @@ func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
 			wantErrContains: "env FORGEJO_ACCESS_TOKEN",
 		},
 		{
-			// Args that reference an unset bare $VAR no longer
-			// error out under lenient nounset; the only remaining
-			// failure mode for arg resolution is a failing $(cmd).
 			name:    "stdio args failure",
 			mcpName: "test-stdio-args-fail",
 			cfg: config.MCPConfig{
@@ -442,9 +378,6 @@ func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
 			wantErrContains: "arg 1",
 		},
 		{
-			// Likewise for URL: bare $UNSET expands to ""
-			// silently, so we need a failing $(cmd) to exercise
-			// the "url:" wrap from ResolvedURL.
 			name:    "http url failure",
 			mcpName: "test-http-url-fail",
 			cfg: config.MCPConfig{
@@ -454,11 +387,6 @@ func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
 			wantErrContains: "url:",
 		},
 		{
-			// A URL whose shell expansion yields the empty
-			// string (here via ${VAR:-}) is not a ResolvedURL
-			// error, but the non-empty guard in createTransport
-			// must still reject it so the state card renders an
-			// error instead of spawning a transport against "".
 			name:    "http empty-resolved url",
 			mcpName: "test-http-url-empty",
 			cfg: config.MCPConfig{
@@ -487,10 +415,6 @@ func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
 			wantErrContains: "url:",
 		},
 		{
-			// Bare $MISSING in a header resolves to "" silently
-			// and is then dropped. The "header Authorization"
-			// wrap only surfaces on a $(cmd) failure; that is
-			// what this subtest now pins for the SSE path.
 			name:    "sse header failure",
 			mcpName: "test-sse-header-fail",
 			cfg: config.MCPConfig{
@@ -504,9 +428,6 @@ func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Guarantee a clean slate on the shared state map so a
-			// stale entry from another test can't satisfy the
-			// assertion.
 			states.Del(tc.mcpName)
 			t.Cleanup(func() { states.Del(tc.mcpName) })
 

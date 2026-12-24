@@ -68,8 +68,6 @@ func processGroupExecHandler(killTimeout time.Duration) interp.ExecHandlerFunc {
 					_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 					return
 				}
-				// Signal the child's process group (negative PID) so
-				// grandchildren also receive it.
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
 				time.Sleep(killTimeout)
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -83,9 +81,6 @@ func processGroupExecHandler(killTimeout time.Duration) interp.ExecHandlerFunc {
 	}
 }
 
-// exitStatusFromError translates an exec error into an interp exit status,
-// matching the conventions of interp.DefaultExecHandler. Extracted so the
-// platform-specific exec handler stays focused on isolation mechanics.
 func exitStatusFromError(ctx context.Context, stderr io.Writer, err error) error {
 	if err == nil {
 		return nil

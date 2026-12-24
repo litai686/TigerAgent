@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// readConfigJSON reads and unmarshals the JSON config file at path.
 func readConfigJSON(t *testing.T, path string) map[string]any {
 	t.Helper()
 	baseDir := filepath.Dir(path)
@@ -22,7 +21,6 @@ func readConfigJSON(t *testing.T, path string) map[string]any {
 	return out
 }
 
-// readRecentModels reads the recent_models section from the config file.
 func readRecentModels(t *testing.T, path string) []any {
 	t.Helper()
 	out := readConfigJSON(t, path)
@@ -31,7 +29,6 @@ func readRecentModels(t *testing.T, path string) []any {
 	return rm
 }
 
-// testStoreWithPath creates a ConfigStore backed by a Config for recent model tests.
 func testStoreWithPath(cfg *Config, dir string) *ConfigStore {
 	return &ConfigStore{
 		config:         cfg,
@@ -39,7 +36,6 @@ func testStoreWithPath(cfg *Config, dir string) *ConfigStore {
 	}
 }
 
-// configWithRecents builds a Config seeded with the given recent models.
 func configWithRecents(recents ...SelectedModel) *Config {
 	return &Config{
 		RecentModels: recents,
@@ -120,12 +116,9 @@ func TestUpdatePreferredModel_PersistsModelAndRecents(t *testing.T) {
 	}
 	require.NoError(t, store.UpdatePreferredModel(ScopeGlobal, sel))
 
-	// in-memory state (read through the store; copy-on-write publishes a
-	// new Config, so the seed cfg pointer is intentionally unchanged).
 	require.Equal(t, sel, store.Config().ActiveModel)
 	require.Len(t, store.Config().RecentModels, 1)
 
-	// persisted state
 	rm := readRecentModels(t, store.globalDataPath)
 	require.Len(t, rm, 1)
 	item := rm[0].(map[string]any)
@@ -153,8 +146,6 @@ func TestUpdatePreferredModel_ReplacesActiveAndAppendsRecents(t *testing.T) {
 	require.NoError(t, store.UpdatePreferredModel(ScopeGlobal, largeModel))
 	require.NoError(t, store.UpdatePreferredModel(ScopeGlobal, smallModel))
 
-	// Selecting another model replaces the active model and appends to the
-	// recents list (newest first).
 	another := SelectedModel{Provider: "google", Model: "gemini"}
 	require.NoError(t, store.UpdatePreferredModel(ScopeGlobal, another))
 
@@ -163,10 +154,6 @@ func TestUpdatePreferredModel_ReplacesActiveAndAppendsRecents(t *testing.T) {
 	require.Equal(t, another, store.Config().RecentModels[0])
 }
 
-// TestConfig_UnmarshalRecentModelsToleratesObject verifies that a config file
-// which stores recent_models as a JSON object (instead of the expected array)
-// does not abort loading: the malformed field is dropped and the rest of the
-// config still parses.
 func TestConfig_UnmarshalRecentModelsToleratesObject(t *testing.T) {
 	t.Parallel()
 
@@ -185,8 +172,6 @@ func TestConfig_UnmarshalRecentModelsToleratesObject(t *testing.T) {
 	require.Equal(t, "openai", cfg.ActiveModel.Provider)
 }
 
-// TestConfig_UnmarshalRecentModelsStillParsesArray verifies that a valid array
-// form continues to be parsed normally.
 func TestConfig_UnmarshalRecentModelsStillParsesArray(t *testing.T) {
 	t.Parallel()
 

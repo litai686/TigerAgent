@@ -16,7 +16,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/message"
 )
 
-// 构造一个 base64 附件（TUI 粘贴图片场景：Content 非空、无 FilePath）。
 func tuiImageAttachment(name string, content []byte) message.Attachment {
 	return message.Attachment{
 		FileName: name,
@@ -25,11 +24,9 @@ func tuiImageAttachment(name string, content []byte) message.Attachment {
 	}
 }
 
-// stubDescriber 返回记录调用的桩实现：每次调用把 path 和 hint 追加到 recorded
-// （互斥锁保护，并发识别场景安全），并返回固定描述 / 错误。
 type stubDescriber struct {
 	mu       sync.Mutex
-	recorded []string // 每项 "path\x00hint"
+	recorded []string
 	desc     string
 	err      error
 }
@@ -54,8 +51,6 @@ func ingestForTest(t *testing.T, dataDir string, attachments []message.Attachmen
 
 func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 	dataDir := t.TempDir()
-	// 已存在于磁盘的真实绝对路径附件（ADM 桌面端 save_attachment_file 场景：
-	// Content 为空；这里模拟带 Content 的 drag&drop 场景，路径应原样保留）。
 	existing := filepath.Join(t.TempDir(), "already.png")
 	if err := os.WriteFile(existing, []byte("OLD"), 0o644); err != nil {
 		t.Fatal(err)
@@ -73,7 +68,6 @@ func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 	if len(got) != 4 {
 		t.Fatalf("want 4 attachments, got %d", len(got))
 	}
-	// 1) 前两个 Content 已落盘并设置 FilePath
 	for i := 0; i < 2; i++ {
 		if got[i].FilePath == "" {
 			t.Fatalf("attachment %d not saved to disk", i)
@@ -82,7 +76,6 @@ func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 			t.Fatalf("attachment %d content not cleared after save", i)
 		}
 	}
-	// 落盘目录 = <data_dir>/attachments/sess-1/
 	wantDir := filepath.Join(dataDir, "attachments", "sess-1")
 	if !strings.HasPrefix(got[0].FilePath, wantDir+string(os.PathSeparator)) {
 		t.Fatalf("saved path %q not under %q", got[0].FilePath, wantDir)
@@ -90,18 +83,15 @@ func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 	if !strings.HasPrefix(got[1].FilePath, wantDir+string(os.PathSeparator)) {
 		t.Fatalf("saved path %q not under %q", got[1].FilePath, wantDir)
 	}
-	// 已存在磁盘的真实绝对路径附件不被移动、不改路径
 	if got[2].FilePath != existing {
 		t.Fatalf("existing real path changed: %q want %q", got[2].FilePath, existing)
 	}
-	// 虚拟相对路径（TUI 剪贴板粘贴的 paste_N.png）必须落盘，且 FilePath 变为真实绝对路径
 	if got[3].FilePath == "paste_1.png" {
 		t.Fatalf("virtual path paste_1.png not persisted to disk")
 	}
 	if !strings.HasPrefix(got[3].FilePath, wantDir+string(os.PathSeparator)) {
 		t.Fatalf("virtual attachment saved path %q not under %q", got[3].FilePath, wantDir)
 	}
-	// 2) 文件内容正确
 	b, err := os.ReadFile(got[0].FilePath)
 	if err != nil || string(b) != "PNGDATA" {
 		t.Fatalf("saved content mismatch: %q err=%v", b, err)
@@ -110,7 +100,6 @@ func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 	if err != nil || string(b2) != "PNGDATA2" {
 		t.Fatalf("virtual attachment content mismatch: %q err=%v", b2, err)
 	}
-	// 3) 纯文本模型：hint 含 view 引导 + 服务端图片描述
 	if !strings.Contains(hint, "view 工具分段读取") {
 		t.Errorf("hint missing text guidance: %s", hint)
 	}
@@ -122,8 +111,6 @@ func TestIngestAttachments_ContentSavedToSessionDir(t *testing.T) {
 	}
 }
 
-// 回归：TUI 剪贴板粘贴图片（FilePath 为虚拟名 paste_N.png、非绝对路径）必须落盘，
-// 这是修复前 "图片文件 paste_1.png 在磁盘上不存在" 的根因场景。
 func TestIngestAttachments_VirtualClipboardPathPersisted(t *testing.T) {
 	dataDir := t.TempDir()
 	attachments := []message.Attachment{
@@ -151,11 +138,9 @@ func TestIngestAttachments_VirtualClipboardPathPersisted(t *testing.T) {
 	}
 }
 
-// 回归：绝对路径但磁盘上不存在（引用了已删除的临时文件）且带 Content 时，也必须落盘，
-// 而不是继续指向失效路径导致识别/读取失败。
 func TestIngestAttachments_NonexistentAbsolutePathPersisted(t *testing.T) {
 	dataDir := t.TempDir()
-	deadPath := filepath.Join(t.TempDir(), "gone.png") // 绝对路径，但从未创建
+	deadPath := filepath.Join(t.TempDir(), "gone.png")
 	attachments := []message.Attachment{
 		{FileName: "gone.png", MimeType: "image/png", FilePath: deadPath, Content: []byte("PNGDATA")},
 	}
@@ -172,8 +157,6 @@ func TestIngestAttachments_NonexistentAbsolutePathPersisted(t *testing.T) {
 	}
 }
 
-// 纯文本主模型（supportsImages=false）：图片清空 Content + 服务端直调识别、
-// 描述注入 <system_info> + 落盘缓存。
 func TestIngestAttachments_TextModelDescribesServerSide(t *testing.T) {
 	dataDir := t.TempDir()
 	attachments := []message.Attachment{
@@ -197,7 +180,6 @@ func TestIngestAttachments_TextModelDescribesServerSide(t *testing.T) {
 	if got[0].FilePath == "" {
 		t.Errorf("image should be cached to disk")
 	}
-	// hint 来源 = 当轮 prompt
 	calls := stub.calls()
 	if len(calls) != 1 {
 		t.Fatalf("describe should be called once, got %d", len(calls))
@@ -207,8 +189,6 @@ func TestIngestAttachments_TextModelDescribesServerSide(t *testing.T) {
 	}
 }
 
-// 多模态主模型（supportsImages=true）：base64 当轮内联（inlineFiles，wire-only
-// 不落库）、不调用识别、不注入引导、仍落盘缓存（供后续轮次二次识别）。
 func TestIngestAttachments_VisionModelInlinesContent(t *testing.T) {
 	dataDir := t.TempDir()
 	attachments := []message.Attachment{
@@ -243,8 +223,6 @@ func TestIngestAttachments_VisionModelInlinesContent(t *testing.T) {
 	}
 }
 
-// 下轮重放：同一附件（FilePath 已存在、Content 空）→ 不重放 base64（无新
-// inlineFiles），服务端直调识别、描述注入 <system_info>（即"再次识别"入口）。
 func TestIngestAttachments_VisionModelInlinesContent_OnlyThisTurn(t *testing.T) {
 	dataDir := t.TempDir()
 	attachments := []message.Attachment{
@@ -256,7 +234,6 @@ func TestIngestAttachments_VisionModelInlinesContent_OnlyThisTurn(t *testing.T) 
 	if len(inlineFiles) != 1 {
 		t.Fatalf("first ingest should inline, got %d", len(inlineFiles))
 	}
-	// 模拟下轮：客户端只传 file_path（Content 空）
 	next := []message.Attachment{
 		{FileName: "shot.png", MimeType: "image/png", FilePath: got[0].FilePath},
 	}
@@ -269,7 +246,6 @@ func TestIngestAttachments_VisionModelInlinesContent_OnlyThisTurn(t *testing.T) 
 	}
 }
 
-// 混合附件：多模态模型下图片进 inlineFiles、文本走 view 引导，均落盘。
 func TestIngestAttachments_MixedAttachmentsVisionModel(t *testing.T) {
 	dataDir := t.TempDir()
 	attachments := []message.Attachment{
@@ -298,7 +274,6 @@ func TestIngestAttachments_MixedAttachmentsVisionModel(t *testing.T) {
 	}
 }
 
-// 粘贴场景：FilePath 真实存在 + base64 → 不重复写盘（保留原路径）、仍内联。
 func TestIngestAttachments_VisionModelExistingPathInline(t *testing.T) {
 	dataDir := t.TempDir()
 	existing := filepath.Join(t.TempDir(), "already.png")
@@ -319,7 +294,6 @@ func TestIngestAttachments_VisionModelExistingPathInline(t *testing.T) {
 	}
 }
 
-// 极端：supportsImages=true 但 Content 为空（纯路径兼容场景）→ 服务端直调识别。
 func TestIngestAttachments_VisionModelEmptyContentFallsBack(t *testing.T) {
 	dataDir := t.TempDir()
 	existing := filepath.Join(t.TempDir(), "x.png")
@@ -340,8 +314,6 @@ func TestIngestAttachments_VisionModelEmptyContentFallsBack(t *testing.T) {
 	}
 }
 
-// 极端：图片既无 Content 也无 FilePath → 注入错误矩阵 #2 提示（附件保存失败），
-// 不产生无效引导。
 func TestIngestAttachments_ImageWithNoContentNoPath(t *testing.T) {
 	dataDir := t.TempDir()
 	attachments := []message.Attachment{
@@ -364,8 +336,6 @@ func TestIngestAttachments_ImageWithNoContentNoPath(t *testing.T) {
 	}
 }
 
-// 描述注入格式：必须含正斜杠路径（Windows 下反斜杠路径会被 bash/工具误读，
-// 虽然不再注入命令，路径展示仍统一 ToSlash），且不携带任何可执行命令。
 func TestIngestAttachments_DescribeInjectionFormat(t *testing.T) {
 	dataDir := t.TempDir()
 	imgPath := filepath.Join(t.TempDir(), "测试图片.png")
@@ -389,7 +359,6 @@ func TestIngestAttachments_DescribeInjectionFormat(t *testing.T) {
 	}
 }
 
-// hint 来源：当轮 prompt；空 prompt 用默认值；超长 prompt 截断到 maxDescribeHintRunes。
 func TestIngestAttachments_DescribeHintFromPrompt(t *testing.T) {
 	dataDir := t.TempDir()
 	imgPath := filepath.Join(t.TempDir(), "a.png")
@@ -400,21 +369,18 @@ func TestIngestAttachments_DescribeHintFromPrompt(t *testing.T) {
 		{FileName: "a.png", MimeType: "image/png", FilePath: imgPath},
 	}
 
-	// 1) prompt 非空 → 原样作为 hint
 	stub := &stubDescriber{desc: "d"}
 	ingestForTest(t, dataDir, attachments, false, "提取报错信息", stub.describe)
 	if !strings.HasSuffix(stub.calls()[0], "\x00提取报错信息") {
 		t.Errorf("hint should be the user prompt, got %q", stub.calls()[0])
 	}
 
-	// 2) prompt 为空（纯空白）→ 默认 hint
 	stub2 := &stubDescriber{desc: "d"}
 	ingestForTest(t, dataDir, attachments, false, "   ", stub2.describe)
 	if !strings.HasSuffix(stub2.calls()[0], "\x00"+defaultDescribeHint) {
 		t.Errorf("empty prompt should use default hint, got %q", stub2.calls()[0])
 	}
 
-	// 3) 超长 prompt → 截断到 maxDescribeHintRunes
 	long := strings.Repeat("长", maxDescribeHintRunes+100)
 	stub3 := &stubDescriber{desc: "d"}
 	ingestForTest(t, dataDir, attachments, false, long, stub3.describe)
@@ -424,7 +390,6 @@ func TestIngestAttachments_DescribeHintFromPrompt(t *testing.T) {
 	}
 }
 
-// 识别失败降级：describe 报错 / 返回空内容 → 注入失败提示，不 panic、不注入描述。
 func TestIngestAttachments_DescribeFailureDegradation(t *testing.T) {
 	dataDir := t.TempDir()
 	imgPath := filepath.Join(t.TempDir(), "a.png")
@@ -455,7 +420,6 @@ func TestIngestAttachments_DescribeFailureDegradation(t *testing.T) {
 	}
 }
 
-// 多图：按附件顺序识别并注入；超过单轮上限的图片注入"未识别"提示。
 func TestIngestAttachments_MultiImageOrderAndCap(t *testing.T) {
 	dataDir := t.TempDir()
 	dir := filepath.Join(dataDir, "attachments", "sess-1")
@@ -481,7 +445,6 @@ func TestIngestAttachments_MultiImageOrderAndCap(t *testing.T) {
 	if len(calls) != maxImagesPerTurn {
 		t.Fatalf("only first %d images should be described, got %d calls", maxImagesPerTurn, len(calls))
 	}
-	// 被识别的是前 5 张（集合断言；并发下完成顺序不确定，不能按调用顺序断言）
 	seen := map[string]bool{}
 	for _, call := range calls {
 		seen[strings.SplitN(call, "\x00", 2)[0]] = true
@@ -492,7 +455,6 @@ func TestIngestAttachments_MultiImageOrderAndCap(t *testing.T) {
 			t.Errorf("img%d should be described, calls: %v", i, calls)
 		}
 	}
-	// 注入提示按附件顺序排列（img0..img4 依次出现）
 	descLines := strings.Split(hint, "\n")
 	var order []string
 	for _, line := range descLines {
@@ -513,14 +475,11 @@ func TestIngestAttachments_MultiImageOrderAndCap(t *testing.T) {
 			t.Errorf("description line %d should be %s, got %s (hint: %s)", i, fmt.Sprintf("img%d", i), name, hint)
 		}
 	}
-	// 超限的 2 张注入"未识别"提示
 	if got := strings.Count(hint, "未识别（单轮图片上限"); got != 2 {
 		t.Errorf("want 2 over-limit notices, got %d: %s", got, hint)
 	}
 }
 
-// 并发生效：峰值并发 > 1（不是串行），且不超过 maxImageDescribeConcurrency。
-// 用并发峰值计数断言，避免依赖绝对耗时的时序脆弱断言。
 func TestIngestAttachments_MultiImageConcurrency(t *testing.T) {
 	dataDir := t.TempDir()
 	dir := filepath.Join(dataDir, "attachments", "sess-1")
@@ -606,12 +565,10 @@ func TestIngestAttachments_PathTraversalName(t *testing.T) {
 	stub := &stubDescriber{desc: "d"}
 
 	got, _, _ := ingestForTest(t, dataDir, attachments, false, "", stub.describe)
-	// 文件名被安全化（路径分隔符替换为 _），文件落在 session 目录内，无法逃逸
 	dir := filepath.Dir(got[0].FilePath)
 	if filepath.Clean(dir) != filepath.Clean(filepath.Join(dataDir, "attachments", "sess-1")) {
 		t.Fatalf("path traversal escaped session dir: %q", got[0].FilePath)
 	}
-	// 文件名不含路径分隔符（/ 或 \），即使含 ".." 也只是同一目录内的普通字符
 	base := filepath.Base(got[0].FilePath)
 	if strings.ContainsAny(base, `/\`) {
 		t.Fatalf("sanitized name still contains separators: %q", base)
@@ -624,9 +581,7 @@ func TestEnforceSessionAttachmentCap(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// 写入 maxSessionAttachments+5 个文件，最旧的先写
 	for i := 0; i < maxSessionAttachments+5; i++ {
-		// 用 sleep 保证 mtime 单调递增（文件系统时间精度）
 		if err := os.WriteFile(filepath.Join(dir, "f"+strconv.Itoa(i)), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -637,7 +592,6 @@ func TestEnforceSessionAttachmentCap(t *testing.T) {
 	if len(entries) > maxSessionAttachments {
 		t.Fatalf("cap not enforced: %d files remain", len(entries))
 	}
-	// 最旧的（f0..f4）应被清理，最新的保留
 	if _, err := os.Stat(filepath.Join(dir, "f0")); !os.IsNotExist(err) {
 		t.Errorf("oldest file f0 should be removed")
 	}
@@ -647,10 +601,9 @@ func TestEnforceSessionAttachmentCap(t *testing.T) {
 }
 
 func TestSafeAttachmentName(t *testing.T) {
-	// 允许字符：字母数字 + . _ - 空格；其余替换为 _；首尾点/空格剔除；空名回退 attachment。
 	cases := map[string]string{
 		"a.png":      "a.png",
-		"../../evil": "_.._evil", // 路径分隔符被替换为 _，无法逃出目录
+		"../../evil": "_.._evil",
 		"a/b\\c:d":   "a_b_c_d",
 		"":           "attachment",
 		"....":       "attachment",

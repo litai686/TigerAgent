@@ -44,10 +44,6 @@ func (m *twoCallStepModel) Stream(_ context.Context, req *llm.Request, h llm.Han
 	return h.StepFinish(llm.StepResult{FinishReason: llm.FinishReasonToolCalls})
 }
 
-// TestReadOnlyCallsInOneStepRunConcurrently drives the real loop with a step
-// that asks for two read-only tools whose bodies only complete once the
-// other call is also running. Serial execution trips the timeout and
-// surfaces the error response; overlapping execution lets both finish.
 func TestReadOnlyCallsInOneStepRunConcurrently(t *testing.T) {
 	t.Parallel()
 
@@ -102,10 +98,6 @@ func TestReadOnlyCallsInOneStepRunConcurrently(t *testing.T) {
 	}
 }
 
-// TestMutatingCallBlocksLaterCallsInSameStep pins the other half of the
-// segment contract: a mutating call must complete before a later call in
-// the same step starts, so a view emitted after an edit still sees
-// post-edit content.
 func TestMutatingCallBlocksLaterCallsInSameStep(t *testing.T) {
 	t.Parallel()
 
@@ -152,6 +144,55 @@ func TestMutatingCallBlocksLaterCallsInSameStep(t *testing.T) {
 		for _, tr := range msg.ToolResults() {
 			require.False(t, tr.IsError,
 				"a mutating call must block later calls in the same step, got: %s", tr.Content)
+		}
+	}
+}
+
+func TestSubAgentCallsInOneStepRunConcurrently(t *testing.T) {
+	t.Parallel()
+
+	env := testEnv(t)
+	model := &twoCallStepModel{names: []string{AgentToolName, AgentToolName}}
+	firstStarted := make(chan struct{})
+	secondStarted := make(chan struct{})
+
+	waitForPeer := func(self, peer chan struct{}) fantasy.ToolResponse {
+		close(self)
+		select {
+		case <-peer:
+			return fantasy.NewTextResponse("overlap ok")
+		case <-time.After(5 * time.Second):
+			return fantasy.NewTextErrorResponse("peer sub-agent never started: execution was serial")
+		}
+	}
+	agentTool := fantasy.NewAgentTool(
+		AgentToolName,
+		"test agent",
+		func(_ context.Context, _ struct{}, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			if call.ID == "call-1" {
+				return waitForPeer(firstStarted, secondStarted), nil
+			}
+			return waitForPeer(secondStarted, firstStarted), nil
+		},
+	)
+	sa := testSessionAgent(env, model, model, "system", agentTool).(*sessionAgent)
+
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+
+	_, err = sa.Run(t.Context(), SessionAgentCall{
+		SessionID:       sess.ID,
+		Prompt:          "run both",
+		MaxOutputTokens: 1000,
+	})
+	require.NoError(t, err)
+
+	msgs, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	for _, msg := range msgs {
+		for _, tr := range msg.ToolResults() {
+			require.False(t, tr.IsError,
+				"sub-agent calls in one step must overlap, got: %s", tr.Content)
 		}
 	}
 }

@@ -15,8 +15,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/session"
 )
 
-// fakeWorkspace stands in for the real app assembly so the runner can be
-// exercised without a model call.
 type fakeWorkspace struct {
 	workDir     string
 	cancelCalls int
@@ -246,8 +244,6 @@ func TestRunnerTimeoutIncludesElapsedTime(t *testing.T) {
 	assert.Greater(t, results[0].Seconds, 0.0)
 }
 
-// A run that ignores its cancelled context must not be torn down: shutting the
-// workspace down while the turn is still live races the message store.
 func TestRunnerSkipsCleanupWhenRunNeverUnwinds(t *testing.T) {
 	previous := cancelGrace
 	cancelGrace = 50 * time.Millisecond
@@ -259,7 +255,7 @@ func TestRunnerSkipsCleanupWhenRunNeverUnwinds(t *testing.T) {
 	cleanedUp := false
 	ws := &fakeWorkspace{}
 	ws.run = func(context.Context, string) error {
-		<-release // deliberately ignores ctx
+		<-release
 		return nil
 	}
 

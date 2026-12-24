@@ -42,19 +42,13 @@ func TestReloadFromDisk_CompilesHookMatchers(t *testing.T) {
 	store, err := config.Load(workDir, dataDir, false)
 	require.NoError(t, err)
 
-	// Sanity: hook filtering works immediately after Load.
 	assertHookFilters(t, store)
 
 	require.NoError(t, store.ReloadFromDisk(context.Background()))
 
-	// The actual regression check: filtering must still work after a
-	// reload, not silently collapse to match-everything.
 	assertHookFilters(t, store)
 }
 
-// assertHookFilters builds a Runner from the store's current hooks and
-// verifies the "^bash$" matcher rejects a non-bash tool while accepting
-// bash.
 func assertHookFilters(t *testing.T, store *config.ConfigStore) {
 	t.Helper()
 	preHooks := store.Config().Hooks[hooks.EventPreToolUse]
@@ -71,9 +65,6 @@ func assertHookFilters(t *testing.T, store *config.ConfigStore) {
 	require.Equal(t, 1, match.HookCount, "bash must match ^bash$ matcher")
 }
 
-// TestSetConfigField_AutoReload_PreservesHookMatcherFiltering verifies the
-// dominant real-world trigger path: config writes call autoReload,
-// autoReload calls ReloadFromDisk, and hook matching must remain correct.
 func TestSetConfigField_AutoReload_PreservesHookMatcherFiltering(t *testing.T) {
 	isolated := t.TempDir()
 	t.Setenv("HOME", isolated)

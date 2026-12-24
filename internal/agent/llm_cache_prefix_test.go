@@ -68,8 +68,6 @@ func TestAgentLoopRequestPrefixIsStable(t *testing.T) {
 		if i == 0 {
 			continue
 		}
-		// Every message the previous step sent must still be there, unchanged
-		// and in the same position: the new request is a strict extension.
 		prev := reqs[i-1].Messages
 		require.Greater(t, len(req.Messages), len(prev))
 		for j := range prev {

@@ -32,8 +32,6 @@ func TestSummaryLengthHintScalesWithTierBudget(t *testing.T) {
 		require.Contains(t, hint, fmt.Sprintf("最多 %d 条", tc.wantMaxItem), "target=%d", tc.target)
 	}
 
-	// A 600k window uses the large cap, so its summary is not limited to the
-	// small-window brevity floor.
 	require.Equal(t, summaryMaxTokensCapLarge, deriveSummaryMaxTokens(600_000))
 	require.Contains(t, summaryLengthHint(int64(deriveSummaryMaxTokens(600_000))), "约 4915 tokens")
 }
@@ -49,9 +47,6 @@ func (c *captureSummaryRunner) Stream(_ context.Context, req *llm.Request, _ llm
 	return nil
 }
 
-// TestSummarizeIntoCarriesDynamicLengthHint pins that every tier request ends
-// with the per-tier budget derived from its own summaryTarget, and that the
-// summarizer keeps reasoning disabled.
 func TestSummarizeIntoCarriesDynamicLengthHint(t *testing.T) {
 	env := testEnv(t)
 	runner := &captureSummaryRunner{}
@@ -69,7 +64,7 @@ func TestSummarizeIntoCarriesDynamicLengthHint(t *testing.T) {
 		Parts: []message.ContentPart{message.TextContent{Text: strings.Repeat("history ", 200)}},
 	}}
 	var usage fantasy.Usage
-	require.NoError(t, agent.summarizeInto(t.Context(), &summaryMsg, subset, 10.0, 3000, "总结上面的对话", &usage))
+	require.NoError(t, agent.summarizeInto(t.Context(), &summaryMsg, subset, 10.0, 3000, string(summaryPrompt), "总结上面的对话", &usage))
 	require.NotNil(t, runner.last)
 	require.Equal(t, "none", runner.last.ReasoningEffort)
 	last := runner.last.Messages[len(runner.last.Messages)-1]

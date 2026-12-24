@@ -6,9 +6,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/llm"
 )
 
-// Small windows (<= 65536) use the tightened 62% ceiling so estimator error
-// cannot slip an oversized request past the pre-send guard; larger windows
-// keep the normal 70% rule.
 func TestContextLimit_SmallWindowRatio(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -26,15 +23,11 @@ func TestContextLimit_SmallWindowRatio(t *testing.T) {
 			t.Fatalf("%s: contextLimit(%d) = %d, want %d", tc.name, tc.cw, got, want)
 		}
 	}
-	// cw <= 0 falls back to the 65536 default, which is a small window.
 	if got, want := contextLimit(0), contextLimit(65536); got != want {
 		t.Fatalf("contextLimit(0) = %d, want %d", got, want)
 	}
 }
 
-// The cross-turn seed compensation must cover exactly the two messages the
-// persisted anchor cannot have seen: the current user prompt and the previous
-// turn's final assistant reply.
 func TestCrossTurnAnchorCompensation(t *testing.T) {
 	t.Parallel()
 	userPrompt := "please continue with the remaining work"
@@ -52,8 +45,6 @@ func TestCrossTurnAnchorCompensation(t *testing.T) {
 	}
 }
 
-// No assistant message in history (fresh session): only the user prompt is
-// compensated. Empty history compensates nothing.
 func TestCrossTurnAnchorCompensation_Edges(t *testing.T) {
 	t.Parallel()
 	userPrompt := "first ever prompt"

@@ -36,44 +36,25 @@ func writeTempFile(t *testing.T, content string) string {
 	return p
 }
 
-// TestResolvedEnv_RealShell_Success covers the shell constructs the
-// PLAN calls out: $(cat tempfile) with and without trailing newline,
-// ${VAR:-default} for unset vars, literal-space preservation around
-// $(...), nested parens, quoted args inside $(echo ...), and a
-// glob-like literal round-tripping unchanged.
 func TestResolvedEnv_RealShell_Success(t *testing.T) {
 	t.Parallel()
 
-	// filepath.ToSlash so Windows temp paths (C:\Users\...) survive
-	// being injected into a shell command string — the embedded shell
-	// treats backslashes as escapes, forward slashes work on every OS.
 	withNL := filepath.ToSlash(writeTempFile(t, "token-with-nl\n"))
 	noNL := filepath.ToSlash(writeTempFile(t, "token-no-nl"))
 
 	m := MCPConfig{
 		Env: map[string]string{
-			// POSIX strips exactly one trailing newline from $(...)
-			// output, so both forms land on the same value.
 			"TOK_NL": fmt.Sprintf("$(cat %s)", withNL),
 			"TOK_NO": fmt.Sprintf("$(cat %s)", noNL),
 
-			// ${VAR:-default} must not error on unset: this is the
-			// opt-in escape hatch for "empty is fine".
 			"FALLBACK": "${MCP_MISSING:-fallback}",
 
-			// Leading/trailing literal spaces around $(...) must be
-			// preserved — single-value contract, no field splitting.
 			"PADDED": "  $(echo v)  ",
 
-			// ")" inside a quoted arg to echo is a regression guard
-			// for the old hand-rolled paren matcher.
 			"PAREN": `$(echo ")")`,
 
-			// Embedded space inside a quoted arg must survive
-			// verbatim; no word-splitting side effect.
 			"SPACEY": `$(echo "a b")`,
 
-			// Glob-like literals must not expand.
 			"GLOB": "*.go",
 		},
 	}
@@ -81,7 +62,6 @@ func TestResolvedEnv_RealShell_Success(t *testing.T) {
 	got, err := m.ResolvedEnv(realShellResolver(nil))
 	require.NoError(t, err)
 
-	// ResolvedEnv returns "KEY=value" sorted by key.
 	want := []string{
 		"FALLBACK=fallback",
 		"GLOB=*.go",
@@ -94,10 +74,6 @@ func TestResolvedEnv_RealShell_Success(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
-// TestResolvedEnv_RealShell_DoesNotMutate pins that both success and
-// failure paths leave m.Env untouched. Prior behaviour rewrote the
-// value in place on error; that was the exact mechanism that shipped
-// empty credentials to MCP servers.
 func TestResolvedEnv_RealShell_DoesNotMutate(t *testing.T) {
 	t.Parallel()
 
@@ -122,8 +98,6 @@ func TestResolvedEnv_RealShell_DoesNotMutate(t *testing.T) {
 	})
 }
 
-// TestResolvedEnv_RealShell_Idempotent pins the pure-function contract:
-// two calls on the same config return deeply-equal slices.
 func TestResolvedEnv_RealShell_Idempotent(t *testing.T) {
 	t.Parallel()
 
@@ -143,8 +117,6 @@ func TestResolvedEnv_RealShell_Idempotent(t *testing.T) {
 	require.Equal(t, first, second)
 }
 
-// TestResolvedEnv_RealShell_Deterministic guards against Go's
-// randomized map iteration leaking into the returned slice order.
 func TestResolvedEnv_RealShell_Deterministic(t *testing.T) {
 	t.Parallel()
 
@@ -159,20 +131,10 @@ func TestResolvedEnv_RealShell_Deterministic(t *testing.T) {
 	require.True(t, slices.IsSorted(got), "env slice must be sorted; got %v", got)
 }
 
-// TestResolvedEnv_RealShell_UnsetExpandsEmpty pins the lenient
-// default: an unset bare $VAR expands to the empty string, matching
-// bash. The silent-empty-credential class of bug is prevented by the
-// pure-function error-returning contract of ResolvedEnv, so we don't
-// rely on nounset to catch typo'd variable names. Users who want
-// strict behaviour for a required credential opt in per-reference
-// with ${VAR:?msg}; see TestResolvedEnv_RealShell_ColonQuestionIsStrict.
 func TestResolvedEnv_RealShell_UnsetExpandsEmpty(t *testing.T) {
 	t.Parallel()
 
 	m := MCPConfig{Env: map[string]string{
-		// Intentional typo: user meant $FORGEJO_TOKEN. Under the
-		// lenient default this expands to "" rather than erroring,
-		// matching bash's behaviour on bare $VAR.
 		"FORGEJO_ACCESS_TOKEN": "$FORGJO_TOKEN",
 	}}
 	got, err := m.ResolvedEnv(realShellResolver(nil))
@@ -180,12 +142,6 @@ func TestResolvedEnv_RealShell_UnsetExpandsEmpty(t *testing.T) {
 	require.Equal(t, []string{"FORGEJO_ACCESS_TOKEN="}, got)
 }
 
-// TestResolvedEnv_RealShell_ColonQuestionIsStrict pins the opt-in
-// strictness contract: ${VAR:?msg} must hard-error when VAR is unset,
-// regardless of the global NoUnset toggle. This is the recommended
-// mechanism for required credentials under the lenient default, so a
-// future refactor that accidentally swallows ${VAR:?...} errors would
-// silently ship empty tokens to MCP servers again.
 func TestResolvedEnv_RealShell_ColonQuestionIsStrict(t *testing.T) {
 	t.Parallel()
 
@@ -195,26 +151,15 @@ func TestResolvedEnv_RealShell_ColonQuestionIsStrict(t *testing.T) {
 	got, err := m.ResolvedEnv(realShellResolver(nil))
 	require.Error(t, err, "${VAR:?msg} must error when VAR is unset")
 	require.Nil(t, got)
-	// The resolver wraps with the env key and the user-written
-	// template; the inner shell error carries the :? message so
-	// users learn which credential is missing and why.
 	msg := err.Error()
 	require.Contains(t, msg, "FORGEJO_ACCESS_TOKEN")
 	require.Contains(t, msg, "${FORGJO_TOKEN:?set FORGJO_TOKEN}")
 	require.Contains(t, msg, "set FORGJO_TOKEN")
 }
 
-// TestResolvedEnv_RealShell_FailureDetail pins that a failing inner
-// command surfaces enough detail (exit code + stderr on POSIX, the
-// underlying OS error on Windows where coreutils runs in-process) to
-// diagnose without forcing the user to re-run the command by hand.
-// Also verifies the template is included so they know which Env
-// entry blew up.
 func TestResolvedEnv_RealShell_FailureDetail(t *testing.T) {
 	t.Parallel()
 
-	// Forward slashes so the path survives shell-string injection on
-	// Windows; see TestResolvedEnv_RealShell_Success for the same note.
 	missing := filepath.ToSlash(filepath.Join(t.TempDir(), "definitely-not-here"))
 	m := MCPConfig{Env: map[string]string{
 		"FORGEJO_ACCESS_TOKEN": fmt.Sprintf("$(cat %s)", missing),
@@ -226,10 +171,6 @@ func TestResolvedEnv_RealShell_FailureDetail(t *testing.T) {
 	require.Contains(t, msg, "FORGEJO_ACCESS_TOKEN", "must identify the failing env var")
 	require.Contains(t, msg, missing, "must include the template so users see what failed")
 
-	// Inner diagnostic detail must survive. POSIX surfaces "exit
-	// status N" + stderr; Windows' in-process coreutils surfaces the
-	// Go OS error instead. Accept either shape so the test is
-	// portable without weakening the intent.
 	lower := strings.ToLower(msg)
 	hasDetail := strings.Contains(lower, "exit status") ||
 		strings.Contains(lower, "no such file") ||
@@ -237,11 +178,6 @@ func TestResolvedEnv_RealShell_FailureDetail(t *testing.T) {
 	require.True(t, hasDetail, "must surface inner error detail: %s", msg)
 }
 
-// TestResolvedHeaders_RealShell_FailurePreservesOriginal pins two
-// invariants simultaneously: on failure the returned map is nil (not
-// a partially-populated map) and the receiver's Headers map is
-// unchanged. A test that only asserted on the returned value could
-// hide an in-place mutation regression.
 func TestResolvedHeaders_RealShell_FailurePreservesOriginal(t *testing.T) {
 	t.Parallel()
 
@@ -258,12 +194,6 @@ func TestResolvedHeaders_RealShell_FailurePreservesOriginal(t *testing.T) {
 	require.Equal(t, orig, m.Headers, "receiver Headers must be preserved")
 }
 
-// TestResolvedHeaders_RealShell_DropEmpty verifies that a header
-// whose value resolves to the empty string is omitted from the
-// returned map. Covers the three ways a value can legitimately land
-// on empty — unset bare $VAR under lenient nounset, a literal "",
-// and a non-failing command whose stdout is empty — and also pins
-// that a failing $(cmd) still errors rather than silently dropping.
 func TestResolvedHeaders_RealShell_DropEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -322,9 +252,6 @@ func TestResolvedHeaders_RealShell_DropEmpty(t *testing.T) {
 	})
 }
 
-// TestResolvedArgs_RealShell exercises both success and failure for
-// m.Args symmetrically with Env. Args are ordered so error messages
-// must identify a positional index, not a key.
 func TestResolvedArgs_RealShell(t *testing.T) {
 	t.Parallel()
 
@@ -384,7 +311,6 @@ func TestMCPConfig_IdentityResolver(t *testing.T) {
 
 	envs, err := m.ResolvedEnv(r)
 	require.NoError(t, err)
-	// Sorted "KEY=value".
 	require.Equal(t, []string{
 		"HOST=$MCP_MISSING_HOST",
 		"TOKEN=$(cat /run/secrets/x)",

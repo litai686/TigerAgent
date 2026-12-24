@@ -18,14 +18,10 @@ import (
 	"sync"
 )
 
-// Language identifies a supported UI language.
 type Language string
 
 const (
-	// LangEN is English. It is the base/fallback language and always has a
-	// translation available (the source string itself).
 	LangEN Language = "en"
-	// LangZH is Simplified Chinese.
 	LangZH Language = "zh-CN"
 )
 
@@ -44,9 +40,6 @@ func DetectDefault() Language {
 		os.Getenv("LANG"),
 		os.Getenv("LANGUAGE"),
 	} {
-		// LANGUAGE can carry a priority list ("zh_CN:en"); honour the order
-		// instead of matching "en" anywhere in the raw string, which would
-		// also mis-fire on locales like ben_BD or ven_ZA.
 		for _, entry := range strings.Split(strings.ToLower(e), ":") {
 			switch localeLangCode(entry) {
 			case "en", "english":
@@ -59,8 +52,6 @@ func DetectDefault() Language {
 	return LangZH
 }
 
-// localeLangCode extracts the primary language code from a locale entry,
-// e.g. "zh_CN.UTF-8" -> "zh", "en-US" -> "en".
 func localeLangCode(entry string) string {
 	entry = strings.TrimSpace(entry)
 	if i := strings.IndexAny(entry, "_-.@"); i >= 0 {
@@ -69,8 +60,6 @@ func localeLangCode(entry string) string {
 	return entry
 }
 
-// Set updates the active language and returns the value that was set. An empty
-// string resets to English.
 func Set(l Language) Language {
 	if l == "" {
 		l = LangEN
@@ -81,25 +70,14 @@ func Set(l Language) Language {
 	return l
 }
 
-// Get returns the active language.
 func Get() Language {
 	mu.RLock()
 	defer mu.RUnlock()
 	return current
 }
 
-// S translates the given English source text into the active language. Any
-// additional arguments are formatted against the (possibly translated)
-// template with fmt.Sprintf. When no arguments are supplied the source is
-// returned verbatim, which also avoids fmt.Sprintf mis-handling literal "%"
-// characters in unformatted strings.
 func S(src string, args ...any) string {
 	return translate(Get(), src, args...)
-}
-
-// T is like S but uses an explicit language instead of the active one.
-func T(lang Language, src string, args ...any) string {
-	return translate(lang, src, args...)
 }
 
 func translate(lang Language, src string, args ...any) string {

@@ -31,8 +31,6 @@ func (s *staleTracker) RecordRead(ctx context.Context, sessionID, path string) {
 	if s.reads == nil {
 		s.reads = map[string]time.Time{}
 	}
-	// A read record is what permits the next edit, so a real refresh must be
-	// visible to LastReadTime or a retry loop would look correct in tests.
 	s.reads[path] = time.Now().Truncate(time.Second)
 	s.recorded = append(s.recorded, path)
 }
@@ -45,8 +43,6 @@ func (s *staleTracker) ListReadFiles(ctx context.Context, sessionID string) ([]s
 	return s.list, nil
 }
 
-// writeStaleFile writes content and reports a read time older than the file's
-// mtime: the "changed on disk after the last read" state under test.
 func writeStaleFile(t *testing.T, dir, name, content string) (string, time.Time) {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -88,7 +84,6 @@ func TestExactAnchorStillFits(t *testing.T) {
 	require.False(t, exactAnchorStillFits(content, "zzz", false))
 	require.False(t, exactAnchorStillFits(content, "", false), "empty anchor is a creation, not an edit")
 
-	// Drift-tolerant matches must not count: the file moved under the model.
 	require.False(t, exactAnchorStillFits(content, "  a\n b", false))
 }
 
@@ -106,16 +101,12 @@ func TestExactAnchorsStillFit(t *testing.T) {
 		{OldString: "missing", NewString: "X"},
 	}), "one bad anchor rejects the batch")
 
-	// The first edit rewrites the text the second one anchors on.
 	require.False(t, exactAnchorsStillFit(content, []MultiEditOperation{
 		{OldString: "two", NewString: "TWO"},
 		{OldString: "two", NewString: "TWO"},
 	}), "anchors are resolved against the running content")
 }
 
-// TestEditToolAppliesStaleMatchingEdit is the incident this guard rewrite
-// comes from: gofumpt rewrote the file after the last read, and the model's
-// revert still matched exactly. It must apply, not fail.
 func TestEditToolAppliesStaleMatchingEdit(t *testing.T) {
 	t.Parallel()
 
@@ -139,9 +130,6 @@ func TestEditToolAppliesStaleMatchingEdit(t *testing.T) {
 	require.Equal(t, "line1\nLINE2\n", string(got))
 }
 
-// TestEditToolRejectsStaleMismatchedEdit covers the other half: the anchor is
-// gone, so nothing is written and the rejection carries the current content
-// plus a refreshed read record so the retry can succeed immediately.
 func TestEditToolRejectsStaleMismatchedEdit(t *testing.T) {
 	t.Parallel()
 
@@ -270,9 +258,6 @@ func TestWriteToolRequiresReadForExistingFile(t *testing.T) {
 	require.False(t, retry.IsError, retry.Content)
 }
 
-// TestEditToolAppliesUnreadMatchingEdit is the grep-then-edit case: the
-// session never opened the file, but old_string is verbatim present, so there
-// is nothing a view could add.
 func TestEditToolAppliesUnreadMatchingEdit(t *testing.T) {
 	t.Parallel()
 
@@ -296,9 +281,6 @@ func TestEditToolAppliesUnreadMatchingEdit(t *testing.T) {
 	require.Equal(t, "line1\nLINE2\n", string(got))
 }
 
-// TestEditToolRejectsUnreadMismatchedEdit covers the refusal that remains: the
-// anchor is not in the file, so the content comes back with the error and the
-// retry needs no separate view.
 func TestEditToolRejectsUnreadMismatchedEdit(t *testing.T) {
 	t.Parallel()
 
@@ -369,10 +351,6 @@ func TestMultiEditToolRejectsUnreadMismatchedBatch(t *testing.T) {
 	require.Equal(t, "ONE\nTWO\n", string(got), "the retry after the quoted content must land")
 }
 
-// TestGuardWithholdsContentOutsideWorkingDir: a refusal may only quote the file
-// when it lives inside the working directory. Outside it, view is the tool that
-// asks for permission, and edit/multiedit/write run the guard before their own
-// permission request, so quoting the bytes would disclose an unapproved read.
 func TestGuardWithholdsContentOutsideWorkingDir(t *testing.T) {
 	t.Parallel()
 
@@ -413,8 +391,6 @@ func TestGuardWithholdsContentOutsideWorkingDir(t *testing.T) {
 	require.NotContains(t, resp.Content, "<actual_file_content>")
 }
 
-// TestChangedReadFilesNote covers the bash wiring: only files the session read
-// and that changed afterwards are reported.
 func TestChangedReadFilesNote(t *testing.T) {
 	t.Parallel()
 

@@ -48,12 +48,18 @@ async function loadSettings() {
     agent_browser_enabled: !!(browser && browser.enabled),
     browser_config: browser || null,
     server: {},
+    theme: (function(){ try { return localStorage.getItem("tiger-theme") || ""; } catch(_) { return ""; } })() || (view && view.ui && view.ui.theme) || "",
+    language: (function(){ try { return localStorage.getItem("tiger_lang") || ""; } catch(_) { return ""; } })() || (view && view.ui && view.ui.language) || local.language || "",
+    launch_params: (view && view.launch_params) || {},
   });
 }
 
 async function saveSettings(settings) {
   prefs.saveLocalSettings(settings || {});
   const s = settings || {};
+  if (typeof s.theme === "string") { try { localStorage.setItem("tiger-theme", s.theme); } catch (_) {} }
+  if (typeof s.language === "string") { try { localStorage.setItem("tiger_lang", s.language); } catch (_) {} }
+  if (s.launch_params && typeof s.launch_params === "object" && Object.keys(s.launch_params).length) { await request("PATCH", "/v1/settings", { launch_params: s.launch_params }); }
   const patch = {};
   if (Object.prototype.hasOwnProperty.call(s, "agent_proxy")) patch.agent_proxy = s.agent_proxy;
   if (Object.prototype.hasOwnProperty.call(s, "agent_vision_model")) {
@@ -98,6 +104,7 @@ async function workDirDefault() {
 
 async function createWorkspace(path, clientId) {
   const cid = clientId || getClientId();
+  setClientId(cid);
   const res = await request("POST", "/v1/workspaces", { path: path, client_id: cid });
   const info = {
     host: location.host,
@@ -360,6 +367,53 @@ async function invoke(command, args) {
       return navigator.platform || "";
     case "get_platform_arch":
       return "";
+
+    case "ensure_agent_server":
+      await request("GET", "/v1/version");
+      return { host: location.host, client_id: getClientId() };
+    case "check_adm_agent":
+      return { exists: true };
+    case "agent_debug_log_batch":
+      (Array.isArray(a.entries) ? a.entries : []).forEach(function (en) { console.debug("[ui]", en); });
+      return null;
+    case "read_project_memory": {
+      var memWs = a.workspaceId || activeWorkspaceId;
+      if (!memWs) return [];
+      var mem = await request("GET", "/v1/workspaces/" + encodeURIComponent(memWs) + "/project-memory");
+      return Array.isArray(mem) ? mem : [];
+    }
+    case "update_project_memory": {
+      var memWs2 = a.workspaceId || activeWorkspaceId;
+      if (!memWs2) return [];
+      var savedMem = await request("POST", "/v1/workspaces/" + encodeURIComponent(memWs2) + "/project-memory", { anchors: a.anchors || [] });
+      return Array.isArray(savedMem) ? savedMem : [];
+    }
+    case "check_git_repo": {
+      if (!activeWorkspaceId) return null;
+      var gi = await request("GET", "/v1/workspaces/" + encodeURIComponent(activeWorkspaceId) + "/git-info");
+      return gi;
+    }
+    case "save_attachment_file":
+      throw new Error("Web 模式不支持本机文件落盘，请直接作为附件发送");
+    case "get_ilink_status":
+      return { bound: false, state: "stopped", follow: false };
+    case "set_ilink_follow":
+    case "set_ilink_current_session":
+    case "open_desktop_log_dir":
+    case "open_server_log_dir":
+    case "open_skill_dir":
+    case "pick_workdir_folder":
+      return null;
+    case "clear_all_logs":
+      try { await request("DELETE", "/v1/logs"); } catch (_) {}
+      return null;
+    case "get_tauri_version":
+    case "get_llamacpp_version":
+      return "";
+    case "get_adm_agent_version":
+      return (await request("GET", "/v1/version")).version || "";
+    case "check_update":
+      return { has_update: false };
     default:
       throw new Error("未实现的命令: " + command);
   }

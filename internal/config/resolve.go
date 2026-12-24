@@ -9,38 +9,26 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/shell"
 )
 
-// resolveTimeout bounds how long a single ResolveValue call may spend
-// inside shell expansion (including any command substitution).
 const resolveTimeout = 5 * time.Minute
 
 type VariableResolver interface {
 	ResolveValue(value string) (string, error)
 }
 
-// identityResolver is a no-op resolver that returns values unchanged.
-// Used in client mode where variable resolution is handled server-side.
 type identityResolver struct{}
 
 func (identityResolver) ResolveValue(value string) (string, error) {
 	return value, nil
 }
 
-// IdentityResolver returns a VariableResolver that passes values through
-// unchanged.
 func IdentityResolver() VariableResolver {
 	return identityResolver{}
 }
 
-// Expander is the single-value shell expansion seam used by
-// shellVariableResolver. Production wires it to shell.ExpandValue; tests
-// can inject a fake via WithExpander.
 type Expander func(ctx context.Context, value string, env []string) (string, error)
 
-// ShellResolverOption customizes shell variable resolver construction.
 type ShellResolverOption func(*shellVariableResolver)
 
-// WithExpander overrides the expansion function used by the resolver.
-// Primarily intended for tests; production callers should not need this.
 func WithExpander(e Expander) ShellResolverOption {
 	return func(r *shellVariableResolver) {
 		if e != nil {
@@ -54,14 +42,6 @@ type shellVariableResolver struct {
 	expand Expander
 }
 
-// NewShellVariableResolver returns a VariableResolver that delegates to
-// the embedded shell (the same interpreter used by the bash tool and
-// hooks). Supported constructs match shell.ExpandValue: $VAR, ${VAR},
-// ${VAR:-default}, $(command), quoting, and escapes. Unset variables
-// expand to the empty string by default, matching bash; use
-// ${VAR:?message} to require a value and fail loudly when it is missing.
-// The stricter "unset is always an error" mode is gated globally by
-// shell.NoUnset.
 func NewShellVariableResolver(e env.Env, opts ...ShellResolverOption) VariableResolver {
 	r := &shellVariableResolver{
 		env:    e,
@@ -73,23 +53,7 @@ func NewShellVariableResolver(e env.Env, opts ...ShellResolverOption) VariableRe
 	return r
 }
 
-// ResolveValue resolves shell-style substitution anywhere in the string:
-//
-//   - $(command) for command substitution, with full quoting and nesting.
-//   - $VAR and ${VAR} for environment variables.
-//   - ${VAR:-default} / ${VAR:+alt} / ${VAR:?msg} for defaulting.
-//
-// Unset variables expand to the empty string by default, matching bash.
-// Command-substitution failures are always a hard error. Required
-// credentials should use ${VAR:?message} so a missing variable fails
-// loudly at load time instead of quietly resolving to empty. Global
-// strict mode is available via shell.NoUnset for callers that want the
-// old nounset-on behaviour back.
 func (r *shellVariableResolver) ResolveValue(value string) (string, error) {
-	// Preserve the historical backward-compat contract: a lone "$" is a
-	// malformed config value, not a legal literal. The underlying shell
-	// parser would accept it as a literal; we reject it here so existing
-	// configs that relied on this validation still fail early.
 	if value == "$" {
 		return "", fmt.Errorf("invalid value format: %s", value)
 	}
@@ -104,28 +68,8 @@ func (r *shellVariableResolver) ResolveValue(value string) (string, error) {
 	return out, nil
 }
 
-// maxResolveErrBytes bounds the size of the inner error message surfaced
-// from a resolution failure. Defense-in-depth on top of shell.ExpandValue's
-// own stderr budget: a custom Expander injected via WithExpander, or any
-// future non-shell error path, must still produce a user-safe message.
 const maxResolveErrBytes = 512
 
-// sanitizeResolveError wraps an expansion error with the user-written
-// template (the pre-expansion string — it is what they typed, safe to
-// surface) and a bounded, scrubbed rendering of the inner error message.
-// Contract:
-//
-//   - Never includes the resolved (post-expansion) value. This helper
-//     only receives the template and err, so a successful expansion
-//     result cannot reach it.
-//   - May include the template verbatim.
-//   - Truncates the inner error's message to maxResolveErrBytes and
-//     replaces embedded NULs and other non-printables (except tab and
-//     newline) with '?'.
-//
-// The returned error still unwraps to the original for errors.Is/As so
-// callers can inspect typed sentinels; only the rendered message is
-// scrubbed.
 func sanitizeResolveError(template string, err error) error {
 	if err == nil {
 		return nil
@@ -137,9 +81,6 @@ func sanitizeResolveError(template string, err error) error {
 	}
 }
 
-// resolveError is the concrete type returned by sanitizeResolveError.
-// Its Error() method returns the template + scrubbed inner message;
-// Unwrap exposes the original error so errors.Is/As continue to work.
 type resolveError struct {
 	template string
 	msg      string
@@ -152,11 +93,6 @@ func (e *resolveError) Error() string {
 
 func (e *resolveError) Unwrap() error { return e.inner }
 
-// scrubErrorMessage bounds the message to maxResolveErrBytes bytes and
-// replaces non-printable bytes (anything outside ASCII printable, tab, or
-// newline) with '?'. Mirrors shell.sanitizeStderr but operates on a
-// string rather than raw command stderr and runs at the config layer,
-// so arbitrary Expander error text is also sanitized.
 func scrubErrorMessage(s string) string {
 	if len(s) > maxResolveErrBytes {
 		s = s[:maxResolveErrBytes]

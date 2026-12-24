@@ -10,33 +10,22 @@ import (
 	"strings"
 )
 
-// embeddedNameGitignore is how a fixture's .gitignore is stored in the repo.
-// go:embed skips files whose name starts with "." or "_" (and whole
-// directories that look like a nested module), so fixtures store dot-stripped
-// or suffixed names and Materialize restores the real ones.
 const embeddedNameGitignore = "gitignore"
 
-// fixtureRenames maps storage names back to the name the working tree needs.
 var fixtureRenames = map[string]string{
 	embeddedNameGitignore: ".gitignore",
-	// A checked-in go.mod makes the fixture directory look like a nested
-	// module, which go:embed refuses to include.
-	"go.mod.tmpl": "go.mod",
+	"go.mod.tmpl":         "go.mod",
 }
 
-// Fixtures reads fixture trees either from the binary (embedded) or from a
-// directory on disk.
 type Fixtures struct {
 	fsys fs.FS
 	root string
 }
 
-// EmbeddedFixtures returns the fixtures compiled into the binary.
 func EmbeddedFixtures() Fixtures {
 	return Fixtures{fsys: embeddedFixtures, root: "fixtures"}
 }
 
-// FixturesFromDir returns fixtures rooted at dir.
 func FixturesFromDir(dir string) (Fixtures, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
@@ -55,7 +44,6 @@ func (f Fixtures) paths(name string) string {
 	return path.Join(f.root, name)
 }
 
-// Has reports whether a fixture with the given name exists.
 func (f Fixtures) Has(name string) bool {
 	if f.fsys == nil || name == "" || strings.Contains(name, "..") {
 		return false
@@ -64,9 +52,6 @@ func (f Fixtures) Has(name string) bool {
 	return err == nil && info.IsDir()
 }
 
-// Materialize writes fixture name into dest. dest is created if missing; an
-// existing non-empty dest is an error so a stale tree can never leak into a
-// run.
 func (f Fixtures) Materialize(name, dest string) error {
 	if !f.Has(name) {
 		return fmt.Errorf("unknown fixture %q", name)
@@ -105,8 +90,6 @@ func (f Fixtures) Materialize(name, dest string) error {
 	})
 }
 
-// restoreFixtureName maps a storage path back to the name the working tree
-// needs (see fixtureRenames).
 func restoreFixtureName(rel string) string {
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	for i, part := range parts {
@@ -117,7 +100,6 @@ func restoreFixtureName(rel string) string {
 	return filepath.Join(parts...)
 }
 
-// loadTasksDir loads every *.json task file directly inside dir.
 func loadTasksDir(dir string) ([]Task, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

@@ -73,8 +73,6 @@ func TestResolveCloudModelRejectsLocalHostingProvider(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoCloudModel)
 }
 
-// A keyless cloud provider cannot be evaluated: every task would fail on auth
-// and the run would be reported as a regression instead of a skip.
 func TestResolveCloudModelSkipsProvidersWithoutCredentials(t *testing.T) {
 	cfg := testConfig(
 		map[string]config.ProviderConfig{

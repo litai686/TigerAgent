@@ -19,6 +19,8 @@ import (
 
 var serverHost string
 
+const statsPrewarmDelay = 2 * time.Second
+
 // runServer starts the tigerAgent API server and blocks until it is asked to
 // shut down.
 func runServer(cmd *cobra.Command) error {
@@ -62,9 +64,9 @@ func runServer(cmd *cobra.Command) error {
 	logFile := config.GlobalLogPath()
 
 	if term.IsTerminal(os.Stderr.Fd()) {
-		tigerlog.Setup(logFile, debug, os.Stderr)
+		tigerlog.SetupWithRole(logFile, "admAgent-server", debug, os.Stderr)
 	} else {
-		tigerlog.Setup(logFile, debug)
+		tigerlog.SetupWithRole(logFile, "admAgent-server", debug)
 	}
 
 	// First start: give the server a usable default work directory
@@ -103,6 +105,18 @@ func runServer(cmd *cobra.Command) error {
 		fmt.Fprintf(os.Stderr, "Web token: %s\n", token.Token)
 	}
 	fmt.Fprintln(os.Stderr, "WARNING: HTTP is unencrypted; bind loopback or use an external TLS tunnel.")
+	prewarmCtx, stopPrewarm := context.WithCancel(cmd.Context())
+	defer stopPrewarm()
+	go func() {
+		timer := time.NewTimer(statsPrewarmDelay)
+		defer timer.Stop()
+		select {
+		case <-prewarmCtx.Done():
+			return
+		case <-timer.C:
+		}
+		srv.PrewarmStats(prewarmCtx)
+	}()
 	slog.Info("Starting tigerAgent server...", "addr", host)
 
 	errch := make(chan error, 1)

@@ -1,44 +1,51 @@
-// 技能管理视图（hash 路由 #/skills）
-// 两个 Tab：技能商店（远程 skills.json）/ 我的技能（agent server / 本地扫描兜底）
-// 安装流程：卡片「安装」→ 弹窗选择位置（全局/当前项目）→ Rust 下载 zip → 校验 → 解压 → 删 zip
-// 本地上传：文件选择器 → Rust 先校验（target=null）→ 通过后弹位置选择 → 正式安装
+
+
+
+
 import { t as _t } from "../i18n.js";
+import { icon } from "../icons.js";
 import { pickFiles } from "../platform/files.js";
 import { friendlyError } from "./agent/error.js";
+import { invoke, api } from "./agent/api.js";
+import { escapeHtml as escHtml } from "./agent/utils.js";
+import { ensureServer, loadSettings, patchSettings, toAgentSettingsView } from "../settings.js";
 
-/** @type {(...args: any[]) => Promise<any>} */
-const invoke = window.__agent_invoke;
 
-const STORE_INSTALLED_PREFIX = "skills_installed_";
-/** 商店显示名 → zip 包内真实目录名（中文显示名无法作为目录名，安装后记录映射用于卸载时反向清理） */
-const REALNAME_PREFIX = "skills_realname_";
 
-// ===== 统一状态管理 =====
-// 单一数据源 state.installed（磁盘扫描结果），所有 UI 从它派生「是否已安装」。
-// 安装/卸载后统一走 refreshData() 刷新该数据源并重绘两个 tab，避免各自刷新导致的
-// 不同步、或卸载后卡片不消失（历史问题：已装技能仍显示「安装」、卸载后页面不刷新）。
+const LEGACY_INSTALLED_PREFIX = "skills_installed_";
+
+const LEGACY_REALNAME_PREFIX = "skills_realname_";
+
+
+
+let skillMeta = {};
+
+
+
+
+
 const state = {
-  /** @type {any[]} 商店技能列表 */
+
   storeList: [],
-  /** @type {string} 当前搜索词 */
+
   storeQuery: "",
-  /** @type {Record<string, {sources:string[], storeName:string|null}>} 已安装唯一真相源：磁盘真实目录名 → 安装位置数组与店名 */
+
   installed: {},
-  /** @type {Record<string,string>} 商店显示名 → 真实目录名（中文显示名与 ascii 目录名映射，卸载反向清理用） */
+
   displayToReal: {},
-  /** @type {any[]} 我的技能列表（agent server + 本地扫描合并，含 source） */
+
   mineList: [],
-  /** @type {string} agent server 工作区 id（读技能/刷新用） */
+
   mineWsId: "",
-  /** @type {boolean} 我的技能数据是否来自 agent server */
+
   mineViaServer: false,
-  /** @type {string} 当前安装位置（弹窗选择） */
+
   pendingTarget: "global",
 };
 
 const template = `
 <style>
-  /* 样式隔离：全部选择器带 skills- 前缀；全局 reset 由 index.html 壳层提供 */
+
   #skills-app {
     display: flex;
     flex-direction: column;
@@ -136,6 +143,9 @@ const template = `
     font-size: 13px;
     cursor: pointer;
     transition: all 0.15s;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .skills-upload-btn:hover {
     border-color: var(--c-accent);
@@ -171,7 +181,7 @@ const template = `
     gap: 8px;
     min-width: 0;
   }
-  .skill-card-icon { font-size: 20px; flex-shrink: 0; }
+  .skill-card-icon { display: inline-flex; align-items: center; color: var(--c-accent); flex-shrink: 0; }
   .skill-card-name {
     font-weight: 600;
     font-size: 15px;
@@ -236,6 +246,10 @@ const template = `
     font-size: 12px;
     cursor: pointer;
     transition: all 0.15s;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
   }
   .skill-btn.primary { background: var(--c-accent); color: #fff; font-weight: 500; }
   .skill-btn.primary:hover { filter: brightness(1.1); }
@@ -267,7 +281,7 @@ const template = `
     font-size: 13px;
   }
 
-  /* 弹窗 */
+
   .skills-overlay {
     position: fixed;
     inset: 0;
@@ -346,7 +360,7 @@ const template = `
     word-break: break-all;
   }
 
-  /* toast（模板 style 注入后全局生效） */
+
   .skills-toast {
     position: fixed;
     top: 20px;
@@ -368,7 +382,7 @@ const template = `
 
 <div id="skills-app">
   <div class="skills-header">
-    <div class="skills-title">🧩 ${_t("技能管理")}</div>
+    <div class="skills-title">${icon("puzzle", 18)} ${_t("技能管理")}</div>
     <div class="skills-tabs">
       <div class="skills-tab active" data-tab="store">${_t("技能商店")}</div>
       <div class="skills-tab" data-tab="mine">${_t("我的技能")}</div>
@@ -378,7 +392,7 @@ const template = `
     <div class="skills-panel" data-panel="store">
       <div class="skills-toolbar">
         <input class="skills-search" id="skills-search" placeholder="${_t("搜索技能...")}">
-        <button class="skills-upload-btn" id="skills-upload-btn">📦 ${_t("上传技能包")}</button>
+        <button class="skills-upload-btn" id="skills-upload-btn">${icon("upload", 14)} ${_t("上传技能包")}</button>
       </div>
       <div class="skills-card-grid" id="skills-store-grid"></div>
     </div>
@@ -389,15 +403,15 @@ const template = `
 </div>
 `;
 
-// ===== 通用 UI =====
 
-/** 调试日志（走 Rust 端 agent_debug_log → tigerAgent_debug.log，自动加 UI: 前缀与时间戳） */
+
+
 function apiLog(level, msg) {
   console.log("[skills][" + level + "] " + msg);
   if (invoke) invoke("agent_debug_log", { line: "[skills][" + level + "] " + msg }).catch(function () {});
 }
 
-/** 轻提示（3s 自动消失） */
+
 function showToast(message, isError) {
   document.querySelectorAll(".skills-toast").forEach(function (el) { el.remove(); });
   const toast = document.createElement("div");
@@ -407,14 +421,14 @@ function showToast(message, isError) {
   setTimeout(function () { toast.remove(); }, 3000);
 }
 
-/** 自绘确认弹窗（Promise<boolean>） */
+
 function showConfirm(title, message, okText) {
   return new Promise(function (resolve) {
     const overlay = document.createElement("div");
     overlay.className = "skills-overlay";
     overlay.innerHTML =
       '<div class="skills-dialog">' +
-        '<div class="skills-dialog-title">⚠️ ' + escHtml(title) + '</div>' +
+        '<div class="skills-dialog-title">' + icon("alert-triangle", 16, "warn") + ' ' + escHtml(title) + '</div>' +
         '<div class="skills-dialog-body" style="white-space:pre-line;"></div>' +
         '<div class="skills-dialog-actions">' +
           '<button class="skills-dialog-btn cancel" data-act="cancel">' + _t("取消") + '</button>' +
@@ -430,15 +444,15 @@ function showConfirm(title, message, okText) {
   });
 }
 
-/** 安装位置选择弹窗（Promise<string | null>：global / project / null=取消） */
+
 function showLocationDialog(skillDisplayName) {
-  state.pendingTarget = "global"; // 每次打开弹窗重置默认位置
+  state.pendingTarget = "global";
   return new Promise(function (resolve) {
     const overlay = document.createElement("div");
     overlay.className = "skills-overlay";
     overlay.innerHTML =
       '<div class="skills-dialog">' +
-        '<div class="skills-dialog-title">📦 ' + _t("安装技能「") + escHtml(skillDisplayName) + '」</div>' +
+        '<div class="skills-dialog-title">' + icon("package", 16) + ' ' + _t("安装技能「") + escHtml(skillDisplayName) + '」</div>' +
         '<div class="skills-dialog-body">' + _t("选择安装位置") + '：</div>' +
         '<div style="margin-top:12px;">' +
           '<div class="skills-location-row" data-loc="global">' +
@@ -457,9 +471,9 @@ function showLocationDialog(skillDisplayName) {
         '</div>' +
       '</div>';
 
-    const radios = /** @type {NodeListOf<HTMLInputElement>} */ (overlay.querySelectorAll('input[name="skills-loc"]'));
+    const radios =  (overlay.querySelectorAll('input[name="skills-loc"]'));
     function selectLocationRow(row) {
-      const input = /** @type {HTMLInputElement} */ (row.querySelector("input"));
+      const input =  (row.querySelector("input"));
       if (!input || input.disabled) return;
       input.checked = true;
       state.pendingTarget = input.value;
@@ -471,14 +485,15 @@ function showLocationDialog(skillDisplayName) {
       row.addEventListener("click", function () { selectLocationRow(row); });
     });
 
-    // 显示当前项目路径；未配置工作目录时禁用「当前项目」
-    const projectRow = /** @type {HTMLElement} */ (overlay.querySelector('[data-loc="project"]'));
-    invoke("get_agent_workdir").then(function (workdir) {
+
+    const projectRow =  (overlay.querySelector('[data-loc="project"]'));
+    loadSettings().then(function (snapshot) {
+      const workdir = toAgentSettingsView(snapshot).agent_workdir || "";
       if (workdir) {
         overlay.querySelector("#skills-loc-project-desc").textContent = workdir;
       } else {
         projectRow.style.opacity = "0.45";
-        const inputEl = /** @type {HTMLInputElement} */ (projectRow.querySelector("input"));
+        const inputEl =  (projectRow.querySelector("input"));
         inputEl.disabled = true;
       }
     }).catch(function () { projectRow.style.opacity = "0.45"; });
@@ -493,13 +508,13 @@ function showLocationDialog(skillDisplayName) {
   });
 }
 
-/** 内容查看弹窗（SKILL.md 全文） */
+
 function showDetailDialog(title, content) {
   const overlay = document.createElement("div");
   overlay.className = "skills-overlay";
   overlay.innerHTML =
     '<div class="skills-dialog" style="max-width:640px;">' +
-      '<div class="skills-dialog-title">📄 ' + escHtml(title) + '</div>' +
+      '<div class="skills-dialog-title">' + icon("file-text", 16) + ' ' + escHtml(title) + '</div>' +
       '<div class="skills-detail-body"></div>' +
       '<div class="skills-dialog-actions">' +
         '<button class="skills-dialog-btn ok" data-act="close">' + _t("关闭") + '</button>' +
@@ -511,18 +526,13 @@ function showDetailDialog(title, content) {
   document.body.appendChild(overlay);
 }
 
-function escHtml(s) {
-  if (s == null) return "";
-  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-}
 
-/**
- * 解析后端技能错误前缀（[skill:<code>] <msg>），返回 {kind, message}。
- * kind: "exists" | "invalid" | "" — 前端按 kind 分支（覆盖确认 / 校验失败 / 其它失败），
- * 不再依赖中文文案匹配；message 为剥离前缀后的可读文本，直接展示。
- * @param {*} err
- * @returns {{kind: string, message: string}}
- */
+
+
+
+
+
+
 function parseSkillError(err) {
   const msg = String(err);
   const m = msg.match(/^\[skill:(exists|invalid)\]\s?([\s\S]*)$/);
@@ -530,31 +540,112 @@ function parseSkillError(err) {
   return { kind: "", message: msg };
 }
 
-/** Agent HTTP API 客户端（与 agent/api.js 同构，独立实现避免跨视图耦合） */
-async function api(method, path, body) {
-  return await invoke("agent_http_request", { method, path, body: body || null });
-}
 
-// ===== 已安装状态统一读写（state.installed 为唯一真相源） =====
 
-/** 商店/展示名 → 磁盘真实目录名（fallback 自身）。中文显示名靠 displayToReal 映射 */
+
 function realNameOf(name) {
   return state.displayToReal[name] || name;
 }
 
-/** name（可能为显示名）是否已在磁盘安装 */
+
 function isInstalledName(name) {
   const rec = state.installed[realNameOf(name)];
   return !!(rec && rec.sources.length);
 }
 
-/** 取已安装技能的所有安装位置（["user","project"] 子集），未安装返回 [] */
+
 function installedSourcesOf(name) {
   const rec = state.installed[realNameOf(name)];
   return rec ? rec.sources.slice() : [];
 }
 
-/** 记录一次安装：写入 state.installed 与 localStorage（持久化，用于跨会话反向映射） */
+function rebuildDisplayMap() {
+  state.displayToReal = {};
+  Object.keys(skillMeta).forEach(function(realName) {
+    const meta = skillMeta[realName];
+    const storeName = meta && meta.store_name ? String(meta.store_name) : "";
+    if (storeName && storeName !== realName) state.displayToReal[storeName] = realName;
+  });
+}
+
+
+function takeLegacySkillMeta() {
+
+  const migrated = {};
+  try {
+    const realByDisplay = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.indexOf(LEGACY_REALNAME_PREFIX) === 0) {
+        realByDisplay[k.substring(LEGACY_REALNAME_PREFIX.length)] = localStorage[k];
+      }
+    }
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || k.indexOf(LEGACY_INSTALLED_PREFIX) !== 0) continue;
+      const name = k.substring(LEGACY_INSTALLED_PREFIX.length);
+      const source = localStorage[k];
+      const realName = realByDisplay[name] || name;
+      if (!migrated[realName]) migrated[realName] = { sources: [], store_name: "" };
+      if (source && migrated[realName].sources.indexOf(source) < 0) migrated[realName].sources.push(source);
+      if (realByDisplay[name]) migrated[realName].store_name = name;
+    }
+  } catch (_) {}
+  return migrated;
+}
+
+function clearLegacySkillStorage() {
+  try {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.indexOf(LEGACY_INSTALLED_PREFIX) === 0 || k.indexOf(LEGACY_REALNAME_PREFIX) === 0)) keys.push(k);
+    }
+    keys.forEach(function(k) { localStorage.removeItem(k); });
+  } catch (_) {}
+}
+
+
+
+
+
+async function syncSkillsFromSettings() {
+  let snapshot = null;
+  try { snapshot = await loadSettings(); } catch (e) { apiLog("warn", "读取 skill 配置快照失败: " + e); }
+  skillMeta = {};
+  const raw = snapshot && snapshot.ui && snapshot.ui.skills;
+  if (raw && typeof raw === "object") {
+    Object.keys(raw).forEach(function(realName) {
+      const m = raw[realName];
+      if (!m || typeof m !== "object") return;
+      skillMeta[realName] = {
+        sources: Array.isArray(m.sources) ? m.sources.slice() : [],
+        store_name: typeof m.store_name === "string" ? m.store_name : "",
+      };
+    });
+  }
+  const legacy = takeLegacySkillMeta();
+
+  const patch = {};
+  Object.keys(legacy).forEach(function(realName) {
+    if (Object.prototype.hasOwnProperty.call(skillMeta, realName)) return;
+    skillMeta[realName] = legacy[realName];
+    patch[realName] = legacy[realName];
+  });
+  if (Object.keys(patch).length > 0) {
+    try {
+      await patchSettings({ ui: { skills: patch } });
+      clearLegacySkillStorage();
+    } catch (e) {
+      console.warn("[skills] 迁移本地技能记录到服务端失败（下次重试）:", e);
+    }
+  } else {
+    clearLegacySkillStorage();
+  }
+  rebuildDisplayMap();
+}
+
+
 function recordInstalled(realName, source, displayName) {
   const display = displayName || realName;
   const rec = state.installed[realName];
@@ -564,49 +655,44 @@ function recordInstalled(realName, source, displayName) {
     state.installed[realName] = { sources: [source], storeName: displayName || null };
   }
   if (display !== realName) state.displayToReal[display] = realName;
-  try {
-    localStorage[STORE_INSTALLED_PREFIX + realName] = source;
-    if (display !== realName) {
-      localStorage[STORE_INSTALLED_PREFIX + display] = source;
-      localStorage[REALNAME_PREFIX + display] = realName;
-    }
-  } catch (_) {}
+  const prev = skillMeta[realName];
+  const sources = prev && Array.isArray(prev.sources) ? prev.sources.slice() : [];
+  if (sources.indexOf(source) < 0) sources.push(source);
+  const storeName = display !== realName ? display : ((prev && prev.store_name) || "");
+  const meta = { sources: sources, store_name: storeName };
+  skillMeta[realName] = meta;
+
+  const patch = {};
+  patch[realName] = meta;
+  patchSettings({ ui: { skills: patch } }).catch(function(e) {
+    console.warn("[skills] 记录安装状态失败:", e);
+  });
 }
 
-/** 记录一次卸载：从 state.installed 与 localStorage 移除真实目录及反向映射 */
+
 function dropInstalled(realName) {
   delete state.installed[realName];
-  try {
-    for (const k of Object.keys(state.displayToReal)) {
-      if (state.displayToReal[k] === realName) {
-        delete state.displayToReal[k];
-        delete localStorage[STORE_INSTALLED_PREFIX + k];
-        delete localStorage[REALNAME_PREFIX + k];
-      }
-    }
-  } catch (_) {}
-  try { delete localStorage[STORE_INSTALLED_PREFIX + realName]; } catch (_) {}
+  for (const k of Object.keys(state.displayToReal)) {
+    if (state.displayToReal[k] === realName) delete state.displayToReal[k];
+  }
+  if (Object.prototype.hasOwnProperty.call(skillMeta, realName)) {
+    delete skillMeta[realName];
+
+    const patch = {};
+    patch[realName] = null;
+    patchSettings({ ui: { skills: patch } }).catch(function(e) {
+      console.warn("[skills] 移除安装记录失败:", e);
+    });
+  }
 }
 
-/** 从 localStorage 恢复 displayToReal（历史安装记录 → 目录名映射），供 mount 时调用 */
-function loadStoreMappings() {
-  state.displayToReal = {};
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.indexOf(REALNAME_PREFIX) === 0) {
-        state.displayToReal[k.substring(REALNAME_PREFIX.length)] = localStorage[k];
-      }
-    }
-  } catch (_) {}
-}
 
-// ===== 技能商店 Tab =====
 
 async function loadStore() {
   const grid = document.getElementById("skills-store-grid");
   if (!grid) return;
   grid.innerHTML = '<div class="skills-loading">' + _t("加载中...") + '</div>';
+  await syncSkillsFromSettings();
   try {
     const items = await invoke("fetch_skill_store");
     state.storeList = Array.isArray(items) ? items : [];
@@ -643,7 +729,7 @@ function renderStore() {
   grid.innerHTML = "";
   list.forEach(function (item) {
     const name = item.skill_name || "unknown";
-    // 已安装判断以磁盘扫描为准（zip 包真实目录名），附安装位置标签
+
     const sources = installedSourcesOf(name);
     const card = document.createElement("div");
     card.className = "skill-card";
@@ -651,7 +737,7 @@ function renderStore() {
     const header = document.createElement("div");
     header.className = "skill-card-header";
     header.innerHTML =
-      '<span class="skill-card-icon">🧩</span>' +
+      '<span class="skill-card-icon">' + icon("puzzle", 20) + '</span>' +
       '<span class="skill-card-name">' + escHtml(name) + '</span>' +
       (item.skill_type ? '<span class="skill-badge type">' + escHtml(item.skill_type) + '</span>' : "");
     card.appendChild(header);
@@ -659,7 +745,7 @@ function renderStore() {
     const desc = document.createElement("div");
     desc.className = "skill-card-desc";
     desc.textContent = item.skill_info || "";
-    // 描述 2 行截断，悬停显示完整内容
+
     if (item.skill_info) desc.title = item.skill_info;
     card.appendChild(desc);
 
@@ -672,9 +758,9 @@ function renderStore() {
     const btn = document.createElement("button");
     btn.className = "skill-btn primary";
     if (sources.length > 0) {
-      btn.textContent = "✓ " + _t("已安装");
+      btn.innerHTML = icon("check", 12) + " " + _t("已安装");
       btn.disabled = true;
-      // 安装位置标签：可能同时安装在全局和项目，都显示
+
       sources.forEach(function (src) {
         const locBadge = document.createElement("span");
         locBadge.className = "skill-badge " + (src === "project" ? "project" : "user");
@@ -694,7 +780,7 @@ function renderStore() {
 
 async function installStoreItem(item, btn) {
   const name = item.skill_name || "unknown";
-  // 重复安装确认（localStorage 记录或磁盘已存在）
+
   const target = await showLocationDialog(name);
   if (!target) return;
   apiLog("info", "安装「" + name + "」 target=" + target);
@@ -745,7 +831,7 @@ async function installStoreItem(item, btn) {
   }
 }
 
-// ===== 本地上传 =====
+
 
 async function uploadSkillPack() {
   const picked = await pickFiles(".zip", false);
@@ -804,9 +890,9 @@ async function uploadSkillPack() {
   }
 }
 
-// ===== 我的技能 Tab =====
 
-/** 归一化 /skills 接口返回（兼容数组/包装 key/Map 格式），source 统一为 system/user/project */
+
+
 function normalizeSkillList(skills) {
   let arr = skills;
   if (!Array.isArray(arr)) {
@@ -837,18 +923,19 @@ function normalizeSkillList(skills) {
   });
 }
 
-/**
- * 统一刷新入口：磁盘扫描 → 重建 state.installed（唯一真相源）→ 拉取 agent server
- * 「我的技能」并按磁盘过滤（内置保留）→ 清理失效 localStorage 记录 → 重绘两个 tab。
- * 安装/卸载/切 tab 都走这里，保证状态一致、避免不同步与不刷新。
- */
+
+
+
+
+
 async function refreshData() {
   const grid = document.getElementById("skills-mine-grid");
   if (!grid) return;
   grid.innerHTML = '<div class="skills-loading">' + _t("加载中...") + '</div>';
+  await syncSkillsFromSettings();
 
-  // 1. 磁盘扫描 → 重建 state.installed（唯一真相源），同时获得 onDisk 映射
-  //    onDisk: name → sources[]（同一技能可同时安装到全局和项目）
+
+
   const onDisk = {};
   try {
     const local = await invoke("list_installed_skills");
@@ -866,43 +953,39 @@ async function refreshData() {
   });
   apiLog("info", "磁盘扫描已安装技能 count=" + Object.keys(state.installed).length);
 
-  // 2. agent server 列表（含 builtin 技能；可能是工作区创建时的快照，需以磁盘为准过滤）
+
   state.mineList = [];
   state.mineViaServer = false;
   state.mineWsId = "";
   try {
-    const status = await invoke("get_agent_server_status");
-    if (status && status.running) {
-      let wsId = status.workspace_id || "";
-      if (!wsId) {
-        const workdir = await invoke("get_agent_workdir");
-        const workspaces = await api("GET", "/v1/workspaces");
-        const arr = Array.isArray(workspaces) ? workspaces : [];
-        const matched = arr.find(function (w) { return w.path === workdir; });
-        wsId = matched ? matched.id : "";
-        if (!wsId && workdir) {
-          const nw = await api("POST", "/v1/workspaces", { path: workdir });
-          wsId = nw && nw.id ? nw.id : "";
-        }
-      }
-      if (wsId) {
-        state.mineWsId = wsId;
-        const list = await api("GET", "/v1/workspaces/" + wsId + "/skills");
-        state.mineList = normalizeSkillList(list);
-        state.mineViaServer = true;
-        apiLog("info", "我的技能(server) 拉取成功 count=" + state.mineList.length + " ws=" + wsId);
-      }
+    await ensureServer();
+    const snapshot = await loadSettings();
+    const workdir = toAgentSettingsView(snapshot).agent_workdir || "";
+    const workspaces = await api("GET", "/v1/workspaces");
+    const arr = Array.isArray(workspaces) ? workspaces : [];
+    const matched = arr.find(function (w) { return w.path === workdir; });
+    let wsId = matched ? matched.id : "";
+    if (!wsId && workdir) {
+      const nw = await api("POST", "/v1/workspaces", { path: workdir });
+      wsId = nw && nw.id ? nw.id : "";
+    }
+    if (wsId) {
+      state.mineWsId = wsId;
+      const list = await api("GET", "/v1/workspaces/" + wsId + "/skills");
+      state.mineList = normalizeSkillList(list);
+      state.mineViaServer = true;
+      apiLog("info", "我的技能(server) 拉取成功 count=" + state.mineList.length + " ws=" + wsId);
     }
   } catch (e) {
     apiLog("warn", "agent server 拉取技能失败，降级本地扫描: " + e);
   }
 
-  // 3. 本地扫描合并补充：磁盘有但 server 快照没有的（如刚安装的技能）
-  //    同一技能名可能有多处安装（全局+项目），server 只返回一条，需合并 sources
+
+
   const seen = new Set(state.mineList.map(function (s) { return s.name; }));
   Object.keys(onDisk).forEach(function (dir) {
     if (seen.has(dir)) {
-      // server 已有此技能 → 合并磁盘上的所有 sources
+
       const existing = state.mineList.find(function (s) { return s.name === dir; });
       if (existing && existing.source !== "system") {
         existing.sources = onDisk[dir].slice();
@@ -921,47 +1004,42 @@ async function refreshData() {
     });
   });
 
-  // 4. 以磁盘为准过滤「我的技能」：user/project 项若磁盘已不存在（如 server 快照残留/已卸载）
-  //    则确定性移除，保证卸载后卡片立即消失；system 内置技能不在磁盘扫描目录，保留
+
+
   state.mineList = state.mineList.filter(function (s) {
     if (s.source === "system") return true;
     return onDisk[realNameOf(s.name)] && onDisk[realNameOf(s.name)].length > 0;
   });
 
-  // 5. 清理 localStorage 中随卸载失效的安装记录，保持长期一致
-  //    STORE_INSTALLED_* 键可能是真实目录名或商店显示名，分别判断
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k || k.indexOf(STORE_INSTALLED_PREFIX) !== 0) continue;
-      const name = k.substring(STORE_INSTALLED_PREFIX.length);
-      const real = state.displayToReal[name];
-      if (real) {
-        // 显示名记录：其真实目录仍存在 → 保留，否则删除该记录与映射
-        if (onDisk[real] && onDisk[real].length) continue;
-        delete state.displayToReal[name];
-        delete localStorage[REALNAME_PREFIX + name];
-        delete localStorage[k];
-      } else {
-        // 真实目录名记录：目录仍存在 → 保留
-        if (onDisk[name] && onDisk[name].length) continue;
-        delete localStorage[k];
-      }
-    }
-  } catch (_) {}
 
-  // 6. 重绘两个 tab（商店卡片需按最新 installed 刷新，修复「已装仍显示安装」）
+  const stalePatch = {};
+  Object.keys(skillMeta).forEach(function (realName) {
+    if (!onDisk[realName] || onDisk[realName].length === 0) {
+      delete skillMeta[realName];
+      stalePatch[realName] = null;
+    }
+  });
+  Object.keys(state.displayToReal).forEach(function (display) {
+    if (!skillMeta[state.displayToReal[display]]) delete state.displayToReal[display];
+  });
+  if (Object.keys(stalePatch).length > 0) {
+    patchSettings({ ui: { skills: stalePatch } }).catch(function (e) {
+      console.warn("[skills] 清理失效安装记录失败:", e);
+    });
+  }
+
+
   renderMine();
   renderStore();
 
-  // 7. 通知 agent server 重新发现技能：服务端技能列表是 workspace 创建时的
-  //    快照，安装/卸载不会自动刷新，必须显式 reload，否则 Agent 页 Skill 栏
-  //    看不到新增、卸载的仍然残留。reload 成功会发布 skills_event，
-  //    Agent 页 SSE 收到后自动刷新工具列表。
+
+
+
+
   notifySkillsReload();
 }
 
-// 触发 agent server 重新发现技能（fire-and-forget，不阻塞 UI 渲染）
+
 async function notifySkillsReload() {
   if (!state.mineWsId) return;
   try {
@@ -992,14 +1070,14 @@ function renderMine() {
     const card = document.createElement("div");
     card.className = "skill-card";
 
-    // 合并 sources（兼容 server 只返回单个 source 的旧格式）
+
     const sources = s.sources || (s.source ? [s.source] : ["user"]);
 
     const header = document.createElement("div");
     header.className = "skill-card-header";
-    let badgeHtml = '<span class="skill-card-icon">🧩</span>' +
+    let badgeHtml = '<span class="skill-card-icon">' + icon("puzzle", 20) + '</span>' +
       '<span class="skill-card-name">' + escHtml(s.name) + '</span>';
-    // 同一技能可能同时安装在全局和项目，都显示对应标签
+
     sources.forEach(function (src) {
       badgeHtml += '<span class="skill-badge ' + escHtml(src) + '">' +
         (src === "system" ? _t("内置") : src === "project" ? _t("项目") : _t("全局")) +
@@ -1011,7 +1089,7 @@ function renderMine() {
     const desc = document.createElement("div");
     desc.className = "skill-card-desc";
     desc.textContent = s.description || s.label || "";
-    // 描述 2 行截断，悬停显示完整内容
+
     if (s.description || s.label) desc.title = s.description || s.label;
     card.appendChild(desc);
 
@@ -1026,7 +1104,7 @@ function renderMine() {
     status.innerHTML = '<span class="skill-status-dot green"></span>' + _t("已加载");
     actions.appendChild(status);
 
-    // 查看：仅 agent server 数据源可读（本地扫描兜底无内容接口）
+
     if (state.mineViaServer && s.id) {
       const viewBtn = document.createElement("button");
       viewBtn.className = "skill-btn ghost";
@@ -1035,7 +1113,7 @@ function renderMine() {
       actions.appendChild(viewBtn);
     }
 
-    // 卸载：system 内置技能不提供
+
     if (sources.indexOf("system") < 0) {
       const unBtn = document.createElement("button");
       unBtn.className = "skill-btn danger";
@@ -1054,8 +1132,8 @@ async function viewSkillContent(s) {
       skill_id: s.id,
     });
     const b64 = (res && res.content) || "";
-    // content 为 base64 编码的 SKILL.md；SKILL.md 是 UTF-8 字节，atob 只还原成
-    // Latin1 二进制串，需再经 TextDecoder('utf-8') 才能正确显示中文（否则乱码）
+
+
     let content = "";
     if (b64) {
       try {
@@ -1064,7 +1142,7 @@ async function viewSkillContent(s) {
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         content = new TextDecoder("utf-8").decode(bytes);
       } catch (_) {
-        content = b64; // 回退原始内容（万一非 base64）
+        content = b64;
       }
     }
     apiLog("info", "查看技能内容「" + s.name + "」 length=" + content.length);
@@ -1075,7 +1153,7 @@ async function viewSkillContent(s) {
   }
 }
 
-/** 多位置安装时选择卸载哪个位置（Promise<string | null>：user/project/null=取消） */
+
 function showUninstallLocationDialog(skillName, sources) {
   return new Promise(function (resolve) {
     const overlay = document.createElement("div");
@@ -1089,7 +1167,7 @@ function showUninstallLocationDialog(skillName, sources) {
           '<div class="skills-location-label">' + label + '</div>' +
         '</div>';
     });
-    // 「全部卸载」选项
+
     rowsHtml +=
       '<div class="skills-location-row" data-loc="all">' +
         '<input type="radio" name="skills-uninstall-loc" value="all">' +
@@ -1097,7 +1175,7 @@ function showUninstallLocationDialog(skillName, sources) {
       '</div>';
     overlay.innerHTML =
       '<div class="skills-dialog">' +
-        '<div class="skills-dialog-title">🗑️ ' + _t("卸载技能「") + escHtml(skillName) + '」</div>' +
+        '<div class="skills-dialog-title">' + icon("trash", 16, "error") + ' ' + _t("卸载技能「") + escHtml(skillName) + '」</div>' +
         '<div class="skills-dialog-body">' + _t("此技能安装在多个位置，选择要卸载的位置") + '：</div>' +
         '<div style="margin-top:12px;">' + rowsHtml + '</div>' +
         '<div class="skills-dialog-actions">' +
@@ -1108,20 +1186,20 @@ function showUninstallLocationDialog(skillName, sources) {
 
     let selected = null;
     function selectUninstallRow(row) {
-      const input = /** @type {HTMLInputElement} */ (row.querySelector("input"));
+      const input =  (row.querySelector("input"));
       if (!input || input.disabled) return;
       input.checked = true;
       selected = input.value;
       overlay.querySelectorAll(".skills-location-row").forEach(function (r) {
         r.classList.toggle("selected", r === row);
       });
-      /** @type {HTMLButtonElement} */ (overlay.querySelector('[data-act="ok"]')).disabled = false;
+       (overlay.querySelector('[data-act="ok"]')).disabled = false;
     }
     overlay.querySelectorAll(".skills-location-row").forEach(function (row) {
       row.addEventListener("click", function () { selectUninstallRow(row); });
     });
-    // 默认禁用确认按钮直到用户选择
-    /** @type {HTMLButtonElement} */ (overlay.querySelector('[data-act="ok"]')).disabled = true;
+
+     (overlay.querySelector('[data-act="ok"]')).disabled = true;
 
     function close(result) { overlay.remove(); resolve(result); }
     overlay.querySelector('[data-act="cancel"]').addEventListener("click", function () { close(null); });
@@ -1131,16 +1209,17 @@ function showUninstallLocationDialog(skillName, sources) {
   });
 }
 
+
 async function uninstallSkillItem(s, btn) {
-  // 合并 sources（兼容 server 只返回单个 source 的旧格式）
+
   const sources = s.sources || (s.source ? [s.source] : ["user"]);
   const isMulti = sources.length > 1;
 
-  // 多位置安装时让用户选择卸载哪个位置（全局/项目），单一安装直接确认
+
   let targets = sources.slice();
   if (isMulti) {
     const choice = await showUninstallLocationDialog(s.name, sources);
-    if (!choice) return; // 用户取消
+    if (!choice) return;
     targets = choice === "all" ? sources.slice() : [choice];
   } else {
     const ok = await showConfirm(_t("卸载技能「") + s.name + "」", _t("确定要卸载此技能吗？"), _t("卸载"));
@@ -1149,7 +1228,7 @@ async function uninstallSkillItem(s, btn) {
 
   btn.disabled = true;
   try {
-    // 逐个卸载选中的 target
+
     for (const tgt of targets) {
       await invoke("uninstall_skill", {
         skillName: s.name,
@@ -1159,10 +1238,10 @@ async function uninstallSkillItem(s, btn) {
     }
     dropInstalled(s.name);
     showToast(_t("卸载成功"));
-    // 确定性移除当前卡片，避免 server 快照残留导致卸载后卡片不消失
+
     state.mineList = state.mineList.filter(function (x) { return x.name !== s.name; });
     renderMine();
-    // 刷新真相源并重绘两个 tab（商店恢复「安装」按钮）
+
     refreshData();
   } catch (e) {
     apiLog("warn", "卸载「" + s.name + "」失败: " + e);
@@ -1171,14 +1250,14 @@ async function uninstallSkillItem(s, btn) {
   }
 }
 
-// ===== Tab 切换 =====
+
 
 function switchTab(tab) {
-  const tabs = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".skills-tab"));
+  const tabs =  (document.querySelectorAll(".skills-tab"));
   tabs.forEach(function (el) {
     el.classList.toggle("active", el.dataset.tab === tab);
   });
-  const panels = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".skills-panel"));
+  const panels =  (document.querySelectorAll(".skills-panel"));
   panels.forEach(function (el) {
     el.style.display = el.dataset.panel === tab ? "" : "none";
   });
@@ -1189,21 +1268,20 @@ function switchTab(tab) {
   }
 }
 
-// ===== 生命周期 =====
+
 
 export default {
   template,
   mount(root) {
     apiLog("info", "mount()");
     root.innerHTML = template;
-    // 先恢复 displayToReal 映射，确保 isInstalledName 判断可用
-    loadStoreMappings();
 
-    // 禁用页面右键（屏蔽浏览器默认菜单）
+
+
     const app = document.getElementById("skills-app");
     if (app) app.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
-    const tabs = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".skills-tab"));
+    const tabs =  (document.querySelectorAll(".skills-tab"));
     tabs.forEach(function (el) {
       el.addEventListener("click", function () { switchTab(el.dataset.tab); });
     });
@@ -1211,7 +1289,7 @@ export default {
     const search = document.getElementById("skills-search");
     if (search) {
       search.addEventListener("input", function () {
-        state.storeQuery = /** @type {HTMLInputElement} */ (search).value;
+        state.storeQuery =  (search).value;
         renderStore();
       });
     }
@@ -1219,13 +1297,13 @@ export default {
     const uploadBtn = document.getElementById("skills-upload-btn");
     if (uploadBtn) uploadBtn.addEventListener("click", uploadSkillPack);
 
-    // 拉数据：商店列表 + 统一刷新（含磁盘扫描、我的技能、重绘）
+
     loadStore();
     refreshData();
   },
   unmount() {
     apiLog("info", "unmount()");
-    // 清理 body 级弹窗/toast：视图卸载后残留的 fixed 遮罩会挡住新视图交互
+
     document.querySelectorAll(".skills-overlay, .skills-toast").forEach(function (el) { el.remove(); });
   },
 };

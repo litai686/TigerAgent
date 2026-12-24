@@ -83,7 +83,6 @@ func TestCommandBlocking(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create a temporary directory for each test
 			tmpDir := t.TempDir()
 
 			shell := NewShell(&Options{
@@ -100,8 +99,6 @@ func TestCommandBlocking(t *testing.T) {
 					t.Errorf("Expected security error, got: %v", err)
 				}
 			} else {
-				// For non-blocked commands, we might get other errors (like command not found)
-				// but we shouldn't get the security error
 				if err != nil && strings.Contains(err.Error(), "not allowed for security reasons") {
 					t.Errorf("Command was unexpectedly blocked: %v", err)
 				}
@@ -119,7 +116,6 @@ func TestArgumentsBlocker(t *testing.T) {
 		input       []string
 		shouldBlock bool
 	}{
-		// Basic command blocking
 		{
 			name:        "block exact command match",
 			cmd:         "npm",
@@ -145,7 +141,6 @@ func TestArgumentsBlocker(t *testing.T) {
 			shouldBlock: false,
 		},
 
-		// Flag-based blocking
 		{
 			name:        "block with single flag",
 			cmd:         "npm",
@@ -179,7 +174,6 @@ func TestArgumentsBlocker(t *testing.T) {
 			shouldBlock: true,
 		},
 
-		// Complex argument patterns
 		{
 			name:        "block multi-arg subcommand",
 			cmd:         "yarn",
@@ -197,7 +191,6 @@ func TestArgumentsBlocker(t *testing.T) {
 			shouldBlock: false,
 		},
 
-		// Edge cases
 		{
 			name:        "handle empty input",
 			cmd:         "npm",
@@ -231,7 +224,6 @@ func TestArgumentsBlocker(t *testing.T) {
 			shouldBlock: false,
 		},
 
-		// `go test -exec`
 		{
 			name:        "go test exec",
 			cmd:         "go",

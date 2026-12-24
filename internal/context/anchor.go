@@ -1,16 +1,3 @@
-// Package context implements the five-rail context architecture that keeps
-// low-frequency / high-stakes information (constraints, goals, decisions,
-// facts, open states) safe across lossy context compression.
-//
-// Rails:
-//   - Rail 0  Protected Anchors  (never compressed; always re-injected)
-//   - Rail 1  Working Memory     (recent K turns, full fidelity)  -- owned by caller
-//   - Rail 2  Episodic Summary   (rolling abstractive summary)    -- owned by caller
-//   - Rail 3  Retrieval Index    (archived history, on-demand recall)
-//   - Rail 4  Externalized State (handles/creds/task IDs by stable ref)
-//
-// The Salience Gate (see salience.go) runs before every compression event and
-// promotes the right blocks from Rail 1/2 into Rail 0 so they never get lost.
 package context
 
 import (
@@ -23,7 +10,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/tokencount"
 )
 
-// Kind classifies a protected anchor by the type of information it carries.
 type Kind string
 
 const (
@@ -35,8 +21,6 @@ const (
 	KindOpenState  Kind = "open_state"
 )
 
-// kindSalience is the default salience assigned to a kind when re-parsing a
-// rendered anchor block. Higher means more important when budgeting.
 func kindSalience(k Kind) float64 {
 	switch k {
 	case KindConstraint:
@@ -56,26 +40,21 @@ func kindSalience(k Kind) float64 {
 	}
 }
 
-// Anchor is a single structured, durable fact that must survive compression.
-// Anchors form Rail 0. The same Key merges on Upsert.
 type Anchor struct {
 	Kind      Kind    `json:"kind"`
-	Key       string  `json:"key"`              // dedupe key; same key merges
-	Value     string  `json:"value"`            // the durable statement
-	Why       string  `json:"why,omitempty"`    // rationale, kept when present
-	Source    string  `json:"source,omitempty"` // originating message id
+	Key       string  `json:"key"`
+	Value     string  `json:"value"`
+	Why       string  `json:"why,omitempty"`
+	Source    string  `json:"source,omitempty"`
 	Salience  float64 `json:"salience,omitempty"`
 	UpdatedAt int64   `json:"updated_at,omitempty"`
 }
 
-// AnchorStore holds the protected anchors for a session. Safe for concurrent
-// use.
 type AnchorStore struct {
 	mu    sync.Mutex
 	items map[string]Anchor
 }
 
-// NewAnchorStore returns an empty store.
 func NewAnchorStore() *AnchorStore {
 	return &AnchorStore{items: make(map[string]Anchor)}
 }
@@ -84,8 +63,6 @@ func anchorKey(kind Kind, value string) string {
 	return string(kind) + ":" + strings.TrimSpace(value)
 }
 
-// Upsert inserts or merges an anchor. On a key collision the richer/newer
-// fields win and the higher salience is kept.
 func (s *AnchorStore) Upsert(a Anchor) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -112,7 +89,6 @@ func (s *AnchorStore) Upsert(a Anchor) {
 	s.items[a.Key] = a
 }
 
-// Merge adds every anchor from other into this store (dedupe by Key).
 func (s *AnchorStore) Merge(other *AnchorStore) {
 	if other == nil {
 		return
@@ -128,7 +104,6 @@ func (s *AnchorStore) Merge(other *AnchorStore) {
 	}
 }
 
-// All returns a snapshot of every anchor.
 func (s *AnchorStore) All() []Anchor {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -139,25 +114,18 @@ func (s *AnchorStore) All() []Anchor {
 	return out
 }
 
-// Len returns the number of anchors.
 func (s *AnchorStore) Len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.items)
 }
 
-// anchorHeader marks the start of the protected-anchor block inside a context
-// message. ParseAnchorsFromText relies on this exact string.
 const anchorHeader = "## Persistent Anchors (protected, never compress)"
 
-// Render produces the compact text block injected into the context so the
-// model always sees the protected anchors. Returns "" when empty.
 func (s *AnchorStore) Render() string {
 	return renderAnchors(s.All())
 }
 
-// renderAnchors renders an explicit list of anchors (used by Render and by
-// CompactToBudget, which must size a candidate set without mutating the store).
 func renderAnchors(all []Anchor) string {
 	if len(all) == 0 {
 		return ""
@@ -177,9 +145,6 @@ func renderAnchors(all []Anchor) string {
 	return sb.String()
 }
 
-// anchorLine renders one anchor as its canonical "- [kind] value" list line.
-// It is also the text form used when an evicted anchor is downgraded into the
-// Rail 3 archive, so the kind tag survives into recall results.
 func anchorLine(a Anchor) string {
 	switch a.Kind {
 	case KindConstraint:
@@ -201,25 +166,14 @@ func anchorLine(a Anchor) string {
 		if a.Kind == "" {
 			return "- " + a.Value
 		}
-		// Tag unknown kinds too so any Kind round-trips through
-		// render -> ParseAnchorsFromText without being dropped.
 		return "- [" + string(a.Kind) + "] " + a.Value
 	}
 }
 
-// CompactToBudget drops the lowest-salience anchors until the rendered block
-// fits within maxTokens (approximate byte/4 estimate) and returns the evicted
-// anchors so the caller can downgrade them into the Rail 3 archive instead of
-// losing them outright. Anchors are only trimmed as a last resort; the
-// critical ones (constraints, goals) survive longest because they carry the
-// highest salience. If even the single most important anchor cannot fit, it
-// is still kept so Rail 0 is never emptied of something critical.
 func (s *AnchorStore) CompactToBudget(maxTokens int) []Anchor {
 	if maxTokens <= 0 {
 		return nil
 	}
-	// Hold the lock for the whole compact cycle so a concurrent Upsert cannot
-	// land between the snapshot and the rebuild and be silently overwritten.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	all := make([]Anchor, 0, len(s.items))
@@ -243,7 +197,6 @@ func (s *AnchorStore) CompactToBudget(maxTokens int) []Anchor {
 			continue
 		}
 		if len(kept) == 0 {
-			// The most important anchor alone exceeds the budget; keep it.
 			kept = []Anchor{a}
 		}
 		break
@@ -265,12 +218,10 @@ func (s *AnchorStore) CompactToBudget(maxTokens int) []Anchor {
 	return evicted
 }
 
-// ToJSON serializes the store for external persistence.
 func (s *AnchorStore) ToJSON() ([]byte, error) {
 	return json.Marshal(s.All())
 }
 
-// FromJSON loads anchors previously produced by ToJSON.
 func (s *AnchorStore) FromJSON(data []byte) error {
 	var list []Anchor
 	if err := json.Unmarshal(data, &list); err != nil {
@@ -287,9 +238,6 @@ var (
 	reAnchorWhy  = regexp.MustCompile(` \(why: (.+)\)$`)
 )
 
-// ParseAnchorsFromText extracts a previously rendered anchor block back into a
-// store. Used on session resume to repopulate Rail 0 from the persisted
-// summary message. Returns an empty store when no block is present.
 func ParseAnchorsFromText(text string) *AnchorStore {
 	store := NewAnchorStore()
 	idx := strings.Index(text, anchorHeader)
@@ -311,8 +259,6 @@ func ParseAnchorsFromText(text string) *AnchorStore {
 		}
 		kind := Kind(m[1])
 		if kind == "open" {
-			// anchorLine renders KindOpenState as "[open]"; map it back so
-			// the kind (and its salience) survives repeated compressions.
 			kind = KindOpenState
 		}
 		val := m[2]
@@ -326,12 +272,6 @@ func ParseAnchorsFromText(text string) *AnchorStore {
 	return store
 }
 
-// StripAnchorBlock removes a previously rendered anchor block — including the
-// surrounding "---" fences added when the block was pinned onto a summary
-// message — from text, returning the remaining content. The parsed anchors
-// live in the AnchorStore and are re-rendered onto the next summary, so the
-// stale in-text copy must not be carried forward or archived twice. Text
-// without a block is returned unchanged.
 func StripAnchorBlock(text string) string {
 	idx := strings.Index(text, anchorHeader)
 	if idx < 0 {

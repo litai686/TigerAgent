@@ -75,7 +75,6 @@ func extractEntities(s string) []string {
 			ents = append(ents, t)
 		}
 	}
-	// File paths and their segments.
 	for _, p := range rePath.FindAllString(s, -1) {
 		add(p)
 		for _, seg := range strings.FieldsFunc(p, func(r rune) bool {
@@ -86,15 +85,12 @@ func extractEntities(s string) []string {
 			}
 		}
 	}
-	// UUIDs / error ids.
 	for _, id := range reID.FindAllString(s, -1) {
 		add(id)
 	}
-	// Versions (22.22.2, 1.2.3).
 	for _, v := range reVersion.FindAllString(s, -1) {
 		add(v)
 	}
-	// Identifiers -> code-like ones expanded into subwords.
 	for _, id := range reIdent.FindAllString(s, -1) {
 		if !isCodeLike(id) {
 			continue
@@ -109,13 +105,6 @@ func extractEntities(s string) []string {
 	return ents
 }
 
-// isCodeLike reports whether an identifier carries enough signal to be worth
-// promoting to the entity index. Plain lowercase English words ("user",
-// "timeout", "coordinator") are deliberately NOT code-like — they stay in the
-// n-gram signal where they belong. Code-like means: contains a digit
-// (v2.3.4, item9), is camelCase/PascalCase (buildAgent, AuthMiddleware), or is
-// an ALL_CAPS constant (ERR_TIMEOUT, UUID). These are exactly the high-signal
-// symbols that should outrank incidental word overlap.
 func isCodeLike(id string) bool {
 	if len(id) < 3 {
 		return false
@@ -136,18 +125,14 @@ func isCodeLike(id string) bool {
 		return true
 	}
 	if hasUpper && hasLower {
-		return true // camelCase / PascalCase
+		return true
 	}
 	if hasUpper && len(id) >= 4 {
-		return true // ALL_CAPS constant
+		return true
 	}
 	return false
 }
 
-// splitIdentifier breaks an identifier into its constituent words on case and
-// letter/digit boundaries, e.g. "buildAgent" -> ["build","agent"],
-// "AuthMiddleware" -> ["Auth","Middleware"]. The returned words are kept
-// verbatim (callers lowercase them).
 func splitIdentifier(s string) []string {
 	var parts []string
 	var cur []rune
@@ -168,9 +153,6 @@ func splitIdentifier(s string) []string {
 			pl := unicode.IsLower(prev)
 			cu := unicode.IsUpper(r)
 			diffKind := unicode.IsLetter(prev) != unicode.IsLetter(r)
-			// Split on a lower->upper boundary (camelCase: build|Agent) and on
-			// letter/digit kind changes, but NOT on upper->lower (that would
-			// wrongly chop "Trace|ID" into "T|race|ID").
 			if diffKind || (pl && cu) {
 				flush()
 			}
@@ -273,9 +255,6 @@ func (ix *EntityNgramIndex) idf(t string) float64 {
 	return math.Log(1 + float64(len(ix.docs))/float64(df))
 }
 
-// scoreDoc combines the entity and n-gram contributions for a query against a
-// single document. Entity hits are weighted entityWeight times higher than
-// n-gram hits, so a symbol/path match dominates incidental word overlap.
 func (ix *EntityNgramIndex) scoreDoc(d entityDoc, qEnt, qNg []string) float64 {
 	var s float64
 	for _, t := range qNg {
@@ -320,13 +299,10 @@ func (ix *EntityNgramIndex) ranked(sessionID, query string, n int) []RankedEntry
 	return out
 }
 
-// RankedSearch returns entity-weighted BM25-lite scored entries for query,
-// capped at n, for RRF fusion with the other retrievers.
 func (ix *EntityNgramIndex) RankedSearch(sessionID, query string, n int) []RankedEntry {
 	return ix.ranked(sessionID, query, n)
 }
 
-// Search returns the top-k entries for query within sessionID.
 func (ix *EntityNgramIndex) Search(sessionID, query string, k int) []Entry {
 	r := ix.ranked(sessionID, query, k)
 	out := make([]Entry, len(r))

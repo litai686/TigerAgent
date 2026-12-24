@@ -63,9 +63,6 @@ func (c *blockingCoordinator) Model() agent.Model                               
 func (c *blockingCoordinator) UpdateModels(context.Context) error                { return nil }
 func (c *blockingCoordinator) GenerateTitle(context.Context, string, string)     {}
 
-// insertAgentWorkspace installs a synthetic workspace with the given
-// coordinator (or none) and a workspace run context, mirroring the
-// fields CreateWorkspace initializes.
 func insertAgentWorkspace(t *testing.T, b *Backend, coord agent.Coordinator) *Workspace {
 	t.Helper()
 	ws := &Workspace{
@@ -91,10 +88,6 @@ func TestSendMessage_WorkspaceNotFound(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceNotFound)
 }
 
-// TestInitAgent_ReusesExistingCoordinator pins the idempotency guard: the
-// desktop calls /agent/init on every page mount and again from the send retry
-// path, and a rebuild there would construct a second coordinator (rail3.db
-// handle + task sub-agent) for the same workspace.
 func TestInitAgent_ReusesExistingCoordinator(t *testing.T) {
 	t.Parallel()
 	b, _ := newTestBackend(t)
@@ -144,10 +137,6 @@ func TestSendMessage_WorkspaceClosing(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceClosing)
 }
 
-// TestSendMessage_SuccessIncrementsRunWG asserts the happy path returns
-// nil synchronously and dispatches a tracked goroutine: while
-// RunAccepted blocks, runWG.Wait must not complete (the ticket is
-// outstanding); after release it drains.
 func TestSendMessage_SuccessIncrementsRunWG(t *testing.T) {
 	t.Parallel()
 	b, _ := newTestBackend(t)

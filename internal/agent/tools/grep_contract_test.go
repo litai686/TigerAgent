@@ -179,7 +179,6 @@ func TestGrepToolSortByPath(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	// Create in reverse order so mtime sorting would disagree with path sort.
 	writeTestFile(t, dir, "z.txt", "needle\n")
 	writeTestFile(t, dir, "a.txt", "needle\n")
 
@@ -205,9 +204,6 @@ func TestGrepToolRejectsInvalidOptions(t *testing.T) {
 	require.Contains(t, runGrepTool(t, tool, GrepParams{Pattern: "needle", FileTypes: []string{"cobol"}}).Content, "unknown file_types")
 }
 
-// TestGrepToolFallsBackOnUnknownPreview locks the fix for previews borrowed from
-// other grep tools ("content"): a presentation-only flag must never fail the
-// whole search or feed the consecutive-failure breaker.
 func TestGrepToolFallsBackOnUnknownPreview(t *testing.T) {
 	t.Parallel()
 
@@ -261,9 +257,6 @@ func TestGrepToolContextSchemaBounds(t *testing.T) {
 	require.Equal(t, float64(10), contextParam["maximum"])
 }
 
-// TestGrepToolAdvertisesEnums keeps the allowed values machine-readable in the
-// wire schema: with only prose descriptions, models guess values like
-// preview="content" and burn a step.
 func TestGrepToolAdvertisesEnums(t *testing.T) {
 	t.Parallel()
 

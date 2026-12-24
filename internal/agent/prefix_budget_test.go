@@ -2,23 +2,40 @@ package agent
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/tigerAgent/tigerAgent/internal/agent/prompt"
 	"github.com/tigerAgent/tigerAgent/internal/config"
 	"github.com/tigerAgent/tigerAgent/internal/skills"
 )
+
+func isolateDefaultConfig(t *testing.T, workingDir string) {
+	t.Helper()
+	root := t.TempDir()
+	for _, name := range []string{"config", "data", "skills", "logs", "cache"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, name), 0o755))
+	}
+	t.Setenv("TIGERAGENT_GLOBAL_CONFIG", filepath.Join(root, "config"))
+	t.Setenv("TIGERAGENT_GLOBAL_DATA", filepath.Join(root, "data"))
+	t.Setenv("TIGERAGENT_SKILLS_DIR", filepath.Join(root, "skills"))
+	t.Setenv("TIGERAGENT_CACHE_DIR", filepath.Join(root, "cache"))
+	parent, err := filepath.Abs(filepath.Dir(workingDir))
+	require.NoError(t, err)
+	t.Setenv("GIT_CEILING_DIRECTORIES", parent)
+}
 
 // prefixTestCatalogue assembles the REAL coder tool catalogue through the
 // production builder (coordinator.buildTools) and the REAL system prompt
 // through the production prompt builder, for a default config. Nothing is
 // hand-maintained here on purpose: a test that lists tools itself goes stale
 // the moment a tool is added, which is exactly the drift the budget guards.
-func prefixTestCatalogue(t *testing.T) (sysPrompt string, coderCfg config.Agent, coord *coordinator) {
+func prefixBaselineCatalogue(t *testing.T) (sysPrompt string, coderCfg config.Agent, coord *coordinator) {
 	t.Helper()
 
 	env := testEnv(t)
+	isolateDefaultConfig(t, env.workingDir)
 	cfg, err := config.Init(env.workingDir, "", false)
 	require.NoError(t, err)
 
@@ -58,32 +75,19 @@ func prefixTestCatalogue(t *testing.T) (sysPrompt string, coderCfg config.Agent,
 		skillTracker: skills.NewTracker(activeSkills),
 	}
 
-	p, err := coderPrompt(prompt.WithWorkingDir(env.workingDir))
+	p, err := coderPrompt()
 	require.NoError(t, err)
-	sysPrompt, err = p.Build(context.Background(), providerID, modelID, cfg)
+	sysPrompt, err = p.BuildBaseline()
 	require.NoError(t, err)
 
 	return sysPrompt, cfg.Config().Agents[config.AgentCoder], coord
 }
 
-// TestPrefixBudget is the deterministic guard against silent prefix growth.
-//
-// Every wire request carries the system prompt plus the whole tool catalogue,
-// whether or not a single tool is used: the cost is charged on every step of
-// every turn and is deducted from the context budget before any conversation
-// history fits. That text has drifted up before (the bash description once
-// carried a 5.2k-char commit/PR playbook that now lives in the git-commit
-// skill), and nothing in a normal test run notices a few hundred wasted
-// characters per tool. This test measures the shipped catalogue and prompt,
-// so a re-added playbook fails here instead of shrinking the work window on a
-// user's machine.
 func TestPrefixBudget(t *testing.T) {
-	sysPrompt, coderCfg, coord := prefixTestCatalogue(t)
+	sysPrompt, coderCfg, coord := prefixBaselineCatalogue(t)
 
 	agentTools, err := coord.buildTools(context.Background(), coderCfg, false)
 	require.NoError(t, err)
-	// The delegated tools build their sub-agents asynchronously; wait so the
-	// temp trees are done with before the test cleans up.
 	require.NoError(t, coord.readyWg.Wait())
 	t.Cleanup(coord.Close)
 
@@ -91,17 +95,17 @@ func TestPrefixBudget(t *testing.T) {
 	sysTokens := approxTokenCount(sysPrompt)
 	toolTokens := toolSchemaTokens(llmTools)
 
-	t.Logf("prefix: sys=%d tool=%d total=%d over %d tools", sysTokens, toolTokens,
+	t.Logf("prefix baseline: sys=%d tool=%d total=%d over %d tools", sysTokens, toolTokens,
 		sysTokens+toolTokens, len(llmTools))
 
 	require.LessOrEqual(t, sysTokens+toolTokens, int64(prefixBudgetTokens),
-		"fixed prefix (system prompt + tool schemas) over budget: move workflows into skills instead of into descriptions")
+		"shipped default prefix (template + builtin skills + default tool catalogue) over budget: move workflows into skills instead of into descriptions")
 	require.LessOrEqual(t, len(llmTools), maxToolCatalogueSize,
-		"tool catalogue grew past the budget's assumptions")
+		"default tool catalogue grew past the budget's assumptions")
 
 	for _, tool := range llmTools {
 		toolTokens := approxTokenCount(tool.Description + string(tool.InputSchema))
 		require.LessOrEqual(t, toolTokens, int64(maxToolPrefixTokens),
-			"tool %q costs %d tokens; a description that big is a playbook - move it into a skill", tool.Name, toolTokens)
+			"default tool %q costs %d tokens; a description that big is a playbook - move it into a skill", tool.Name, toolTokens)
 	}
 }

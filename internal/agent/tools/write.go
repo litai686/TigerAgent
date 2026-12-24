@@ -24,11 +24,9 @@ import (
 var writeDescription string
 
 type WriteParams struct {
-	FilePath string `json:"file_path" description:"Path"`
-	Content  string `json:"content" description:"Content"`
-	// Overwrite authorises replacing a file view cannot show in full. It is
-	// ignored for files view can render completely.
-	Overwrite bool `json:"overwrite,omitempty" description:"Only for files view cannot show in full."`
+	FilePath  string `json:"file_path" description:"Path"`
+	Content   string `json:"content" description:"Content"`
+	Overwrite bool   `json:"overwrite,omitempty" description:"Only for files view cannot show in full."`
 }
 
 type WritePermissionsParams struct {
@@ -66,16 +64,9 @@ func NewWriteTool(
 			}
 
 			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
-			// Serialize the read-check-write sequence against other sessions
-			// writing the same file (parallel sessions / sub-agents): the mtime
-			// guard below is only meaningful if no sibling session can write
-			// between our check and our write. See filelock.go.
 			unlockFileWrite := lockFileWrite(filePath)
 			defer unlockFileWrite()
 
-			// Captured before this session's own write replaces the tracker mark
-			// (see filetracker.RecordWrite below): soft heads-up when a sibling
-			// session in the same working directory just wrote this file.
 			parallelNote := parallelWriteNote(filetracker, sessionID, filePath)
 
 			fileInfo, err := os.Stat(filePath)
@@ -89,18 +80,11 @@ func NewWriteTool(
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s already contains the exact content. No changes made.", filePath)), nil
 				}
 
-				// write replaces the whole file, so there is no anchor to verify
-				// against. The guard's evidence is what the model has actually
-				// seen: the coverage recorded by view/edit/write (full read plus
-				// content hash), or the same bytes injected as project context in
-				// the system prompt. See guardWrite.
 				if readErr == nil {
 					if rejection, rejected := guardWrite(ctx, filetracker, sessionID, filePath, workingDir, fileInfo, currentBytes, params.Overwrite, injectedHash); rejected {
 						return rejection, nil
 					}
 				} else {
-					// The current bytes could not be read, so nothing can be
-					// verified: keep the previous read-record + mtime behaviour.
 					lastRead := filetracker.LastReadTime(ctx, sessionID, filePath)
 					if lastRead.IsZero() {
 						return mustReadWriteRejection(ctx, filetracker, sessionID, filePath, workingDir, ""), nil
@@ -210,22 +194,6 @@ func NewWriteTool(
 	)
 }
 
-// guardWrite is the write-tool half of the read guard. write replaces the
-// whole file, so there is no anchor to verify; what makes an overwrite safe is
-// the evidence that the model has seen the bytes it is replacing:
-//
-//   - the session read the whole file and the content hash still matches what
-//     was recorded (a full view, or the tool's own previous write);
-//   - or the same bytes are injected as project context in the system prompt
-//     (prompt.processFile reads those files in full);
-//   - or the file cannot be shown in full at all and the caller passed the
-//     explicit overwrite flag (the only escape hatch for such files);
-//   - or no coverage exists at all (server restart, a read recorded by a tool
-//     that predates coverage) and the old read-record + mtime rule passes.
-//
-// A partial read of a file view can render completely is refused: replacing
-// the whole file would discard content the model never saw. It reports
-// rejected = true with the response to return.
 func guardWrite(
 	ctx context.Context,
 	ft filetracker.Service,
@@ -248,16 +216,10 @@ func guardWrite(
 	coverage, hasCoverage := ft.ReadCoverage(ctx, sessionID, path)
 	lastRead := ft.LastReadTime(ctx, sessionID, path)
 
-	// Bytes that are still exactly what the session read cannot be lost to the
-	// overwrite, no matter what the clock says.
 	if hasCoverage && coverage.Full && coverage.Hash == hash {
 		return fantasy.ToolResponse{}, false
 	}
 
-	// Some files cannot be rendered in full (a section over MaxViewSize, a line
-	// over MaxLineLength), so demanding full coverage would dead-end the tool.
-	// Replacing one is allowed only on an explicit overwrite: the caller states
-	// it means a whole-file replacement; a partial view alone is not enough.
 	if !viewableInFull(info, currentBytes) {
 		if overwrite {
 			ft.RecordRead(ctx, sessionID, path)
@@ -270,8 +232,6 @@ func guardWrite(
 		if !coverage.Full {
 			return partialCoverageWriteRejection(ctx, ft, sessionID, path, workingDir, current, hash), true
 		}
-		// Full coverage, bytes changed since: treat it as stale even when the
-		// mtime did not move. The hash is the evidence; mtime was the guess.
 		stale := detectStaleRead(info, lastRead)
 		if !stale.changed {
 			wroteAt := time.Time{}
@@ -295,8 +255,6 @@ func guardWrite(
 	return fantasy.ToolResponse{}, false
 }
 
-// viewableInFull reports whether view can render the whole file: its sections
-// fit MaxViewSize and no line exceeds MaxLineLength.
 func viewableInFull(info os.FileInfo, content []byte) bool {
 	if info != nil && info.Size() > MaxViewSize {
 		return false
@@ -304,9 +262,6 @@ func viewableInFull(info os.FileInfo, content []byte) bool {
 	return !hasOverlongLine(content)
 }
 
-// unviewableWriteRejection refuses an overwrite of a file view cannot show in
-// full. The model has no way to read every byte, so the only correct recovery
-// is an explicit overwrite confirmation (or surgical edits).
 func unviewableWriteRejection(path string) fantasy.ToolResponse {
 	return fantasy.NewTextErrorResponse(fmt.Sprintf(
 		"%sfile %s cannot be shown in full by view (larger than %d KB, or a line exceeds %d characters), so its current content cannot be fully verified; write replaces the whole file and there is no old_string to verify, so the write was NOT applied. If a whole-file replacement is intended, call write again with overwrite=true; otherwise inspect the regions you need with view (offset/limit) and use edit or multiedit.",
@@ -314,10 +269,6 @@ func unviewableWriteRejection(path string) fantasy.ToolResponse {
 	))
 }
 
-// recordQuotedCoverage mirrors readGuardRejection's contract: when a refusal
-// quotes the complete current file, the model has now seen every byte, so the
-// retry must not be refused by the same check again. Outside the working
-// directory the bytes are withheld and nothing is recorded, exactly as there.
 func recordQuotedCoverage(ctx context.Context, ft filetracker.Service, sessionID, path, workingDir, content, hash string) {
 	if content == "" || hash == "" || !mayQuoteContent(path, workingDir) {
 		return
@@ -328,10 +279,6 @@ func recordQuotedCoverage(ctx context.Context, ft filetracker.Service, sessionID
 	ft.RecordReadCoverage(ctx, sessionID, path, hash, true)
 }
 
-// partialCoverageWriteRejection refuses an overwrite after a read that covered
-// only part of the file. A small file is quoted in full and recorded as
-// covered so the retry lands; a larger one gets the exact view call that would
-// cover it.
 func partialCoverageWriteRejection(ctx context.Context, ft filetracker.Service, sessionID, path, workingDir, content, hash string) fantasy.ToolResponse {
 	lead := fmt.Sprintf(
 		"%sfile %s: this session has viewed only part of it, so its current content is not fully verified; write replaces the whole file and there is no old_string to verify, so the write was NOT applied.",

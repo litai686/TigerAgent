@@ -31,7 +31,6 @@ func TestClassifyTurnErrorJobWaitGuard(t *testing.T) {
 }
 
 func TestClassifyTurnErrorProviderUnavailable(t *testing.T) {
-	// Unrelated failures must keep the existing provider classification.
 	reason, e := classifyTurnError(errors.New("dial tcp: connection refused"))
 	require.Equal(t, "provider_error", reason)
 	require.Equal(t, "provider_unavailable", e.Code)
@@ -40,7 +39,6 @@ func TestClassifyTurnErrorProviderUnavailable(t *testing.T) {
 func TestTurnEndAttrsUseLoopStats(t *testing.T) {
 	tr := admlog.Trace{Turn: "t_test_turn_end_attrs"}
 	addTurnLoopStats(tr, 3, 120, 2)
-	// A compaction resume runs another loop segment under the same turn id.
 	addTurnLoopStats(tr, 2, 80, 1)
 
 	attrs := turnEndAttrs(tr)
@@ -48,10 +46,26 @@ func TestTurnEndAttrsUseLoopStats(t *testing.T) {
 	require.Equal(t, 200, attrs["text_bytes"])
 	require.Equal(t, 3, attrs["tool_calls"])
 
-	// Counters are consumed once; a second read falls back to the trace step.
 	tr.Step = 4
 	attrs = turnEndAttrs(tr)
 	require.Equal(t, 4, attrs["steps"])
 	require.Equal(t, 0, attrs["text_bytes"])
 	require.Equal(t, 0, attrs["tool_calls"])
+}
+
+func TestTurnTraceChildSessionGetsOwnTurn(t *testing.T) {
+	parent := admlog.Trace{WS: "ws-1", Session: "parent-session", Run: "run-1", Turn: "t_parent"}
+	ctx := admlog.WithTrace(t.Context(), parent)
+
+	child := turnTrace(ctx, SessionAgentCall{SessionID: "child-session", RunID: "run-1"})
+	require.Equal(t, "child-session", child.Session)
+	require.Equal(t, "run-1", child.Run)
+	require.Equal(t, "t_parent", child.ParentTurn)
+	require.NotEmpty(t, child.Turn)
+	require.NotEqual(t, "t_parent", child.Turn)
+
+	same := turnTrace(ctx, SessionAgentCall{SessionID: "parent-session", RunID: "run-1"})
+	require.Equal(t, "parent-session", same.Session)
+	require.Equal(t, "t_parent", same.Turn)
+	require.Empty(t, same.ParentTurn)
 }

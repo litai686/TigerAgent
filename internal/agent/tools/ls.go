@@ -83,7 +83,6 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 
 			searchPath = filepathext.SmartJoin(workingDir, searchPath)
 
-			// Check if directory is outside working directory and request permission if needed
 			absWorkingDir, err := filepath.Abs(workingDir)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error resolving working directory: %v", err)), nil
@@ -96,7 +95,6 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 
 			relPath, err := filepath.Rel(absWorkingDir, absSearchPath)
 			if err != nil || strings.HasPrefix(relPath, "..") {
-				// Directory is outside working directory, request permission
 				sessionID := GetSessionFromContext(ctx)
 				if sessionID == "" {
 					return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for accessing directories outside working directory")
@@ -172,10 +170,6 @@ func createFileTree(sortedPaths []string, rootPath string) []*TreeNode {
 	root := []*TreeNode{}
 	pathMap := make(map[string]*TreeNode)
 
-	// fastwalk yields slash-form paths even on Windows, while the supplied
-	// rootPath may use the OS-native separator. Normalize both so the prefix
-	// trim and the path split behave identically across platforms; otherwise
-	// the tree collapses into a single flat node on Windows.
 	rootPath = filepath.ToSlash(rootPath)
 	if rootPath != "" && !strings.HasSuffix(rootPath, "/") {
 		rootPath += "/"

@@ -11,7 +11,6 @@ type Env interface {
 
 type osEnv struct{}
 
-// Get implements Env.
 func (o *osEnv) Get(key string) string {
 	return os.Getenv(key)
 }
@@ -28,7 +27,6 @@ type mapEnv struct {
 	m map[string]string
 }
 
-// Get implements Env.
 func (m *mapEnv) Get(key string) string {
 	if value, ok := m.m[key]; ok {
 		return value
@@ -36,7 +34,6 @@ func (m *mapEnv) Get(key string) string {
 	return ""
 }
 
-// Env implements Env.
 func (m *mapEnv) Env() []string {
 	env := make([]string, 0, len(m.m))
 	for k, v := range m.m {

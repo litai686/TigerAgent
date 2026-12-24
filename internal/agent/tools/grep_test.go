@@ -13,7 +13,6 @@ import (
 func TestRegexCache(t *testing.T) {
 	cache := newRegexCache()
 
-	// Test basic caching
 	pattern := "test.*pattern"
 	regex1, err := cache.get(pattern)
 	if err != nil {
@@ -25,22 +24,18 @@ func TestRegexCache(t *testing.T) {
 		t.Fatalf("Failed to get cached regex: %v", err)
 	}
 
-	// Should be the same instance (cached)
 	if regex1 != regex2 {
 		t.Error("Expected cached regex to be the same instance")
 	}
 
-	// Test that it actually works
 	if !regex1.MatchString("test123pattern") {
 		t.Error("Regex should match test string")
 	}
 }
 
 func TestGlobToRegexCaching(t *testing.T) {
-	// Test that globToRegex uses pre-compiled regex
 	pattern1 := globToRegex("*.{js,ts}")
 
-	// Should not panic and should work correctly
 	regex1, err := regexp.Compile(pattern1)
 	if err != nil {
 		t.Fatalf("Failed to compile glob regex: %v", err)
@@ -61,7 +56,6 @@ func TestGrepWithIgnoreFiles(t *testing.T) {
 	t.Parallel()
 	tempDir := t.TempDir()
 
-	// Create test files
 	testFiles := map[string]string{
 		"file1.txt":           "hello world",
 		"file2.txt":           "hello world",
@@ -176,7 +170,6 @@ func TestSearchImplementations(t *testing.T) {
 	}
 }
 
-// Benchmark to show performance improvement
 func BenchmarkRegexCacheVsCompile(b *testing.B) {
 	cache := newRegexCache()
 	pattern := "test.*pattern.*[0-9]+"
@@ -395,7 +388,6 @@ func TestIsTextFile(t *testing.T) {
 func TestColumnMatch(t *testing.T) {
 	t.Parallel()
 
-	// Test both implementations
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
 		"regex": searchFilesWithRegex,
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {

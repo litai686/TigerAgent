@@ -65,12 +65,10 @@ var commonIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
 		"*.dll",
 		"*.exe",
 
-		// Logs and temporary files (wildcards)
 		"*.log",
 		"*.tmp",
 		"*.temp",
 
-		// Language-specific (wildcards and non-fastIgnoreDirs)
 		"*.pyc",
 		"*.pyo",
 		"vendor",
@@ -82,8 +80,6 @@ var commonIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
 	return parsePatterns(patterns, nil)
 })
 
-// gitGlobalIgnorePatterns returns patterns from git's global excludes file
-// (core.excludesFile), following git's config resolution order.
 var gitGlobalIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
 	cfg, err := gitconfig.LoadConfig(gitconfig.GlobalScope)
 	if err != nil {
@@ -123,8 +119,6 @@ var tigerAgentGlobalIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
 	return parsePatterns(lines, nil)
 })
 
-// parsePatterns parses gitignore pattern strings into Pattern objects.
-// domain is the path components where the patterns are defined (nil for global).
 func parsePatterns(lines []string, domain []string) []gitignore.Pattern {
 	var patterns []gitignore.Pattern
 	for _, line := range lines {
@@ -155,7 +149,6 @@ func NewDirectoryLister(rootPath string) *directoryLister {
 	}
 }
 
-// pathToComponents splits a path into its components for gitignore matching.
 func pathToComponents(path string) []string {
 	path = filepath.ToSlash(path)
 	if path == "" || path == "." {
@@ -221,17 +214,13 @@ func (dl *directoryLister) getCombinedMatcher(dir string) gitignore.Matcher {
 	})
 }
 
-// shouldIgnore checks if a path should be ignored based on gitignore rules.
-// This uses a combined matcher that includes all ancestor patterns for O(1) matching.
 func (dl *directoryLister) shouldIgnore(path string, ignorePatterns []string, isDir bool) bool {
 	base := filepath.Base(path)
 
-	// Fast path: O(1) lookup for commonly ignored directories.
 	if isDir && fastIgnoreDirs[base] {
 		return true
 	}
 
-	// Check explicit ignore patterns.
 	if len(ignorePatterns) > 0 {
 		for _, pattern := range ignorePatterns {
 			if matched, err := filepath.Match(pattern, base); err == nil && matched {
@@ -240,7 +229,6 @@ func (dl *directoryLister) shouldIgnore(path string, ignorePatterns []string, is
 		}
 	}
 
-	// Don't apply gitignore rules to the root directory itself.
 	if path == dl.rootPath {
 		return false
 	}
@@ -255,7 +243,6 @@ func (dl *directoryLister) shouldIgnore(path string, ignorePatterns []string, is
 		return false
 	}
 
-	// Get the combined matcher for the parent directory.
 	parentDir := filepath.Dir(path)
 	matcher := dl.getCombinedMatcher(parentDir)
 
@@ -267,13 +254,7 @@ func (dl *directoryLister) shouldIgnore(path string, ignorePatterns []string, is
 	return false
 }
 
-// ListDirectory lists files and directories in the specified path.
 func ListDirectory(initialPath string, ignorePatterns []string, depth, limit int) ([]string, bool, error) {
-	// fastwalk is configured with DefaultToSlash, so walked paths arrive in
-	// forward-slash form even on Windows. Normalize the root once so the
-	// path != initialPath guard (which skips the root itself) compares
-	// against the same representation; otherwise the root directory would be
-	// listed as an extra entry on Windows.
 	initialPath = filepath.ToSlash(initialPath)
 	found := csync.NewSlice[string]()
 	dl := NewDirectoryLister(initialPath)
@@ -289,7 +270,7 @@ func ListDirectory(initialPath string, ignorePatterns []string, depth, limit int
 
 	err := fastwalk.Walk(&conf, initialPath, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil // Skip files we don't have permission to access
+			return nil
 		}
 
 		isDir := d.IsDir()

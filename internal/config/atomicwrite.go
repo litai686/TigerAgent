@@ -5,9 +5,6 @@ import (
 	"path/filepath"
 )
 
-// atomicWriteFile writes data to a file atomically by writing to a unique
-// temporary file in the same directory and renaming it into place. This
-// prevents concurrent readers from observing a partially-written file.
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	path = filepath.Clean(path)
 	dir := filepath.Dir(path)

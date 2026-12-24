@@ -27,8 +27,6 @@ func TestSummarizeSkipsWithinCooldownReturnsSentinel(t *testing.T) {
 	require.ErrorIs(t, err, errSummarizeSkipped)
 }
 
-// TestWaitSummarizeCooldownElapsed verifies the wait returns immediately once
-// the window has passed, so a retry can run a real compaction.
 func TestWaitSummarizeCooldownElapsed(t *testing.T) {
 	sa := &sessionAgent{lastSummarizeAt: map[string]time.Time{
 		"s": time.Now().Add(-summarizeCooldown - time.Second),
@@ -36,8 +34,6 @@ func TestWaitSummarizeCooldownElapsed(t *testing.T) {
 	require.NoError(t, sa.waitSummarizeCooldown(context.Background(), "s"))
 }
 
-// TestWaitSummarizeCooldownHonorsCancel keeps a cancelled turn from sleeping
-// through the cooldown before it stops.
 func TestWaitSummarizeCooldownHonorsCancel(t *testing.T) {
 	sa := &sessionAgent{lastSummarizeAt: map[string]time.Time{"s": time.Now()}}
 	ctx, cancel := context.WithCancel(context.Background())

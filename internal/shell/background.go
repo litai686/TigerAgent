@@ -13,47 +13,17 @@ import (
 )
 
 const (
-	// MaxBackgroundJobs is the maximum number of concurrently running background
-	// jobs allowed. Only jobs that are still executing count against this limit:
-	// completed jobs move to a separate finished store and stay readable through
-	// job_output without blocking new work. Counting finished jobs here used to
-	// turn the limit into "jobs created in the last 8 hours", which starved every
-	// session once parallel sessions had accumulated 50 background shells.
-	MaxBackgroundJobs = 50
-	// CompletedJobRetentionMinutes is how long to keep completed jobs before
-	// auto-cleanup (8 hours)
+	MaxBackgroundJobs            = 50
 	CompletedJobRetentionMinutes = 8 * 60
-	// MaxFinishedJobs bounds how many completed jobs are retained for job_output
-	// lookups. Finished jobs no longer consume MaxBackgroundJobs slots, so this
-	// cap only exists to bound output memory.
-	MaxFinishedJobs = 128
-	// MaxBackgroundOutputBytes caps how much stdout/stderr is retained per job.
-	// Only the tail is kept; long-running servers would otherwise grow their
-	// buffers without bound.
-	MaxBackgroundOutputBytes = 1 << 20
-	// bgShellKillTimeout is the maximum time to wait for a background shell
-	// to exit after its context is cancelled. If the shell doesn't exit
-	// within this period, Kill returns anyway — the shell is already removed
-	// from the manager and its context is cancelled, so it cannot be tracked
-	// or waited on further. This prevents indefinite hangs when a child
-	// process holds pipe handles open after the parent is killed (common on
-	// Windows).
-	bgShellKillTimeout = 10 * time.Second
+	MaxFinishedJobs              = 128
+	MaxBackgroundOutputBytes     = 1 << 20
+	bgShellKillTimeout           = 10 * time.Second
 )
 
 const truncatedOutputNotice = "[earlier output truncated; showing the tail]\n"
 
-// syncBufferInitialCapacity is the first allocation of a background job's
-// output buffer. Buffers grow on demand up to their limit so a one-line
-// command does not reserve the full MaxBackgroundOutputBytes per stream.
 const syncBufferInitialCapacity = 64 << 10
 
-// syncBuffer is a thread-safe, growable ring buffer that keeps at most
-// `limit` bytes. Once the limit is exceeded the oldest bytes are dropped and a
-// truncated flag is set so readers know the output is incomplete. A ring
-// avoids the O(n²) copying a bytes.Buffer would need to discard a prefix on
-// every write from a chatty long-running process, while lazy growth keeps
-// small commands cheap.
 type syncBuffer struct {
 	mu        sync.RWMutex
 	buf       []byte
@@ -105,9 +75,6 @@ func (sb *syncBuffer) Write(p []byte) (n int, err error) {
 	return n, nil
 }
 
-// ensureCapacityLocked grows the ring to at least `need` bytes, doubling from
-// syncBufferInitialCapacity up to limit. Existing content is re-packed at the
-// start of the new slice.
 func (sb *syncBuffer) ensureCapacityLocked(need int) {
 	if need <= len(sb.buf) {
 		return
@@ -125,8 +92,6 @@ func (sb *syncBuffer) ensureCapacityLocked(need int) {
 	sb.head = 0
 }
 
-// dropOldestLocked discards the first `drop` bytes, advancing past UTF-8
-// continuation bytes so the retained tail starts on a rune boundary.
 func (sb *syncBuffer) dropOldestLocked(drop int) {
 	if drop <= 0 {
 		return
@@ -152,8 +117,6 @@ func (sb *syncBuffer) WriteString(s string) (n int, err error) {
 	return sb.Write([]byte(s))
 }
 
-// copyOutLocked writes the logical buffer content into dst in order and
-// returns the number of bytes copied.
 func (sb *syncBuffer) copyOutLocked(dst []byte) int {
 	if sb.size == 0 {
 		return 0
@@ -262,18 +225,10 @@ func (bs *BackgroundShell) RunningFor() time.Duration {
 	return 0
 }
 
-// BackgroundShellManager manages background shell instances. Running and
-// finished jobs are kept in separate maps: running jobs are bounded by
-// MaxBackgroundJobs, while finished jobs stay readable for job_output lookups
-// and are bounded by time (CompletedJobRetentionMinutes) and count
-// (MaxFinishedJobs).
 type BackgroundShellManager struct {
 	running  *csync.Map[string, *BackgroundShell]
 	finished *csync.Map[string, *BackgroundShell]
 
-	// mu serialises running→finished transitions with lookups so a job that
-	// just completed is never invisible to Get/Kill, and makes the
-	// MaxBackgroundJobs check-and-insert atomic across parallel tool calls.
 	mu sync.RWMutex
 }
 
@@ -283,8 +238,6 @@ var (
 	idCounter             atomic.Uint64
 )
 
-// newBackgroundShellManager creates a fresh BackgroundShellManager for tests
-// and the process-wide singleton.
 func newBackgroundShellManager() *BackgroundShellManager {
 	return &BackgroundShellManager{
 		running:  csync.NewMap[string, *BackgroundShell](),
@@ -292,15 +245,8 @@ func newBackgroundShellManager() *BackgroundShellManager {
 	}
 }
 
-// ownerContextKey carries the workspace ownership token through agent run
-// contexts. Tools resolve it to scope background job lookups and kills to
-// their workspace while quotas, LRU eviction and cleanup stay process-wide in
-// the singleton manager.
 type ownerContextKey struct{}
 
-// WithOwner returns a copy of ctx carrying ownerID. An empty owner leaves ctx
-// untouched so callers without workspace wiring keep the default scope and do
-// not erase an outer owner.
 func WithOwner(ctx context.Context, ownerID string) context.Context {
 	if ownerID == "" {
 		return ctx
@@ -308,8 +254,6 @@ func WithOwner(ctx context.Context, ownerID string) context.Context {
 	return context.WithValue(ctx, ownerContextKey{}, ownerID)
 }
 
-// OwnerFromContext returns the workspace ownership token attached to ctx, or
-// "" when none is attached (standalone tools, tests, legacy callers).
 func OwnerFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
@@ -320,10 +264,6 @@ func OwnerFromContext(ctx context.Context) string {
 	return ""
 }
 
-// GetBackgroundShellManager returns the process-wide singleton background
-// shell manager. Workspace isolation is enforced per job via OwnerID rather
-// than separate manager instances, so MaxBackgroundJobs, MaxFinishedJobs and
-// finished-history eviction keep bounding the whole server process.
 func GetBackgroundShellManager() *BackgroundShellManager {
 	backgroundManagerOnce.Do(func() {
 		backgroundManager = newBackgroundShellManager()
@@ -331,19 +271,11 @@ func GetBackgroundShellManager() *BackgroundShellManager {
 	return backgroundManager
 }
 
-// Start creates and starts a new background shell owned by the legacy
-// ownerless scope. Workspace-aware callers should use StartForOwner.
 func (m *BackgroundShellManager) Start(ctx context.Context, sessionID, workingDir string, blockFuncs []BlockFunc, command string, description string) (*BackgroundShell, error) {
 	return m.StartForOwner(ctx, "", sessionID, workingDir, blockFuncs, command, description)
 }
 
-// StartForOwner creates and starts a new background shell with the given
-// ownerID. sessionID records session ownership so session deletion can
-// terminate its jobs; ownerID scopes tool lookups and App.Shutdown cleanup.
-// The running-job limit is shared across every owner in this manager.
 func (m *BackgroundShellManager) StartForOwner(ctx context.Context, ownerID, sessionID, workingDir string, blockFuncs []BlockFunc, command string, description string) (*BackgroundShell, error) {
-	// Check the running-job limit. Finished jobs are readable through Get but
-	// do not occupy a slot.
 	m.mu.Lock()
 	if m.running.Len() >= MaxBackgroundJobs {
 		m.mu.Unlock()
@@ -385,18 +317,12 @@ func (m *BackgroundShellManager) StartForOwner(ctx context.Context, ownerID, ses
 
 		bgShell.exitErr = err
 		bgShell.completedAt.Store(time.Now().UnixMilli())
-		// Move the job out of the running set so its slot frees immediately.
-		// A job killed while it was still running was already taken and is not
-		// retained here.
 		m.moveToFinished(bgShell)
 	}()
 
 	return bgShell, nil
 }
 
-// moveToFinished transfers a completed job from the running set to the
-// finished history. It returns without retaining anything when another
-// goroutine (Kill/Remove) already took the job.
 func (m *BackgroundShellManager) moveToFinished(bs *BackgroundShell) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -407,9 +333,6 @@ func (m *BackgroundShellManager) moveToFinished(bs *BackgroundShell) {
 	m.evictFinishedOverflowLocked()
 }
 
-// jobLimitError explains which of the caller's jobs can be killed to free a
-// slot. It deliberately lists only the caller's session so one session cannot
-// learn about (or interfere with) another session's jobs.
 func (m *BackgroundShellManager) jobLimitError(sessionID string) error {
 	ids := m.runningIDsBySession(sessionID)
 	if len(ids) > 0 {
@@ -434,16 +357,12 @@ func (m *BackgroundShellManager) runningIDsBySession(sessionID string) []string 
 	return ids
 }
 
-// Get retrieves a background shell by ID regardless of owner, whether it is
-// still running or has already finished. Tools must use GetOwned.
 func (m *BackgroundShellManager) Get(id string) (*BackgroundShell, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.lookupLocked(id)
 }
 
-// GetOwned retrieves a background shell by ID only when it belongs to
-// ownerID. Empty ownerID addresses the legacy ownerless scope.
 func (m *BackgroundShellManager) GetOwned(id, ownerID string) (*BackgroundShell, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -461,9 +380,6 @@ func (m *BackgroundShellManager) lookupLocked(id string) (*BackgroundShell, bool
 	return m.finished.Get(id)
 }
 
-// Remove removes a background shell from the manager without terminating it.
-// This is useful when a shell has already completed and you just want to clean
-// up tracking.
 func (m *BackgroundShellManager) Remove(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -476,19 +392,10 @@ func (m *BackgroundShellManager) Remove(id string) error {
 	return fmt.Errorf("background shell not found: %s", id)
 }
 
-// Kill terminates a background shell by ID regardless of owner. Tools must
-// use KillOwned. It cancels the shell's context and waits up to
-// bgShellKillTimeout for the shell to exit. If the shell does not exit within
-// that period (e.g. a child process holds pipe handles open), Kill returns
-// without blocking further — the shell is already removed from the manager and
-// its context is cancelled, so it cannot be tracked or waited on further.
 func (m *BackgroundShellManager) Kill(id string) error {
 	return m.killScoped(id, "", false)
 }
 
-// KillOwned terminates a background shell only when it belongs to ownerID. A
-// job owned by another workspace is reported as not found so its existence is
-// not leaked across workspaces.
 func (m *BackgroundShellManager) KillOwned(id, ownerID string) error {
 	return m.killScoped(id, ownerID, true)
 }
@@ -506,9 +413,6 @@ func (m *BackgroundShellManager) killScoped(id, ownerID string, requireOwner boo
 		select {
 		case <-shell.done:
 		case <-time.After(bgShellKillTimeout):
-			// The shell didn't exit within the timeout. It's already removed
-			// from the manager and its context is cancelled, so we return
-			// without blocking indefinitely.
 		}
 		return nil
 	}
@@ -517,7 +421,6 @@ func (m *BackgroundShellManager) killScoped(id, ownerID string, requireOwner boo
 			m.mu.Unlock()
 			return fmt.Errorf("background shell not found: %s", id)
 		}
-		// A finished job has no process left to wait for; just drop its history.
 		m.finished.Take(id)
 		m.mu.Unlock()
 		return nil
@@ -526,8 +429,6 @@ func (m *BackgroundShellManager) killScoped(id, ownerID string, requireOwner boo
 	return fmt.Errorf("background shell not found: %s", id)
 }
 
-// KillSession terminates and forgets every job owned by the given session.
-// Used when a session is deleted so its servers/watchers do not outlive it.
 func (m *BackgroundShellManager) KillSession(ctx context.Context, sessionID string) int {
 	if sessionID == "" {
 		return 0
@@ -537,9 +438,6 @@ func (m *BackgroundShellManager) KillSession(ctx context.Context, sessionID stri
 	})
 }
 
-// KillSessionOwned terminates and forgets every job owned by both ownerID and
-// sessionID. Workspace-aware session deletion uses it to keep another
-// workspace's jobs out of reach even if session IDs ever collide.
 func (m *BackgroundShellManager) KillSessionOwned(ctx context.Context, ownerID, sessionID string) int {
 	if sessionID == "" {
 		return 0
@@ -549,19 +447,12 @@ func (m *BackgroundShellManager) KillSessionOwned(ctx context.Context, ownerID, 
 	})
 }
 
-// KillOwner terminates and forgets every job owned by the given workspace
-// owner. App.Shutdown calls it instead of KillAll so a workspace teardown
-// never touches other workspaces' running or finished jobs.
 func (m *BackgroundShellManager) KillOwner(ctx context.Context, ownerID string) int {
 	return m.killMatching(ctx, func(bs *BackgroundShell) bool {
 		return bs.OwnerID == ownerID
 	})
 }
 
-// killMatching terminates every running job matching match and drops matching
-// finished history entries, waiting for cancelled shells to exit (bounded by
-// bgShellKillTimeout and ctx). The finished sweep is repeated after waiting so
-// a job that raced to completion cannot leave a stale history entry behind.
 func (m *BackgroundShellManager) killMatching(ctx context.Context, match func(*BackgroundShell) bool) int {
 	m.mu.Lock()
 	var running []*BackgroundShell
@@ -612,22 +503,18 @@ func (m *BackgroundShellManager) killMatching(ctx context.Context, match func(*B
 	return removed
 }
 
-// BackgroundShellInfo contains information about a background shell.
 type BackgroundShellInfo struct {
 	ID          string
 	Command     string
 	Description string
 }
 
-// RunningCount reports how many jobs are currently executing. Finished jobs are
-// not included: they remain readable but do not consume a concurrency slot.
 func (m *BackgroundShellManager) RunningCount() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.running.Len()
 }
 
-// List returns all background shell IDs, running and finished.
 func (m *BackgroundShellManager) List() []string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -641,8 +528,6 @@ func (m *BackgroundShellManager) List() []string {
 	return ids
 }
 
-// Cleanup removes finished jobs whose retention period expired and evicts the
-// oldest finished jobs beyond MaxFinishedJobs. Running jobs are never touched.
 func (m *BackgroundShellManager) Cleanup() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -667,8 +552,6 @@ func (m *BackgroundShellManager) Cleanup() int {
 	return removed + m.evictFinishedOverflowLocked()
 }
 
-// evictFinishedOverflowLocked drops the oldest finished jobs until at most
-// MaxFinishedJobs remain. The caller must hold m.mu.
 func (m *BackgroundShellManager) evictFinishedOverflowLocked() int {
 	evicted := 0
 	for m.finished.Len() > MaxFinishedJobs {
@@ -688,11 +571,6 @@ func (m *BackgroundShellManager) evictFinishedOverflowLocked() int {
 	return evicted
 }
 
-// KillAll terminates every running background shell in this manager and
-// clears its finished history. The provided context bounds how long the
-// function waits for each shell to exit. Workspace shutdowns use KillOwner so
-// other workspaces hosted in the same manager are not affected; KillAll is
-// reserved for process-wide shutdown and tests.
 func (m *BackgroundShellManager) KillAll(ctx context.Context) {
 	m.mu.Lock()
 	running := slices.Collect(m.running.Seq())
@@ -713,7 +591,6 @@ func (m *BackgroundShellManager) KillAll(ctx context.Context) {
 	wg.Wait()
 }
 
-// GetOutput returns the current output of a background shell.
 func (bs *BackgroundShell) GetOutput() (stdout string, stderr string, done bool, err error) {
 	select {
 	case <-bs.done:
@@ -748,7 +625,6 @@ func (bs *BackgroundShell) OutputTail(limit int) (stdout, stderr string, truncat
 	}
 }
 
-// IsDone checks if the background shell has finished execution.
 func (bs *BackgroundShell) IsDone() bool {
 	select {
 	case <-bs.done:
@@ -758,7 +634,6 @@ func (bs *BackgroundShell) IsDone() bool {
 	}
 }
 
-// Wait blocks until the background shell completes.
 func (bs *BackgroundShell) Wait() {
 	<-bs.done
 }

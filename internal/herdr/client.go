@@ -113,9 +113,6 @@ func newFromEnv() *Client {
 	if os.Getenv("HERDR_ENV") != "1" {
 		return nil
 	}
-	// A test binary inherits the launching shell's HERDR_* env, so
-	// without this it would attach to the developer's live pane and
-	// release its agent on teardown. Skip herdr entirely under test.
 	if flag.Lookup("test.v") != nil {
 		slog.Debug("Herdr integration disabled: running under go test")
 		return nil
@@ -161,8 +158,6 @@ func (c *Client) registerInitial() {
 	c.snd.send(c.newRequestLocked("pane.report_agent", "init", stateIdle))
 }
 
-// Close releases the agent's authority on the pane and shuts down
-// the background writer. Safe to call on a nil client.
 func (c *Client) Close() {
 	if c == nil {
 		return
@@ -171,10 +166,6 @@ func (c *Client) Close() {
 	c.snd.close()
 }
 
-// releaseAgent sends a pane.release_agent request to herdr so the
-// pane is freed for a new agent to claim authority. This is the
-// clean-shutdown protocol per herdr's socket API. Sends directly
-// on the socket to ensure delivery even if the write loop is busy.
 func (c *Client) releaseAgent() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -184,8 +175,6 @@ func (c *Client) releaseAgent() {
 	}
 }
 
-// HandleEvent processes a single herdr event and reports state changes.
-// Safe to call from any goroutine.
 func (c *Client) HandleEvent(ev Event) {
 	if c == nil {
 		return
@@ -204,8 +193,6 @@ func (c *Client) HandleEvent(ev Event) {
 	}
 }
 
-// SetSessionID sets the session ID for reporting. Call this when the
-// session is created or resolved, before events start flowing.
 func (c *Client) SetSessionID(id string) {
 	if c == nil {
 		return
@@ -240,9 +227,6 @@ func (c *Client) onRunComplete(sessionID string) {
 func (c *Client) onPermissionRequest() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// A permission request implies a run is active, even if no
-	// assistant message has arrived yet (e.g. tool calls that fire
-	// before any text output).
 	if !c.runActive {
 		c.runActive = true
 	}
@@ -268,11 +252,6 @@ func (c *Client) onSummarizing() {
 	c.reportLocked(stateWorking)
 }
 
-// newRequestLocked builds a seq-stamped JSON-RPC request to herdr.
-// Must be called with c.mu held. Every request increments c.seq so
-// herdr accepts it as strictly newer than the last (see
-// registerInitial for why monotonic seq matters). State is empty for
-// requests that carry no agent state, such as pane.release_agent.
 func (c *Client) newRequestLocked(method, idPrefix, state string) reportRequest {
 	c.seq++
 	return reportRequest{
@@ -289,9 +268,6 @@ func (c *Client) newRequestLocked(method, idPrefix, state string) reportRequest 
 	}
 }
 
-// reportLocked sends a pane.report_agent request to herdr. Must be
-// called with c.mu held. Skips redundant reports when the state has
-// not changed.
 func (c *Client) reportLocked(state string) {
 	if state == c.state {
 		return
@@ -300,14 +276,12 @@ func (c *Client) reportLocked(state string) {
 	c.snd.send(c.newRequestLocked("pane.report_agent", "report", state))
 }
 
-// reportRequest is the JSON-RPC envelope sent to herdr.
 type reportRequest struct {
 	ID     string       `json:"id"`
 	Method string       `json:"method"`
 	Params reportParams `json:"params"`
 }
 
-// reportParams carries the agent state payload.
 type reportParams struct {
 	PaneID         string `json:"pane_id"`
 	Source         string `json:"source"`
@@ -317,10 +291,6 @@ type reportParams struct {
 	AgentSessionID string `json:"agent_session_id"`
 }
 
-// unixSender sends JSON-RPC requests over a Unix domain socket using
-// a single background writer goroutine and a buffered channel. This
-// serializes writes and avoids spawning unbounded goroutines under
-// high event throughput. Each report opens a short-lived connection.
 type unixSender struct {
 	socketPath string
 	ch         chan reportRequest
@@ -342,9 +312,6 @@ func (s *unixSender) send(req reportRequest) error {
 	select {
 	case s.ch <- req:
 	default:
-		// Drop if the buffer is full. State reports are
-		// best-effort; blocking the agent is worse than
-		// missing a transition.
 	}
 	return nil
 }
@@ -369,8 +336,6 @@ func (s *unixSender) writeLoop(ctx context.Context) {
 	}
 }
 
-// dialSend opens a short-lived Unix socket connection to herdr,
-// sends a single JSON-RPC request, and drains the response.
 func dialSend(socketPath string, req reportRequest) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -395,7 +360,6 @@ func dialSend(socketPath string, req reportRequest) error {
 		return err
 	}
 
-	// Drain the response to complete the request cycle.
 	_, _ = io.Copy(io.Discard, conn)
 	return nil
 }

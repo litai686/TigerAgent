@@ -1,12 +1,3 @@
-// Package decision implements the server-side "decision output" mode: a
-// dedicated, single-shot agent turn that must return one structured decision
-// result (choice / bool / score) instead of free-form prose.
-//
-// It deliberately lives outside the main agent loop (see
-// internal/agent/decision_turn.go): decision turns never run tools, never
-// nudge, and never participate in the loop's empty/narrative-stop recovery.
-// This package owns the wire contract (system prompt + parser) so the desktop
-// client no longer has to inject it into the user message.
 package decision
 
 import (
@@ -31,35 +22,27 @@ const (
 	ModeScore  = "score"
 )
 
-// Tool policies accepted on the wire. Only ToolPolicyNone is implemented in
-// this phase: a decision turn is an answer, not an execution.
 const (
 	ToolPolicyNone = "none"
 )
 
-// Structured output policies. StructuredOutputAuto currently behaves like
-// StructuredOutputOff (prompt-only enforcement); the json_schema hand-off is
-// planned as a follow-up phase.
 const (
 	StructuredOutputAuto = "auto"
 	StructuredOutputOff  = "off"
 )
 
-// Kind values of a parsed result.
 const (
 	KindChoice = "choice"
 	KindBool   = "bool"
 	KindScore  = "score"
 )
 
-// Spec is the per-run decision configuration carried by the API request.
 type Spec struct {
 	Mode             string
 	ToolPolicy       string
 	StructuredOutput string
 }
 
-// Normalize fills the documented defaults so callers only need to set Mode.
 func (s Spec) Normalize() Spec {
 	if s.ToolPolicy == "" {
 		s.ToolPolicy = ToolPolicyNone
@@ -70,9 +53,6 @@ func (s Spec) Normalize() Spec {
 	return s
 }
 
-// Validate rejects unknown values instead of silently degrading: a client typo
-// must surface immediately as a 400. Empty optional fields are treated as the
-// documented defaults.
 func (s Spec) Validate() error {
 	s = s.Normalize()
 	switch s.Mode {
@@ -95,10 +75,6 @@ func (s Spec) Validate() error {
 	return nil
 }
 
-// SystemPrompt renders the decision output contract for one run. It is
-// appended to the turn's system prompt (never to the user message), so the
-// contract stays out of the session history, auto-generated titles and any
-// other client rendering the conversation.
 func SystemPrompt(spec Spec) string {
 	mode := spec.Mode
 	if mode == "" {
@@ -131,22 +107,18 @@ func SystemPrompt(spec Spec) string {
 		"score: {\"type\":\"score\",\"score\":0,\"min\":0,\"max\":10,\"level\":\"...\",\"reason\":\"...\"}"
 }
 
-// RetryPrompt is the wire-only corrective message used for the single
-// validation retry. It names the concrete failure so the model can fix it.
 func RetryPrompt(cause error) string {
 	return "Your previous answer did not satisfy the decision output contract: " + cause.Error() +
 		"\nReply again with exactly one " + ResultOpenTag + " block holding a single valid JSON object, " +
 		"and nothing else."
 }
 
-// Candidate is one choice candidate recovered from the result.
 type Candidate struct {
 	Value     string
 	Label     string
 	Rationale string
 }
 
-// Result is a validated decision result.
 type Result struct {
 	Kind       string
 	Reason     string
@@ -178,9 +150,6 @@ type rawCandidate struct {
 	Reason    string `json:"reason"`
 }
 
-// Parse validates the decision result contained in text. It reports a
-// human-readable error (safe to feed back to the model and to the client) when
-// the block is missing or does not describe a usable result.
 func Parse(text string) (Result, error) {
 	payload, err := extractPayload(text)
 	if err != nil {
@@ -249,11 +218,6 @@ func Parse(text string) (Result, error) {
 	}
 }
 
-// JSONSchema returns a permissive JSON schema for the decision result, used as
-// the response_format payload when structured output is enabled. It constrains
-// only what Parse requires (a type discriminator plus the per-kind fields), so
-// strict providers accept it while the tagged prompt contract stays the
-// fallback for providers that reject or ignore response_format.
 func JSONSchema(spec Spec) []byte {
 	mode := spec.Mode
 	if mode == "" {
@@ -271,9 +235,8 @@ func JSONSchema(spec Spec) []byte {
 	schema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"type":   map[string]any{"type": "string", "enum": types},
-			"reason": map[string]any{"type": "string"},
-			// choice
+			"type":     map[string]any{"type": "string", "enum": types},
+			"reason":   map[string]any{"type": "string"},
 			"selected": map[string]any{"type": "string"},
 			"candidates": map[string]any{
 				"type": "array",
@@ -286,9 +249,7 @@ func JSONSchema(spec Spec) []byte {
 					},
 				},
 			},
-			// bool
 			"value": map[string]any{"type": "boolean"},
-			// score
 			"score": map[string]any{"type": "number"},
 			"min":   map[string]any{"type": "number"},
 			"max":   map[string]any{"type": "number"},
@@ -298,14 +259,11 @@ func JSONSchema(spec Spec) []byte {
 	}
 	out, err := json.Marshal(schema)
 	if err != nil {
-		// The schema is a literal map: marshalling cannot fail.
 		return []byte(`{"type":"object","required":["type"]}`)
 	}
 	return out
 }
 
-// StripResult removes the result block from an assistant answer and returns the
-// surrounding prose. It is normally empty: the contract asks for nothing else.
 func StripResult(text string) string {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -313,8 +271,6 @@ func StripResult(text string) string {
 	}
 	open := strings.LastIndex(strings.ToLower(trimmed), strings.ToLower(ResultOpenTag))
 	if open < 0 {
-		// No tag: providers enforcing json_schema return the bare object, i.e.
-		// the whole response is the result.
 		if strings.HasPrefix(trimFences(trimmed), "{") {
 			return ""
 		}
@@ -350,16 +306,10 @@ func trimFences(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// Payload returns the raw JSON body of the result block, whether it was
-// wrapped in the result tag or returned bare by a provider enforcing
-// response_format.
 func Payload(text string) (string, error) {
 	return extractPayload(text)
 }
 
-// extractPayload returns the JSON body of the result block, tolerating a
-// surrounding markdown fence, trailing whitespace, and a bare JSON object (no
-// tag) as produced by response_format-enforcing providers.
 func extractPayload(text string) (string, error) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -385,7 +335,6 @@ func extractPayload(text string) (string, error) {
 	return payload, nil
 }
 
-// parseBool accepts JSON booleans plus the string spellings some models emit.
 func parseBool(raw json.RawMessage) (bool, bool) {
 	if len(raw) == 0 {
 		return false, false

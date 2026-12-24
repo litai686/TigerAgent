@@ -93,3 +93,26 @@ func TestCountIncompleteTodos(t *testing.T) {
 		{Content: "A", Status: TodoStatusCompleted},
 	}))
 }
+
+func TestTodosProgressEqual(t *testing.T) {
+	t.Parallel()
+	before := []Todo{
+		{Content: "A", Status: TodoStatusCompleted},
+		{Content: "B", Status: TodoStatusInProgress},
+	}
+	reordered := []Todo{
+		{Content: "B", Status: TodoStatusInProgress, ActiveForm: "Doing B"},
+		{Content: "A", Status: TodoStatusCompleted, ActiveForm: "Doing A"},
+	}
+	require.True(t, TodosProgressEqual(before, reordered))
+	require.Equal(t, TodosProgressSignature(before), TodosProgressSignature(reordered))
+	require.Empty(t, TodosProgressSignature(nil))
+
+	changed := []Todo{
+		{Content: "A", Status: TodoStatusCompleted},
+		{Content: "B", Status: TodoStatusCompleted},
+		{Content: "C", Status: TodoStatusPending},
+	}
+	require.False(t, TodosProgressEqual(before, changed))
+	require.NotEqual(t, TodosProgressSignature(before), TodosProgressSignature(changed))
+}

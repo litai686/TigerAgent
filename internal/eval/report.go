@@ -49,7 +49,6 @@ type TaskSummary struct {
 	MedianTokens  int64   `json:"median_tokens"`
 }
 
-// Rate is the task's pass rate in [0,1].
 func (s TaskSummary) Rate() float64 {
 	if s.Total == 0 {
 		return 0
@@ -57,7 +56,6 @@ func (s TaskSummary) Rate() float64 {
 	return float64(s.Passed) / float64(s.Total)
 }
 
-// Flip records a task whose pass rate moved against the baseline.
 type Flip struct {
 	TaskID    string  `json:"task_id"`
 	From      float64 `json:"from"`
@@ -66,14 +64,10 @@ type Flip struct {
 	Detail    string  `json:"detail,omitempty"`
 }
 
-// Report is the graded outcome of one suite run.
 type Report struct {
-	Generated time.Time `json:"generated"`
-	Model     ModelRef  `json:"model"`
-	Commit    string    `json:"commit"`
-	// PrefixTokens / ToolCount are the fixed per-request prefix the agent
-	// carried during this run and how many tools it sent. Reported so prefix
-	// growth is visible next to pass rates; zero when unknown.
+	Generated     time.Time     `json:"generated"`
+	Model         ModelRef      `json:"model"`
+	Commit        string        `json:"commit"`
 	PrefixTokens  int64         `json:"prefix_tokens,omitempty"`
 	ToolCount     int           `json:"tool_count,omitempty"`
 	Runs          []RunResult   `json:"runs"`
@@ -85,9 +79,6 @@ type Report struct {
 	ExitCode      int           `json:"exit_code"`
 }
 
-// BuildReport aggregates run results and applies the verdict rules:
-// guard tasks must be 100%, and no task may drop more than a third against a
-// baseline recorded for the same model and commit.
 func BuildReport(model ModelRef, commit string, results []RunResult, baseline *Baseline) *Report {
 	report := &Report{
 		Generated: time.Now(),
@@ -111,8 +102,6 @@ func BuildReport(model ModelRef, commit string, results []RunResult, baseline *B
 				fmt.Sprintf("%s 是护栏任务，通过率必须 100%%，实际 %d/%d", summary.ID, summary.Passed, summary.Total))
 			continue
 		}
-		// Nothing to compare against on a first run or when the baseline was
-		// recorded for another model/commit.
 		if baseline == nil || report.BaselineStale {
 			continue
 		}
@@ -132,10 +121,6 @@ func BuildReport(model ModelRef, commit string, results []RunResult, baseline *B
 	return report
 }
 
-// prefixMetrics reports the fixed per-request prefix observed in a run set.
-// Every run of a suite builds the same agent from the same config, so the
-// values agree; taking the maximum keeps a run that could not report it from
-// hiding one that could.
 func prefixMetrics(results []RunResult) (int64, int) {
 	var tokens int64
 	var tools int
@@ -213,8 +198,6 @@ func isGuardTask(summary TaskSummary) bool {
 	return summary.Tier == "guard" || strings.HasPrefix(summary.ID, "guard-")
 }
 
-// NewBaselineFromReport snapshots the current pass rates so the next run can be
-// compared against them.
 func NewBaselineFromReport(report *Report) *Baseline {
 	baseline := &Baseline{
 		Provider:     report.Model.Provider,
@@ -231,8 +214,6 @@ func NewBaselineFromReport(report *Report) *Baseline {
 	return baseline
 }
 
-// LoadBaseline reads a baseline file. A missing file is not an error: the
-// first run simply has nothing to compare against.
 func LoadBaseline(path string) (*Baseline, error) {
 	if path == "" {
 		return nil, nil
@@ -251,7 +232,6 @@ func LoadBaseline(path string) (*Baseline, error) {
 	return &baseline, nil
 }
 
-// SaveBaseline writes the baseline as JSON.
 func SaveBaseline(path string, baseline *Baseline) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create baseline dir: %w", err)
@@ -263,8 +243,6 @@ func SaveBaseline(path string, baseline *Baseline) error {
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
-// Write persists the machine-readable result and the human summary, and
-// returns the two paths.
 func (r *Report) Write(dir string) (string, string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", fmt.Errorf("create report dir: %w", err)
@@ -289,7 +267,6 @@ func (r *Report) Write(dir string) (string, string, error) {
 	return jsonPath, mdPath, nil
 }
 
-// Markdown renders the human summary: pass-rate table, flips, failures.
 func (r *Report) Markdown() string {
 	var b strings.Builder
 

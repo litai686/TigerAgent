@@ -193,7 +193,6 @@ func TestFindModels(t *testing.T) {
 				return
 			}
 
-			// Validate the matches.
 			match, err := validateMatches(matches, tt.modelStr, "large")
 
 			if tt.expectError {

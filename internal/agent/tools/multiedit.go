@@ -68,7 +68,6 @@ func (p *MultiEditParams) UnmarshalJSON(data []byte) error {
 	edits := bytes.TrimSpace(raw.Edits)
 	switch {
 	case len(edits) == 0 || string(edits) == "null":
-		// Fall through to the flat shorthand below.
 	case edits[0] == '[':
 		if err := json.Unmarshal(edits, &p.Edits); err != nil {
 			return fmt.Errorf("edits must be an array of {old_string,new_string} objects: %w", err)
@@ -152,22 +151,15 @@ func NewMultiEditTool(
 
 			params.FilePath = filepathext.SmartJoin(workingDir, params.FilePath)
 
-			// Validate all edits before applying any
 			if err := validateEdits(params.Edits); err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
 
-			// Same preprocessing as the edit tool: CRLF→LF and no trailing
-			// newlines in old_string, so staleness checks and matching see the
-			// same text the model meant.
 			for i := range params.Edits {
 				params.Edits[i].OldString, params.Edits[i].NewString = sanitizeEditStrings(
 					params.Edits[i].OldString, params.Edits[i].NewString)
 			}
 
-			// Serialize the read-check-write sequence against other sessions
-			// writing the same file (parallel sessions / sub-agents); see
-			// filelock.go and the mtime guard inside processMultiEdit*.
 			unlockFileWrite := lockFileWrite(params.FilePath)
 			defer unlockFileWrite()
 
@@ -175,12 +167,8 @@ func NewMultiEditTool(
 			var err error
 
 			editCtx := editContext{ctx, permissions, files, filetracker, workingDir}
-			// Captured before this session's own write replaces the tracker mark
-			// (see filetracker.RecordWrite below): soft heads-up when a sibling
-			// session in the same working directory just wrote this file.
 			sessionID := GetSessionFromContext(ctx)
 			parallelNote := parallelWriteNote(filetracker, sessionID, params.FilePath)
-			// Handle file creation case (first edit has empty old_string)
 			if len(params.Edits) > 0 && params.Edits[0].OldString == "" {
 				response, err = processMultiEditWithCreation(editCtx, params, call)
 			} else {
@@ -221,7 +209,6 @@ func missingEditsMessage(params MultiEditParams) string {
 
 func validateEdits(edits []MultiEditOperation) error {
 	for i, edit := range edits {
-		// Only the first edit can have empty old_string (for file creation)
 		if i > 0 && edit.OldString == "" {
 			return fmt.Errorf("edit %d: only the first edit can have empty old_string (for file creation)", i+1)
 		}
@@ -230,29 +217,24 @@ func validateEdits(edits []MultiEditOperation) error {
 }
 
 func processMultiEditWithCreation(edit editContext, params MultiEditParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	// First edit creates the file
 	firstEdit := params.Edits[0]
 	if firstEdit.OldString != "" {
 		return fantasy.NewTextErrorResponse("first edit must have empty old_string for file creation"), nil
 	}
 
-	// Check if file already exists
 	if _, err := os.Stat(params.FilePath); err == nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("file already exists: %s", params.FilePath)), nil
 	} else if !os.IsNotExist(err) {
 		return fantasy.ToolResponse{}, fmt.Errorf("failed to access file: %w", err)
 	}
 
-	// Create parent directories
 	dir := filepath.Dir(params.FilePath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fantasy.ToolResponse{}, fmt.Errorf("failed to create parent directories: %w", err)
 	}
 
-	// Start with the content from the first edit
 	currentContent := firstEdit.NewString
 
-	// Apply remaining edits to the content, tracking failures
 	var failedEdits []FailedEdit
 	whitespaceTolerant := false
 	for i := 1; i < len(params.Edits); i++ {
@@ -270,13 +252,11 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 		currentContent = newContent
 	}
 
-	// Get session and message IDs
 	sessionID := GetSessionFromContext(edit.ctx)
 	if sessionID == "" {
 		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for creating a new file")
 	}
 
-	// Check permissions
 	_, additions, removals := diff.GenerateDiff("", currentContent, strings.TrimPrefix(params.FilePath, edit.workingDir))
 
 	editsApplied := len(params.Edits) - len(failedEdits)
@@ -315,13 +295,11 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 		return resp, nil
 	}
 
-	// Write the file
 	err = os.WriteFile(params.FilePath, []byte(currentContent), 0o644)
 	if err != nil {
 		return fantasy.ToolResponse{}, fmt.Errorf("failed to write file: %w", err)
 	}
 
-	// Update file history
 	_, err = edit.files.Create(edit.ctx, sessionID, params.FilePath, "")
 	if err != nil {
 		return fantasy.ToolResponse{}, fmt.Errorf("error creating file history: %w", err)
@@ -356,7 +334,6 @@ func processMultiEditWithCreation(edit editContext, params MultiEditParams, call
 }
 
 func processMultiEditExistingFile(edit editContext, params MultiEditParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	// Validate file exists and is readable
 	fileInfo, err := os.Stat(params.FilePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -374,10 +351,8 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for editing file")
 	}
 
-	// Check if file was read before editing
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, params.FilePath)
 
-	// Read current file content
 	content, err := os.ReadFile(params.FilePath)
 	if err != nil {
 		return fantasy.ToolResponse{}, fmt.Errorf("failed to read file: %w", err)
@@ -385,11 +360,6 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 
 	oldContent, isCrlf := fsext.ToUnixLineEndings(string(content))
 
-	// The read record and the mtime are proxies; the batch's real precondition
-	// is that every old_string identifies exactly the text to replace in the
-	// current content. Verify that and apply even when the file was never read
-	// in this session or moved on since the read, instead of spending a step on
-	// view first. See staleread.go.
 	unread := lastRead.IsZero()
 	stale := detectStaleRead(fileInfo, lastRead)
 	if !exactAnchorsStillFit(oldContent, params.Edits) {
@@ -403,7 +373,6 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 
 	currentContent := oldContent
 
-	// Apply all edits sequentially, tracking failures
 	var failedEdits []FailedEdit
 	whitespaceTolerant := false
 	for i, edit := range params.Edits {
@@ -420,9 +389,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		currentContent = newContent
 	}
 
-	// Check if content actually changed
 	if oldContent == currentContent {
-		// If we have failed edits, report them
 		if len(failedEdits) > 0 {
 			return fantasy.WithResponseMetadata(
 				fantasy.NewTextErrorResponse(noChangesMessage(failedEdits)),
@@ -435,7 +402,6 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		return fantasy.NewTextErrorResponse("no changes made - all edits resulted in identical content"), nil
 	}
 
-	// Generate diff and check permissions
 	_, additions, removals := diff.GenerateDiff(oldContent, currentContent, strings.TrimPrefix(params.FilePath, edit.workingDir))
 
 	editsApplied := len(params.Edits) - len(failedEdits)
@@ -478,13 +444,11 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		currentContent, _ = fsext.ToWindowsLineEndings(currentContent)
 	}
 
-	// Write the updated content
 	err = os.WriteFile(params.FilePath, []byte(currentContent), 0o644)
 	if err != nil {
 		return fantasy.ToolResponse{}, fmt.Errorf("failed to write file: %w", err)
 	}
 
-	// Update file history
 	file, err := edit.files.GetByPathAndSession(edit.ctx, params.FilePath, sessionID)
 	if err != nil {
 		_, err = edit.files.Create(edit.ctx, sessionID, params.FilePath, oldContent)
@@ -493,14 +457,12 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 		}
 	}
 	if file.Content != oldContent {
-		// User manually changed the content, store an intermediate version
 		_, err = edit.files.CreateVersion(edit.ctx, sessionID, params.FilePath, oldContent)
 		if err != nil {
 			slog.Error("Error creating file history version", "error", err)
 		}
 	}
 
-	// Store the new version
 	_, err = edit.files.CreateVersion(edit.ctx, sessionID, params.FilePath, currentContent)
 	if err != nil {
 		slog.Error("Error creating file history version", "error", err)
@@ -542,17 +504,9 @@ func applyEditToContent(content string, edit MultiEditOperation) (string, bool, 
 		return "", false, fmt.Errorf("old_string cannot be empty for content replacement")
 	}
 
-	// Resolve the substring to replace. Reuses the same tolerant matching as
-	// the edit tool (exact → view-artifact strip → whitespace-tolerant →
-	// fuzzy) so that small indentation/whitespace drift or a few character
-	// typos from weaker local models still match. tolerant reports whether a
-	// drift-tolerant fallback was used.
 	matchOld, matchNew, tolerant, status := matchOldString(content, edit.OldString, edit.NewString, edit.ReplaceAll)
 	switch status {
 	case matchAmbiguous:
-		// Reuse the edit tool's ambiguity report: it resolves the competing
-		// occurrences to line numbers so the model can widen the anchor instead
-		// of guessing.
 		return "", false, fmt.Errorf("%s", buildOldStringAmbiguousError(content, edit.OldString).Content)
 	case matchNotFound:
 		msg := "old_string not found in content. Make sure it matches exactly, including whitespace and line breaks"
@@ -575,9 +529,6 @@ func applyEditToContent(content string, edit MultiEditOperation) (string, bool, 
 	return newContent, tolerant, nil
 }
 
-// noChangesMessage answers the only question the model can act on when every
-// edit in a batch failed: why. Without the reason, "no changes made" leaves it
-// guessing at the anchor instead of fixing it.
 func noChangesMessage(failed []FailedEdit) string {
 	if len(failed) == 1 {
 		return fmt.Sprintf("no changes made - edit %d failed: %s", failed[0].Index, clipEditReason(failed[0].Error))
@@ -585,9 +536,6 @@ func noChangesMessage(failed []FailedEdit) string {
 	return fmt.Sprintf("no changes made - all %d edits failed%s", len(failed), failedEditSummary(failed))
 }
 
-// failedEditSummary renders the per-edit reasons for a partially applied batch.
-// The metadata keeps the complete list; the text is capped because each reason
-// may embed a content window and the result rides in every following request.
 func failedEditSummary(failed []FailedEdit) string {
 	const maxReasons = 3
 	var b strings.Builder
@@ -601,8 +549,6 @@ func failedEditSummary(failed []FailedEdit) string {
 	return b.String()
 }
 
-// clipEditReason bounds one reason (a not-found reason may embed a content
-// window) so a failing batch cannot flood the context.
 func clipEditReason(reason string) string {
 	const maxRunes = 400
 	r := []rune(reason)

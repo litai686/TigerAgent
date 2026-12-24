@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// Test-specific context key types to avoid collisions
 type (
 	testStringKey string
 	testBoolKey   string
@@ -48,7 +47,7 @@ func TestGetContextValue(t *testing.T) {
 		{
 			name: "returns default when type mismatch",
 			setup: func(ctx context.Context) context.Context {
-				return context.WithValue(ctx, testKey, 123) // int, not string
+				return context.WithValue(ctx, testKey, 123)
 			},
 			key:          testKey,
 			defaultValue: "default",

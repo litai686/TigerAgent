@@ -23,7 +23,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/skills"
 )
 
-// Prompt represents a template-based prompt generator.
 type Prompt struct {
 	name       string
 	template   string
@@ -31,10 +30,6 @@ type Prompt struct {
 	platform   string
 	workingDir string
 
-	// skillSnapshot, when skillSnapshotSet is true, replaces the prompt's own
-	// skills discovery. The coordinator already discovered skills for the
-	// workspace, so re-walking the skill directories on every prompt build
-	// only duplicated that work.
 	skillSnapshot    []*skills.Skill
 	skillSnapshotSet bool
 }
@@ -54,16 +49,6 @@ type PromptDat struct {
 	FileTree           string
 }
 
-// ---------------------------------------------------------------------------
-// Git snapshot cache
-//
-// The snapshot costs one shell subprocess for the status/branch and one for
-// the recent commits; spawning git is ~20ms per call on Windows. The same
-// working directory is rendered for every agent built from one coordinator
-// (coder prompt + task sub-agent prompt), so a short TTL cache removes the
-// duplicate spawns without letting the injected state drift noticeably.
-// ---------------------------------------------------------------------------
-
 type gitSnapshotEntry struct {
 	at    time.Time
 	text  string
@@ -77,12 +62,8 @@ var (
 
 const gitSnapshotTTL = 10 * time.Second
 
-// gitStatusMaxLines bounds the status snapshot injected into the prompt so a
-// huge dirty tree cannot grow the fixed prefix without bound.
 const gitStatusMaxLines = 20
 
-// getGitSnapshot returns the <env> git block for dir and whether dir is inside
-// a git working tree. Results are cached per directory for gitSnapshotTTL.
 func getGitSnapshot(ctx context.Context, dir string) (string, bool) {
 	gitSnapshotMu.Lock()
 	if entry, ok := gitSnapshotCache[dir]; ok && time.Since(entry.at) < gitSnapshotTTL {
@@ -99,10 +80,6 @@ func getGitSnapshot(ctx context.Context, dir string) (string, bool) {
 	return text, isGit
 }
 
-// buildGitSnapshot renders branch + status + recent commits. It replaces the
-// old four-subprocess probe (rev-parse for repo detection, then branch,
-// status and log): `git status --porcelain=v2 --branch` answers "is this a
-// repo", "which branch" and "what changed" in a single spawn.
 func buildGitSnapshot(ctx context.Context, dir string) (string, bool) {
 	sh := shell.NewShell(&shell.Options{WorkingDir: dir})
 	out, _, err := sh.Exec(ctx, "git status --porcelain=v2 --branch 2>/dev/null")
@@ -119,9 +96,6 @@ func buildGitSnapshot(ctx context.Context, dir string) (string, bool) {
 		}
 		if strings.HasPrefix(line, "# branch.head ") {
 			head := strings.TrimSpace(strings.TrimPrefix(line, "# branch.head "))
-			// (detached) is git's placeholder for HEAD without a branch; the
-			// old `git branch --show-current` printed nothing there, so keep
-			// the branch line out instead of rendering the placeholder.
 			if head != "" && head != "(detached)" {
 				branch = head
 			}
@@ -176,10 +150,6 @@ func WithWorkingDir(workingDir string) Option {
 	}
 }
 
-// WithSkillSnapshot supplies the already-discovered skills so Build does not
-// re-walk the skill directories. The coordinator discovers skills once per
-// workspace; passing that snapshot keeps the prompt consistent with the tool
-// catalogue and removes a full directory scan from every agent build.
 func WithSkillSnapshot(list []*skills.Skill) Option {
 	return func(p *Prompt) {
 		p.skillSnapshot = list
@@ -213,6 +183,24 @@ func (p *Prompt) Build(ctx context.Context, provider, model string, store *confi
 		return "", fmt.Errorf("executing template: %w", err)
 	}
 
+	return sb.String(), nil
+}
+
+func (p *Prompt) BuildBaseline() (string, error) {
+	t, err := template.New(p.name).Parse(p.template)
+	if err != nil {
+		return "", fmt.Errorf("parsing template: %w", err)
+	}
+	var sb strings.Builder
+	d := PromptDat{
+		WorkingDir:    "/workspace",
+		Platform:      "linux",
+		Date:          "2000-01-01",
+		AvailSkillXML: skills.ToPromptXML(skills.DiscoverBuiltin()),
+	}
+	if err := t.Execute(&sb, d); err != nil {
+		return "", fmt.Errorf("executing template: %w", err)
+	}
 	return sb.String(), nil
 }
 
@@ -319,10 +307,8 @@ func processContextPath(p string, store *config.ConfigStore, budget *contextBudg
 	return contexts
 }
 
-// expandPath expands ~ and environment variables in file paths
 func expandPath(path string, store *config.ConfigStore) string {
 	path = home.Long(path)
-	// Handle environment variable expansion using the same pattern as config
 	if strings.HasPrefix(path, "$") {
 		if expanded, err := store.Resolver().ResolveValue(path); err == nil {
 			path = expanded
@@ -417,10 +403,8 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 			}
 		}
 
-		// Deduplicate: user skills override builtins with the same name.
 		allSkills = skills.Deduplicate(allSkills)
 
-		// Filter out disabled skills.
 		allSkills = skills.Filter(allSkills, cfg.Options.DisabledSkills)
 
 		if len(allSkills) > 0 {
@@ -466,23 +450,14 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	return data, nil
 }
 
-// projectTreeMaxFiles bounds how many entries the <project_structure> snapshot
-// may list. The walk stops early at this count and the prompt says so, which
-// keeps the injected text bounded even on a repository that never stops
-// growing.
 const projectTreeMaxFiles = 200
 
-// projectTreeDepthRange is the accepted range for options.project_tree_depth.
 const (
 	projectTreeDepthDefault = 2
 	projectTreeDepthMin     = 1
 	projectTreeDepthMax     = 8
 )
 
-// projectTreeDepth resolves options.project_tree_depth for the injected
-// snapshot: unset (0) keeps the shallow default and out-of-range values clamp,
-// so a bad config can neither drop the tree entirely nor blow up the fixed
-// per-request prefix.
 func projectTreeDepth(opts *config.Options) int {
 	depth := projectTreeDepthDefault
 	if opts != nil && opts.ProjectTreeDepth > 0 {
@@ -491,8 +466,6 @@ func projectTreeDepth(opts *config.Options) int {
 	return min(max(depth, projectTreeDepthMin), projectTreeDepthMax)
 }
 
-// firstLines keeps the first n lines of s and returns s unchanged when it is
-// already short enough.
 func firstLines(s string, n int) string {
 	lines := strings.Split(s, "\n")
 	if len(lines) <= n {

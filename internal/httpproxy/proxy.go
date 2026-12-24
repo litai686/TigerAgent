@@ -1,9 +1,3 @@
-// Package httpproxy provides a process-wide, atomically-updated proxy
-// configuration that all HTTP clients can reference via Transport.Proxy.
-//
-// The Proxy callback reads the current state on every request, so config
-// reloads (including /config/set hot-reload) take effect immediately
-// without rebuilding Transport or Client objects.
 package httpproxy
 
 import (
@@ -28,8 +22,6 @@ type proxyState struct {
 	parsed  *url.URL
 }
 
-// Set updates the process-wide proxy configuration.
-// Called by ConfigStore after each load/reload.
 func Set(enabled bool, rawURL string) {
 	s := &proxyState{enabled: enabled, url: rawURL}
 	if enabled && rawURL != "" {
@@ -47,10 +39,6 @@ func Set(enabled bool, rawURL string) {
 	}
 }
 
-// ProxyFunc returns an http.Transport.Proxy-compatible callback that
-// reads the current proxy state on every request. Returns nil (no proxy)
-// when proxy is disabled, unconfigured, has an invalid URL, or the target
-// is the local machine / a private network address.
 func ProxyFunc() func(*http.Request) (*url.URL, error) {
 	return func(req *http.Request) (*url.URL, error) {
 		s := state.Load()
@@ -65,9 +53,6 @@ func ProxyFunc() func(*http.Request) (*url.URL, error) {
 	}
 }
 
-// isLocalTarget reports whether the request targets the local machine or a
-// private network address. Local model servers (127.0.0.1 / LAN GPU boxes)
-// must never be routed through the proxy, otherwise they become unreachable.
 func isLocalTarget(u *url.URL) bool {
 	host := u.Hostname()
 	if host == "" {
@@ -79,7 +64,7 @@ func isLocalTarget(u *url.URL) bool {
 	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
-		return false // 域名（如 api.openai.com）走代理
+		return false
 	}
 	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
 }

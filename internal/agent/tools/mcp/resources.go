@@ -18,12 +18,10 @@ type ResourceContents = mcp.ResourceContents
 
 var allResources = csync.NewMap[string, []*Resource]()
 
-// Resources returns all available MCP resources.
 func Resources() iter.Seq2[string, []*Resource] {
 	return allResources.Seq2()
 }
 
-// ListResources returns the current resources for an MCP server.
 func ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([]*Resource, error) {
 	session, err := getOrRenewClient(ctx, cfg, name)
 	if err != nil {
@@ -42,7 +40,6 @@ func ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([
 	return resources, nil
 }
 
-// ReadResource reads the contents of a resource from an MCP server.
 func ReadResource(ctx context.Context, cfg *config.ConfigStore, name, uri string) ([]*ResourceContents, error) {
 	session, err := getOrRenewClient(ctx, cfg, name)
 	if err != nil {
@@ -55,8 +52,6 @@ func ReadResource(ctx context.Context, cfg *config.ConfigStore, name, uri string
 	return result.Contents, nil
 }
 
-// RefreshResources gets the updated list of resources from the MCP and updates the
-// global state.
 func RefreshResources(ctx context.Context, name string) {
 	session, ok := sessions.Get(name)
 	if !ok {
@@ -83,7 +78,6 @@ func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
 	}
 	result, err := c.ListResources(ctx, &mcp.ListResourcesParams{})
 	if err != nil {
-		// Handle "Method not found" errors from MCP servers that don't support resources/list.
 		if isMethodNotFoundError(err) {
 			slog.Warn("MCP server does not support resources/list", "error", err)
 			return nil, nil
@@ -93,7 +87,6 @@ func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
 	return result.Resources, nil
 }
 
-// isMethodNotFoundError checks if the error is a JSON-RPC "Method not found" error.
 func isMethodNotFoundError(err error) bool {
 	var rpcErr *jsonrpc.Error
 	return errors.As(err, &rpcErr) && rpcErr != nil && rpcErr.Code == jsonrpc.CodeMethodNotFound

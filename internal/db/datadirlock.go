@@ -102,9 +102,6 @@ func writeOwnerInfo(path string) error {
 	return os.WriteFile(path, payload, 0o600)
 }
 
-// readOwnerInfo returns the lock file's recorded owner, if it parses.
-// A missing or malformed file yields an empty struct and no error;
-// the caller decides what to surface to the user.
 func readOwnerInfo(path string) dataDirOwnerInfo {
 	raw, err := os.ReadFile(path)
 	if err != nil || len(raw) == 0 {
@@ -115,8 +112,6 @@ func readOwnerInfo(path string) dataDirOwnerInfo {
 	return info
 }
 
-// contendedLockError builds a wrapped ErrDataDirLocked annotated with
-// whatever owner metadata is currently in the lock file.
 func contendedLockError(dataDir, lockPath string) error {
 	info := readOwnerInfo(lockPath)
 	details := ""

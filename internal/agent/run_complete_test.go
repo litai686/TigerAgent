@@ -28,8 +28,6 @@ func TestSessionAgentRun_QueueStripsOnComplete(t *testing.T) {
 	}).(*sessionAgent)
 
 	const sessionID = "queued-session"
-	// Mark the session as busy so Run takes the queue branch
-	// without needing a real model.
 	a.activeRequests.Set(sessionID, func() {})
 
 	var called bool
@@ -58,14 +56,6 @@ func TestSessionAgentRun_QueueStripsOnComplete(t *testing.T) {
 			"RunComplete still correlates with the originating SendMessage")
 }
 
-// TestDrainQueueForStep_FiltersUnderDispatchLock verifies that the queue
-// drain evaluates the per-session cancel mark while holding the dispatch
-// mutex (canceledBySeq's documented precondition). Queued calls at or
-// below the cancel high-water mark are dropped, calls queued after the
-// cancel (higher seq) are folded, untracked enqueues (seq == 0) are
-// dropped whenever any mark is present, and the queue is cleared. These
-// calls carry no RunID, so all foldable survivors are returned for
-// folding (the existing follow-up behavior).
 func TestDrainQueueForStep_FiltersUnderDispatchLock(t *testing.T) {
 	t.Parallel()
 
@@ -82,7 +72,6 @@ func TestDrainQueueForStep_FiltersUnderDispatchLock(t *testing.T) {
 		{SessionID: sessionID, Prompt: "after", acceptSeq: 3},
 		{SessionID: sessionID, Prompt: "untracked", acceptSeq: 0},
 	})
-	// Cancel high-water mark at seq 2: seq <= 2 and seq == 0 are covered.
 	a.cancelMark.Set(sessionID, 2)
 
 	fold, canceledWithRunID := a.drainQueueForStep(sessionID)
@@ -97,8 +86,6 @@ func TestDrainQueueForStep_FiltersUnderDispatchLock(t *testing.T) {
 	require.False(t, ok, "drain must clear the session message queue when nothing is kept")
 }
 
-// TestDrainQueueForStep_NoMarkFoldsAllNonRunID verifies that with no
-// cancel mark recorded, every queued call without a RunID is folded.
 func TestDrainQueueForStep_NoMarkFoldsAllNonRunID(t *testing.T) {
 	t.Parallel()
 
@@ -119,13 +106,6 @@ func TestDrainQueueForStep_NoMarkFoldsAllNonRunID(t *testing.T) {
 	require.Empty(t, canceledWithRunID)
 }
 
-// TestDrainQueueForStep_KeepsRunIDPromptsQueued is the core of fix 2: a
-// queued prompt that carries a RunID must NOT be folded into the active
-// turn. Folding it would silently absorb it into another turn and never
-// publish a RunComplete for its RunID, hanging a non-interactive caller that
-// blocks on that event. Such prompts are left in the queue so the
-// recursive run path gives each its own turn and its own RunComplete.
-// Non-RunID prompts are still folded.
 func TestDrainQueueForStep_KeepsRunIDPromptsQueued(t *testing.T) {
 	t.Parallel()
 
@@ -155,11 +135,6 @@ func TestDrainQueueForStep_KeepsRunIDPromptsQueued(t *testing.T) {
 	require.Equal(t, "run-b", kept[1].RunID)
 }
 
-// TestDrainQueueForStep_ReportsCanceledRunIDDrops verifies that a queued
-// prompt carrying a RunID that is dropped because a cancel covers it is
-// reported in canceledWithRunID so the caller can publish its terminal
-// cancelled RunComplete. A canceled prompt without a RunID is dropped
-// silently as before.
 func TestDrainQueueForStep_ReportsCanceledRunIDDrops(t *testing.T) {
 	t.Parallel()
 
@@ -190,20 +165,12 @@ func TestDrainQueueForStep_ReportsCanceledRunIDDrops(t *testing.T) {
 	require.Equal(t, "run-survives", kept[0].RunID)
 }
 
-// TestRunCompletePublisher_MustDeliverOverTakesPublish exercises the
-// pubsub.Publisher interface change end-to-end: a Broker is the only
-// concrete Publisher implementation and must satisfy both Publish and
-// PublishMustDeliver. The coordinator's final RunComplete emit relies
-// on PublishMustDeliver to apply bounded-blocking semantics so a
-// momentarily-full subscriber buffer can't silently drop the
-// authoritative end-of-run event.
 func TestRunCompletePublisher_MustDeliverOverTakesPublish(t *testing.T) {
 	t.Parallel()
 
 	broker := pubsub.NewBroker[notify.RunComplete]()
 	t.Cleanup(broker.Shutdown)
 
-	// Subscribe before publishing so the event is delivered.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ch := broker.Subscribe(ctx)
@@ -220,11 +187,6 @@ func TestRunCompletePublisher_MustDeliverOverTakesPublish(t *testing.T) {
 	}
 }
 
-// requireSingleCancelledRunComplete reads exactly one RunComplete from ch,
-// asserts it is the cancelled terminal event for runID, and verifies no
-// second event arrives. This observes the published pubsub event rather
-// than internal bookkeeping, which is the contract a non-interactive caller
-// blocking on the broker actually relies on.
 func requireSingleCancelledRunComplete(t *testing.T, ch <-chan pubsub.Event[notify.RunComplete], sessionID, runID string) {
 	t.Helper()
 	select {
@@ -244,14 +206,6 @@ func requireSingleCancelledRunComplete(t *testing.T, ch <-chan pubsub.Event[noti
 	}
 }
 
-// TestCancel_QueuedRunIDPromptPublishesCancelledRunComplete proves the
-// terminal-event behavior end-to-end: a RunID-bearing prompt sitting in
-// the queue that is canceled while queued (via the public Cancel path,
-// which routes through clearQueueAndNotify -> publishCanceledQueueDrops)
-// must emit exactly one cancelled RunComplete on the broker for its
-// RunID. A queued prompt without a RunID is dropped silently. This is the
-// coverage the earlier drain test lacked: it asserted the returned
-// bookkeeping slice, not the published event a non-interactive caller awaits.
 func TestCancel_QueuedRunIDPromptPublishesCancelledRunComplete(t *testing.T) {
 	t.Parallel()
 
@@ -283,13 +237,6 @@ func TestCancel_QueuedRunIDPromptPublishesCancelledRunComplete(t *testing.T) {
 	require.False(t, ok, "Cancel must clear the queue")
 }
 
-// TestDrainQueueForStep_DroppedRunIDPublishesCancelledRunComplete drives
-// the production drain sequence (drainQueueForStep then
-// publishCanceledQueueDrops, mirroring the PrepareStep handoff) and
-// asserts the dropped RunID-bearing prompt actually publishes exactly one
-// cancelled RunComplete on the broker. The companion bookkeeping test
-// covers the returned slice; this one covers the observable terminal
-// event.
 func TestDrainQueueForStep_DroppedRunIDPublishesCancelledRunComplete(t *testing.T) {
 	t.Parallel()
 

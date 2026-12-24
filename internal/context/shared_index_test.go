@@ -25,15 +25,12 @@ func TestSharedIndexesReuseOneHydration(t *testing.T) {
 	require.True(t, m1.Index == m2.Index, "same data dir must share one index")
 	require.True(t, m1.EntityIndex == m2.EntityIndex)
 
-	// Hydration is lazy: construction alone must leave the indexes empty.
 	require.Empty(t, m1.Index.Search("s1", "archive entry", 10))
 
-	// First recall hydrates from the store and both managers see the entry.
 	found := m2.Recall("s1", "archive entry", 10)
 	require.Len(t, found, 1)
 	require.Equal(t, "e1", found[0].ID)
 
-	// Entries added through one manager are visible through the other.
 	m1.Index.Add(Entry{ID: "e2", SessionID: "s2", Text: "second archived entry"})
 	found = m2.Recall("s2", "second archived", 10)
 	require.Len(t, found, 1)
@@ -61,8 +58,6 @@ func TestPrivateIndexesAreNotShared(t *testing.T) {
 	require.Empty(t, NewManagerWithStore(store).Recall("s", "private", 10))
 }
 
-// gatedStore blocks LoadAllErr until the test releases it and counts
-// hydrations.
 type gatedStore struct {
 	loads   atomic.Int32
 	started chan struct{}
@@ -85,7 +80,6 @@ func (s *gatedStore) Delete(string) error                     { return nil }
 func (s *gatedStore) PruneOrphans([]string) (int64, error)    { return 0, nil }
 func (s *gatedStore) Close() error                            { return nil }
 
-// flakyStore fails the first LoadAllErr and succeeds afterwards.
 type flakyStore struct {
 	calls   atomic.Int32
 	entries []StoredEntry
@@ -109,9 +103,6 @@ func (s *flakyStore) Delete(string) error                     { return nil }
 func (s *flakyStore) PruneOrphans([]string) (int64, error)    { return 0, nil }
 func (s *flakyStore) Close() error                            { return nil }
 
-// TestSharedIndexesRetryAfterLoadFailure: a transient hydration failure must
-// not mark the shared index as loaded — the next recall retries instead of
-// silently losing the whole archive for the workspace's lifetime.
 func TestSharedIndexesRetryAfterLoadFailure(t *testing.T) {
 	store := &flakyStore{entries: []StoredEntry{{
 		Entry: Entry{ID: "e1", SessionID: "s", Text: "retry hydration"},

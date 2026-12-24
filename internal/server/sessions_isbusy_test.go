@@ -60,12 +60,9 @@ func (s *stubCoordinator) Model() agent.Model                            { retur
 func (s *stubCoordinator) UpdateModels(context.Context) error            { return nil }
 func (s *stubCoordinator) GenerateTitle(context.Context, string, string) {}
 
-// stubSessions is a minimal session.Service that returns a fixed list
-// (and supports Get by ID). All other methods return zero values; the
-// IsBusy tests do not exercise them.
 type stubSessions struct {
-	session.Service // embed nil to inherit the unexported broker methods
-	all             []session.Session
+	session.Service
+	all []session.Session
 }
 
 func (s *stubSessions) List(context.Context) ([]session.Session, error) {
@@ -81,9 +78,6 @@ func (s *stubSessions) Get(_ context.Context, id string) (session.Session, error
 	return session.Session{}, errors.New("not found")
 }
 
-// buildBusyWorkspace returns a controller wired to a backend that owns
-// a single workspace whose AgentCoordinator reports the named session
-// as busy.
 func buildBusyWorkspace(t *testing.T, sessionID string, busy bool) (*controllerV1, string) {
 	t.Helper()
 
@@ -157,9 +151,6 @@ func TestSessionGetIncludesIsBusy(t *testing.T) {
 	require.True(t, got.IsBusy)
 }
 
-// TestIsSessionBusyNilSafe verifies the helper tolerates a missing
-// workspace, app, or coordinator — phase A handlers rely on this so
-// they can pass GetWorkspace's result through without an extra guard.
 func TestIsSessionBusyNilSafe(t *testing.T) {
 	t.Parallel()
 
@@ -168,9 +159,6 @@ func TestIsSessionBusyNilSafe(t *testing.T) {
 	require.False(t, isSessionBusy(&backend.Workspace{App: &app.App{}}, "x"))
 }
 
-// TestProtoSessionIsBusyBackwardCompat verifies older consumers that
-// unmarshal proto.Session without knowing about IsBusy still succeed
-// and ignore the new field harmlessly.
 func TestProtoSessionIsBusyBackwardCompat(t *testing.T) {
 	t.Parallel()
 
@@ -178,8 +166,6 @@ func TestProtoSessionIsBusyBackwardCompat(t *testing.T) {
 	raw, err := json.Marshal(wire)
 	require.NoError(t, err)
 
-	// Old client shape: same struct minus IsBusy. We model this by
-	// unmarshaling into a struct that doesn't declare the field.
 	type oldSession struct {
 		ID    string `json:"id"`
 		Title string `json:"title"`
@@ -190,9 +176,6 @@ func TestProtoSessionIsBusyBackwardCompat(t *testing.T) {
 	require.Equal(t, "t", old.Title)
 }
 
-// buildMultiSessionWorkspace returns a controller wired to a backend
-// that owns a workspace with the given session IDs. Used to exercise
-// AttachedClients counts across more than one session.
 func buildMultiSessionWorkspace(t *testing.T, sessionIDs ...string) (*controllerV1, *backend.Workspace) {
 	t.Helper()
 
@@ -210,16 +193,12 @@ func buildMultiSessionWorkspace(t *testing.T, sessionIDs ...string) (*controller
 		App:  a,
 	}
 	backend.InsertWorkspaceForTest(b, ws)
-	// Synthetic workspaces have an incomplete App; bypass the
-	// default teardown to avoid panics when the last client detaches.
 	backend.SetWorkspaceShutdownFnForTest(ws, func() {})
 
 	s := &Server{backend: b}
 	return &controllerV1{backend: b, server: s}, ws
 }
 
-// listSessions invokes handleGetWorkspaceSessions and returns the
-// decoded response so tests can assert per-session counts.
 func listSessions(t *testing.T, c *controllerV1, wsID string) []proto.Session {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/workspaces/"+wsID+"/sessions", nil)
@@ -240,19 +219,14 @@ func countsBySessionID(sessions []proto.Session) map[string]int {
 	return out
 }
 
-// TestSessionListIncludesAttachedClients walks two sessions through
-// the same lifecycle covered by TestAttachedClients_BasicLifecycle in
-// the backend package, but observed at the handler boundary.
 func TestSessionListIncludesAttachedClients(t *testing.T) {
 	t.Parallel()
 	c, ws := buildMultiSessionWorkspace(t, "S1", "S2")
 
-	// No attached clients yet.
 	counts := countsBySessionID(listSessions(t, c, ws.ID))
 	require.Equal(t, 0, counts["S1"])
 	require.Equal(t, 0, counts["S2"])
 
-	// Attach A, set to S1: S1=1.
 	cidA := uuid.New().String()
 	require.NoError(t, c.backend.AttachClient(ws.ID, cidA))
 	t.Cleanup(func() { c.backend.DetachClient(ws.ID, cidA) })
@@ -261,7 +235,6 @@ func TestSessionListIncludesAttachedClients(t *testing.T) {
 	require.Equal(t, 1, counts["S1"])
 	require.Equal(t, 0, counts["S2"])
 
-	// Attach B, set to S1: S1=2.
 	cidB := uuid.New().String()
 	require.NoError(t, c.backend.AttachClient(ws.ID, cidB))
 	require.NoError(t, c.backend.SetCurrentSession(ws.ID, cidB, "S1"))
@@ -269,23 +242,17 @@ func TestSessionListIncludesAttachedClients(t *testing.T) {
 	require.Equal(t, 2, counts["S1"])
 	require.Equal(t, 0, counts["S2"])
 
-	// B switches to S2: counts redistribute.
 	require.NoError(t, c.backend.SetCurrentSession(ws.ID, cidB, "S2"))
 	counts = countsBySessionID(listSessions(t, c, ws.ID))
 	require.Equal(t, 1, counts["S1"])
 	require.Equal(t, 1, counts["S2"])
 
-	// B detaches: S2 drops to 0.
 	c.backend.DetachClient(ws.ID, cidB)
 	counts = countsBySessionID(listSessions(t, c, ws.ID))
 	require.Equal(t, 1, counts["S1"])
 	require.Equal(t, 0, counts["S2"])
 }
 
-// TestSessionListExcludesHoldOnlyClient verifies that a registered
-// client without an SSE stream (streams == 0) does not contribute to
-// AttachedClients, even though it has an entry in the workspace's
-// clients map.
 func TestSessionListExcludesHoldOnlyClient(t *testing.T) {
 	t.Parallel()
 	c, ws := buildMultiSessionWorkspace(t, "S1")
@@ -298,9 +265,6 @@ func TestSessionListExcludesHoldOnlyClient(t *testing.T) {
 	require.Equal(t, 0, counts["S1"], "hold-only client must not be counted")
 }
 
-// TestSessionListExcludesUnselectedAttachedClient verifies that a
-// client with a live SSE stream but no current session
-// (currentSessionID == "") does not show up under any session's count.
 func TestSessionListExcludesUnselectedAttachedClient(t *testing.T) {
 	t.Parallel()
 	c, ws := buildMultiSessionWorkspace(t, "S1")
@@ -308,15 +272,12 @@ func TestSessionListExcludesUnselectedAttachedClient(t *testing.T) {
 	cid := uuid.New().String()
 	require.NoError(t, c.backend.AttachClient(ws.ID, cid))
 	t.Cleanup(func() { c.backend.DetachClient(ws.ID, cid) })
-	// Intentionally do NOT call SetCurrentSession.
 
 	counts := countsBySessionID(listSessions(t, c, ws.ID))
 	require.Equal(t, 0, counts["S1"],
 		"attached client with no current session must not contribute to S1")
 }
 
-// TestSessionGetIncludesAttachedClients verifies the single-session
-// handler also populates AttachedClients.
 func TestSessionGetIncludesAttachedClients(t *testing.T) {
 	t.Parallel()
 	c, ws := buildMultiSessionWorkspace(t, "S1")

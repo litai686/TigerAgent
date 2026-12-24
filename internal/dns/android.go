@@ -1,7 +1,3 @@
-// Package dns configures Go's DNS resolver for Termux/Android where
-// Go's pure-Go resolver reads /etc/resolv.conf which points to
-// non-functional loopback nameservers.
-// The package uses runtime detection — no build tags required.
 package dns
 
 import (
@@ -21,8 +17,6 @@ func init() {
 	}
 }
 
-// dialWithFallback returns a resolver Dial func that tries each
-// nameserver in order, falling through on failure.
 func dialWithFallback(nameservers []string) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, _ string) (net.Conn, error) {
 		var lastErr error

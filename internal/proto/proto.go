@@ -22,64 +22,32 @@ type Workspace struct {
 	ClientID string         `json:"client_id,omitempty"`
 	Config   *config.Config `json:"config,omitempty"`
 	Env      []string       `json:"env,omitempty"`
-	// Skills carries the snapshot of skill discovery state at workspace
-	// creation time. Subsequent updates flow through the SSE event
-	// stream.
-	Skills []SkillState `json:"skills,omitempty"`
+	Skills   []SkillState   `json:"skills,omitempty"`
 }
 
-// Error represents an error response.
 type Error struct {
 	Message string `json:"message"`
 }
 
-// ConfigChanged is published whenever the workspace's configuration is
-// mutated by a backend operation. Clients react by re-fetching the
-// workspace snapshot so cached config stays in sync across subscribers.
 type ConfigChanged struct {
 	WorkspaceID string `json:"workspace_id"`
 }
 
-// CurrentSession is the request body for the per-client
-// current-session endpoint. An empty SessionID clears the entry.
 type CurrentSession struct {
 	SessionID string `json:"session_id"`
 }
 
-// RunComplete is the authoritative end-of-run signal for a session,
-// emitted exactly once per top-level agent turn after all message
-// updates for the turn have flushed. Clients that need a reliable
-// completion contract (notably non-interactive clients in client/server mode)
-// should listen for this event filtered by RunID (preferred) — or
-// by SessionID when no RunID was supplied — and use Text and
-// MessageID to reconcile any output they have already streamed from
-// earlier message events. Error is non-empty when the run terminated
-// with an error; Cancelled is true when terminated due to context
-// cancellation.
-//
-// RunID echoes the value the caller set on AgentMessage.RunID. It is
-// the only safe correlator when the caller's prompt was queued
-// behind a busy session: another turn's RunComplete for the same
-// SessionID may arrive first, and filtering by SessionID alone
-// would terminate the caller before its own turn ran.
 type RunComplete struct {
-	SessionID string `json:"session_id"`
-	RunID     string `json:"run_id,omitempty"`
-	MessageID string `json:"message_id"`
-	Text      string `json:"text,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Cancelled bool   `json:"cancelled,omitempty"`
-	// EmptyOutput is true when the run ended normally but produced no
-	// usable output (no text, no tool call). Clients surface it instead
-	// of treating the turn as a silent success.
-	EmptyOutput bool `json:"empty_output,omitempty"`
-	// IncompleteTodos is the number of todo items still pending/in_progress
-	// when the run ended normally. Clients warn the user that the task list
-	// was not finished even though the turn produced a final answer.
-	IncompleteTodos int `json:"incomplete_todos,omitempty"`
+	SessionID       string `json:"session_id"`
+	RunID           string `json:"run_id,omitempty"`
+	MessageID       string `json:"message_id"`
+	Text            string `json:"text,omitempty"`
+	Error           string `json:"error,omitempty"`
+	Cancelled       bool   `json:"cancelled,omitempty"`
+	EmptyOutput     bool   `json:"empty_output,omitempty"`
+	IncompleteTodos int    `json:"incomplete_todos,omitempty"`
 }
 
-// SkillInfo describes a visible skill exposed to a frontend.
 type SkillInfo struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
@@ -89,19 +57,15 @@ type SkillInfo struct {
 	UserInvocable bool   `json:"user_invocable"`
 }
 
-// ReadSkillRequest is the request body for reading a skill's content.
 type ReadSkillRequest struct {
 	SkillID string `json:"skill_id"`
 }
 
-// ReadSkillResponse is the response for reading a skill's content.
 type ReadSkillResponse struct {
 	Content []byte          `json:"content"`
 	Result  SkillReadResult `json:"result"`
 }
 
-// SkillReadResult holds metadata about a skill returned alongside its
-// content.
 type SkillReadResult struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -109,7 +73,6 @@ type SkillReadResult struct {
 	Builtin     bool   `json:"builtin"`
 }
 
-// AgentInfo represents information about the agent.
 type AgentInfo struct {
 	IsBusy   bool                 `json:"is_busy"`
 	IsReady  bool                 `json:"is_ready"`
@@ -117,25 +80,10 @@ type AgentInfo struct {
 	ModelCfg config.SelectedModel `json:"model_cfg"`
 }
 
-// IsZero checks if the AgentInfo is zero-valued.
 func (a AgentInfo) IsZero() bool {
 	return !a.IsBusy && !a.IsReady && a.Model.ID == ""
 }
 
-// AgentMessage represents a message sent to the agent.
-//
-// RunID, when non-empty, is echoed back on the [RunComplete] event
-// emitted for the resulting turn. Callers that need to correlate a
-// specific SendMessage with its terminal event (notably
-// non-interactive clients, which may attach to a busy session whose currently
-// running turn finishes first) should set it to a fresh unique
-// value before the request. Server-side propagation flows through
-// agent.WithRunID on the request context into the
-// SessionAgentCall; it is preserved across the busy-session queue.
-// When empty the resulting RunComplete carries an empty RunID and
-// callers must fall back to SessionID-only filtering, which
-// remains correct only when no other turns are in flight for the
-// same session.
 type AgentMessage struct {
 	SessionID   string        `json:"session_id"`
 	RunID       string        `json:"run_id,omitempty"`
@@ -144,24 +92,12 @@ type AgentMessage struct {
 	Decision    *DecisionSpec `json:"decision,omitempty"`
 }
 
-// DecisionSpec opts a single run into the server-side decision mode: the turn
-// runs as a dedicated single-shot decision turn (no tools, no nudges, one
-// structured result required) instead of the normal agentic loop.
-//
-// Omitting it keeps the request byte-for-byte identical to the previous
-// behaviour, so clients that never send it (e.g. the TUI) are unaffected.
 type DecisionSpec struct {
-	// Mode is one of auto, choice, bool, score.
-	Mode string `json:"mode"`
-	// ToolPolicy is currently limited to "none" (a decision turn is an
-	// answer, not an execution).
-	ToolPolicy string `json:"tool_policy,omitempty"`
-	// StructuredOutput is "auto" (default) or "off".
+	Mode             string `json:"mode"`
+	ToolPolicy       string `json:"tool_policy,omitempty"`
 	StructuredOutput string `json:"structured_output,omitempty"`
 }
 
-// ToSpec converts the wire-level decision spec into the agent-side domain type.
-// A nil receiver maps to nil, i.e. an ordinary turn.
 func (d *DecisionSpec) ToSpec() *decision.Spec {
 	if d == nil {
 		return nil
@@ -173,31 +109,26 @@ func (d *DecisionSpec) ToSpec() *decision.Spec {
 	}
 }
 
-// ShellCommandRequest represents a request to run a shell command directly.
 type ShellCommandRequest struct {
 	SessionID string `json:"session_id"`
 	Command   string `json:"command"`
 	TermWidth int    `json:"term_width,omitempty"`
 }
 
-// ShellCommandResponse represents the result of a direct shell command.
 type ShellCommandResponse struct {
 	Output   string `json:"output"`
 	ExitCode int    `json:"exit_code"`
 }
 
-// AgentSession represents a session with its busy status.
 type AgentSession struct {
 	Session
 	IsBusy bool `json:"is_busy"`
 }
 
-// IsZero checks if the AgentSession is zero-valued.
 func (a AgentSession) IsZero() bool {
 	return a.ID == "" && !a.IsBusy
 }
 
-// PermissionAction represents an action taken on a permission request.
 type PermissionAction string
 
 const (

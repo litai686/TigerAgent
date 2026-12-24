@@ -58,17 +58,14 @@ func TestLitellmEnricher(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, result, 3)
 
-		// gpt-4o should have all fields populated.
 		require.Equal(t, int64(128000), result[0].ContextWindow)
 		require.Equal(t, int64(16384), result[0].DefaultMaxTokens)
 		require.InDelta(t, 2.5, result[0].CostPer1MIn, 0.01)
 		require.InDelta(t, 10.0, result[0].CostPer1MOut, 0.01)
 
-		// claude-3-opus should have context window and max tokens.
 		require.Equal(t, int64(200000), result[1].ContextWindow)
 		require.Equal(t, int64(4096), result[1].DefaultMaxTokens)
 
-		// unknown-model should be unchanged.
 		require.Equal(t, int64(0), result[2].ContextWindow)
 	})
 
@@ -100,7 +97,6 @@ func TestLitellmEnricher(t *testing.T) {
 		result, err := e.EnrichModels(context.Background(), cfg, &mockResolver{}, models)
 		require.NoError(t, err)
 
-		// User overrides should be preserved.
 		require.Equal(t, int64(200000), result[0].ContextWindow)
 		require.Equal(t, int64(32768), result[0].DefaultMaxTokens)
 		require.Equal(t, "GPT-4o Custom", result[0].Name)

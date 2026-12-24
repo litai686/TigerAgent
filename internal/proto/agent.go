@@ -5,51 +5,37 @@ import (
 	"errors"
 )
 
-// AgentEventType represents the type of agent event.
 type AgentEventType string
 
 const (
 	AgentEventTypeError     AgentEventType = "error"
 	AgentEventTypeResponse  AgentEventType = "response"
 	AgentEventTypeSummarize AgentEventType = "summarize"
-	// AgentEventTypeThinking signals the agent is still streaming
-	// reasoning without visible output; Progress carries a hint such as
-	// how long it has been thinking.
-	AgentEventTypeThinking AgentEventType = "thinking"
+	AgentEventTypeThinking  AgentEventType = "thinking"
 )
 
-// MarshalText implements the [encoding.TextMarshaler] interface.
 func (t AgentEventType) MarshalText() ([]byte, error) {
 	return []byte(t), nil
 }
 
-// UnmarshalText implements the [encoding.TextUnmarshaler] interface.
 func (t *AgentEventType) UnmarshalText(text []byte) error {
 	*t = AgentEventType(text)
 	return nil
 }
 
-// AgentEvent represents an event emitted by the agent.
 type AgentEvent struct {
 	Type    AgentEventType `json:"type"`
 	Message Message        `json:"message"`
 	Error   error          `json:"error,omitempty"`
 
-	// RunID echoes the caller-supplied AgentMessage.RunID for the run
-	// that produced this event. It lets observers (notably
-	// non-interactive clients) attribute an error event to a specific request
-	// instead of to any in-flight run on the session. Empty when no
-	// caller set one.
 	RunID string `json:"run_id,omitempty"`
 
-	// When summarizing.
 	SessionID    string `json:"session_id,omitempty"`
 	SessionTitle string `json:"session_title,omitempty"`
 	Progress     string `json:"progress,omitempty"`
 	Done         bool   `json:"done,omitempty"`
 }
 
-// MarshalJSON implements the [json.Marshaler] interface.
 func (e AgentEvent) MarshalJSON() ([]byte, error) {
 	type Alias AgentEvent
 	return json.Marshal(&struct {
@@ -66,7 +52,6 @@ func (e AgentEvent) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalJSON implements the [json.Unmarshaler] interface.
 func (e *AgentEvent) UnmarshalJSON(data []byte) error {
 	type Alias AgentEvent
 	aux := &struct {

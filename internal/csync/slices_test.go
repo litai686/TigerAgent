@@ -18,7 +18,7 @@ func TestLazySlice_Seq(t *testing.T) {
 		t.Helper()
 		data := []string{"a", "b", "c"}
 		s := NewLazySlice(func() []string {
-			time.Sleep(10 * time.Millisecond) // Small delay to ensure loading happens
+			time.Sleep(10 * time.Millisecond)
 			return data
 		})
 		require.Equal(t, data, slices.Collect(s.Seq()))
@@ -60,7 +60,7 @@ func TestLazySlice_EarlyBreak(t *testing.T) {
 		t.Helper()
 		data := []string{"a", "b", "c", "d", "e"}
 		s := NewLazySlice(func() []string {
-			time.Sleep(10 * time.Millisecond) // Small delay to ensure loading happens
+			time.Sleep(10 * time.Millisecond)
 			return data
 		})
 
@@ -87,7 +87,6 @@ func TestSlice(t *testing.T) {
 		s := NewSliceFrom(original)
 		require.Equal(t, 3, s.Len())
 
-		// Verify it's a copy, not a reference
 		original[0] = 999
 		val, ok := s.Get(0)
 		require.True(t, ok)
@@ -116,11 +115,9 @@ func TestSlice(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, "b", val)
 
-		// Out of bounds
 		_, ok = s.Get(10)
 		require.False(t, ok)
 
-		// Negative index
 		_, ok = s.Get(-1)
 		require.False(t, ok)
 	})
@@ -136,7 +133,6 @@ func TestSlice(t *testing.T) {
 		require.Equal(t, 3, s.Len())
 		require.Equal(t, newItems, slices.Collect(s.Seq()))
 
-		// Verify it's a copy
 		newItems[0] = 999
 		val, ok := s.Get(0)
 		require.True(t, ok)
@@ -150,7 +146,6 @@ func TestSlice(t *testing.T) {
 		copied := slices.Collect(s.Seq())
 		require.Equal(t, original, copied)
 
-		// Verify it's a copy
 		copied[0] = 999
 		val, ok := s.Get(0)
 		require.True(t, ok)
@@ -189,7 +184,6 @@ func TestSlice(t *testing.T) {
 
 		var wg sync.WaitGroup
 
-		// Concurrent appends
 		for i := range numGoroutines {
 			wg.Add(2)
 			go func(start int) {
@@ -201,14 +195,13 @@ func TestSlice(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				for range itemsPerGoroutine {
-					s.Len() // Just read the length
+					s.Len()
 				}
 			}()
 		}
 
 		wg.Wait()
 
-		// Should have all items
 		require.Equal(t, numGoroutines*itemsPerGoroutine, s.Len())
 	})
 }

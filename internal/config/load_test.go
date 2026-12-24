@@ -212,7 +212,6 @@ func TestLoadFromConfigPaths_InvalidJSON(t *testing.T) {
 	})
 }
 
-// testStore wraps a Config in a minimal ConfigStore for testing.
 func testStore(cfg *Config) *ConfigStore {
 	return &ConfigStore{config: cfg}
 }
@@ -255,8 +254,6 @@ func TestConfig_setDefaults(t *testing.T) {
 	})
 
 	t.Run("preserves absolute configured data directory", func(t *testing.T) {
-		// Use a platform-appropriate absolute path so the test runs
-		// the same way on POSIX and Windows.
 		absDir := filepath.Join(t.TempDir(), "data")
 		cfg := &Config{Options: &Options{DataDirectory: absDir}}
 
@@ -266,15 +263,10 @@ func TestConfig_setDefaults(t *testing.T) {
 	})
 
 	t.Run("workspace merge re-entry keeps an absolute data directory", func(t *testing.T) {
-		// Simulate the load and reload paths: defaults are applied
-		// twice with the data directory potentially carried through
-		// from an earlier merge as a relative string.
 		workingDir := filepath.Join(t.TempDir(), "worktree")
 		cfg := &Config{}
 		cfg.setDefaults(workingDir, "")
 
-		// Workspace JSON sets data_directory to a relative value; the
-		// merge replaces the struct, then setDefaults runs again.
 		cfg.Options.DataDirectory = "./state"
 		cfg.setDefaults(workingDir, "")
 
@@ -320,9 +312,6 @@ func TestConfig_setDefaults(t *testing.T) {
 		sub := filepath.Join(worktree, "pkg")
 		require.NoError(t, os.Mkdir(sub, 0o755))
 
-		// Make worktree a real git repo so the boundary detection
-		// resolves to it, mirroring what happens with linked worktrees
-		// in real usage.
 		gitInit := exec.CommandContext(t.Context(), "git", "init", "-q")
 		gitInit.Dir = worktree
 		require.NoError(t, gitInit.Run())
@@ -330,9 +319,6 @@ func TestConfig_setDefaults(t *testing.T) {
 		cfg := &Config{}
 		cfg.setDefaults(sub, "")
 
-		// Resolve symlinks because TempDir on macOS sits under /var
-		// which is a symlink to /private/var. The data directory has
-		// not been created yet, so resolve its parent and join.
 		gotDir, gotName := filepath.Split(cfg.Options.DataDirectory)
 		gotEvalDir, err := filepath.EvalSymlinks(filepath.Clean(gotDir))
 		require.NoError(t, err)
@@ -367,7 +353,6 @@ func TestConfig_configureProviders(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, cfg.Providers.Len())
 
-	// We want to make sure that we keep the configured API key as a placeholder
 	pc, _ := cfg.Providers.Get("openai")
 	require.Equal(t, "$OPENAI_API_KEY", pc.APIKey)
 }
@@ -399,7 +384,6 @@ func TestConfig_configureProvidersWithOverride(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, cfg.Providers.Len())
 
-	// We want to make sure that we keep the configured API key as a placeholder
 	pc, _ := cfg.Providers.Get("openai")
 	require.Equal(t, "xyz", pc.APIKey)
 	require.Equal(t, "https://api.openai.com/v2", pc.BaseURL)
@@ -438,13 +422,10 @@ func TestConfig_configureProvidersWithNewProvider(t *testing.T) {
 	resolver := NewShellVariableResolver(env)
 	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
-	// Should be two because both the custom and the openai provider are configured
 	require.Equal(t, cfg.Providers.Len(), 2)
 
-	// We want to make sure that we keep the configured API key as a placeholder
 	pc, _ := cfg.Providers.Get("custom")
 	require.Equal(t, "xyz", pc.APIKey)
-	// Make sure we set the ID correctly
 	require.Equal(t, "custom", pc.ID)
 	require.Equal(t, "https://api.someendpoint.com/v2", pc.BaseURL)
 	require.Len(t, pc.Models, 1)
@@ -492,7 +473,6 @@ func TestConfig_configureProvidersBedrockWithoutCredentials(t *testing.T) {
 	resolver := NewShellVariableResolver(env)
 	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
-	// Provider should not be configured without credentials
 	require.Equal(t, cfg.Providers.Len(), 0)
 }
 
@@ -541,7 +521,6 @@ func TestConfig_configureProvidersVertexAIWithoutCredentials(t *testing.T) {
 	resolver := NewShellVariableResolver(env)
 	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
-	// Provider should not be configured without proper credentials
 	require.Equal(t, cfg.Providers.Len(), 0)
 }
 
@@ -562,7 +541,6 @@ func TestConfig_configureProvidersVertexAIMissingProject(t *testing.T) {
 	resolver := NewShellVariableResolver(env)
 	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
-	// Provider should not be configured without project
 	require.Equal(t, cfg.Providers.Len(), 0)
 }
 
@@ -586,7 +564,6 @@ func TestConfig_configureProvidersSetProviderID(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, cfg.Providers.Len(), 1)
 
-	// Provider ID should be set
 	pc, _ := cfg.Providers.Get("openai")
 	require.Equal(t, "openai", pc.ID)
 }
@@ -765,8 +742,6 @@ func TestConfig_configureProvidersWithDisabledProvider(t *testing.T) {
 	err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 	require.NoError(t, err)
 
-	// In the config-driven model, disabled providers are removed from the
-	// configured set entirely.
 	require.Equal(t, cfg.Providers.Len(), 0)
 	_, exists := cfg.Providers.Get("openai")
 	require.False(t, exists)
@@ -836,7 +811,6 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		// Discovery fails (unreachable URL) so provider is removed.
 		require.Equal(t, 0, cfg.Providers.Len())
 		_, exists := cfg.Providers.Get("custom")
 		require.False(t, exists)
@@ -901,12 +875,10 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		require.True(t, exists)
 		require.Len(t, p.Models, 2)
 
-		// User-specified model keeps its custom fields.
 		require.Equal(t, "existing-model", p.Models[0].ID)
 		require.Equal(t, "My Custom Name", p.Models[0].Name)
 		require.Equal(t, int64(200000), p.Models[0].ContextWindow)
 
-		// Discovered model is appended.
 		require.Equal(t, "discovered-model", p.Models[1].ID)
 	})
 
@@ -1335,7 +1307,6 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		require.NoError(t, err)
 		active, err := cfg.defaultActiveModel()
 		require.NoError(t, err)
-		// The alphabetically-first enabled provider (custom) is used.
 		require.Equal(t, "large-model", active.Model)
 		require.Equal(t, "custom", active.Provider)
 	})
@@ -1343,9 +1314,6 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 
 func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 	t.Run("when enabled, ignores all default providers and requires full specification", func(t *testing.T) {
-		// User references openai but doesn't fully specify it (no base_url, no
-		// models). This should be rejected because disable_default_providers
-		// treats all providers as custom.
 		cfg := &Config{
 			Options: &Options{
 				DisableDefaultProviders: true,
@@ -1365,14 +1333,12 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.ErrorContains(t, err, "no custom providers")
 
-		// openai should NOT be present because it lacks base_url and models.
 		require.Equal(t, 0, cfg.Providers.Len())
 		_, exists := cfg.Providers.Get("openai")
 		require.False(t, exists, "openai should not be present without full specification")
 	})
 
 	t.Run("when enabled, fully specified providers work", func(t *testing.T) {
-		// User fully specifies their provider.
 		cfg := &Config{
 			Options: &Options{
 				DisableDefaultProviders: true,
@@ -1395,20 +1361,17 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		// Only fully specified provider should be present.
 		require.Equal(t, 1, cfg.Providers.Len())
 		provider, exists := cfg.Providers.Get("my-llm")
 		require.True(t, exists, "my-llm should be present")
 		require.Equal(t, "https://my-llm.example.com/v1", provider.BaseURL)
 		require.Len(t, provider.Models, 1)
 
-		// Default openai should NOT be present.
 		_, exists = cfg.Providers.Get("openai")
 		require.False(t, exists, "openai should not be present")
 	})
 
 	t.Run("when disabled, includes all configured providers with valid credentials", func(t *testing.T) {
-		// User configures openai and anthropic, both API keys are available.
 		cfg := &Config{
 			Options: &Options{
 				DisableDefaultProviders: false,
@@ -1438,7 +1401,6 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.NoError(t, err)
 
-		// Both providers should be present.
 		require.Equal(t, 2, cfg.Providers.Len())
 		_, exists := cfg.Providers.Get("openai")
 		require.True(t, exists, "openai should be present")
@@ -1455,7 +1417,7 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 				"my-llm": {
 					APIKey:  "test-key",
 					BaseURL: "https://my-llm.example.com/v1",
-					Models:  []ModelInfo{}, // No models.
+					Models:  []ModelInfo{},
 				},
 			}),
 		}
@@ -1466,7 +1428,6 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.ErrorContains(t, err, "no custom providers")
 
-		// Discovery fails (unreachable URL) so provider is removed.
 		require.Equal(t, 0, cfg.Providers.Len())
 	})
 
@@ -1479,7 +1440,6 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 				"my-llm": {
 					APIKey: "test-key",
 					Models: []ModelInfo{{ID: "model"}},
-					// No BaseURL.
 				},
 			}),
 		}
@@ -1490,7 +1450,6 @@ func TestConfig_configureProvidersDisableDefaultProviders(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver)
 		require.ErrorContains(t, err, "no custom providers")
 
-		// Provider should be rejected for missing base_url.
 		require.Equal(t, 0, cfg.Providers.Len())
 	})
 }
@@ -1548,12 +1507,10 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		require.NoError(t, resolveErr)
 		cfg.ActiveModel = resolved
 
-		// In-memory falls back to default.
 		require.True(t, fallback)
 		require.Equal(t, "openai", cfg.ActiveModel.Provider)
 		require.Equal(t, "large-model", cfg.ActiveModel.Model)
 
-		// Disk remains unchanged (resolveActiveModel never persists).
 		data, readErr := os.ReadFile(globalPath)
 		require.NoError(t, readErr)
 		require.Contains(t, string(data), `"provider":"ghost"`)
@@ -1652,8 +1609,6 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), store, env, resolver)
 		require.NoError(t, err)
 
-		// Simulate the Load path: resolve (pure), then persist fallbacks
-		// under writeMu using updateLocked.
 		done := make(chan error, 1)
 		go func() {
 			resolved, fallback, resolveErr := resolveActiveModel(cfg)
@@ -1679,8 +1634,6 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		select {
 		case err := <-done:
 			require.NoError(t, err)
-			// Should have fallen back to defaults (resolves to the
-			// provider's first model).
 			require.Equal(t, "large-model", cfg.ActiveModel.Model)
 		case <-time.After(5 * time.Second):
 			t.Fatal("resolve + persist deadlocked under writeMu")
@@ -1688,9 +1641,6 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 	})
 }
 
-// TestConfig_configureProviders_ProviderHeaderResolveError verifies
-// that a failing $(cmd) in a provider header fails the provider load
-// with a clear message that names the offending header.
 func TestConfig_configureProviders_ProviderHeaderResolveError(t *testing.T) {
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
@@ -1699,8 +1649,6 @@ func TestConfig_configureProviders_ProviderHeaderResolveError(t *testing.T) {
 				BaseURL: "https://api.openai.com/v1",
 				Models:  []ModelInfo{{ID: "test-model"}},
 				ExtraHeaders: map[string]string{
-					// Failing $(...) — inner command exits 1. Must
-					// propagate as an error, not a silent truncation.
 					"X-Broken": "$(false)",
 				},
 			},
@@ -1719,11 +1667,6 @@ func TestConfig_configureProviders_ProviderHeaderResolveError(t *testing.T) {
 	require.Contains(t, err.Error(), "X-Broken", "error must name the offending header")
 }
 
-// TestConfig_configureProviders_ConfigDefaultWithUnsetVarLoads
-// verifies that a config-style default header like
-// "OpenAI-Organization": "$OPENAI_ORG_ID" loads cleanly under lenient
-// nounset (unset → "" → header dropped), and does not fail the load
-// or leave the literal template on the wire.
 func TestConfig_configureProviders_ConfigDefaultWithUnsetVarLoads(t *testing.T) {
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
@@ -1754,9 +1697,6 @@ func TestConfig_configureProviders_ConfigDefaultWithUnsetVarLoads(t *testing.T) 
 	require.False(t, present, "header whose value resolves to empty must be absent")
 }
 
-// TestConfig_configureProviders_LiteralEmptyHeaderDropped pins design
-// decision for the literal case: a user-authored
-// "X-Custom": "" in extra_headers is absent from the resolved map.
 func TestConfig_configureProviders_LiteralEmptyHeaderDropped(t *testing.T) {
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
@@ -1789,10 +1729,6 @@ func TestConfig_configureProviders_LiteralEmptyHeaderDropped(t *testing.T) {
 	require.Equal(t, "present", pc.ExtraHeaders["X-Kept"])
 }
 
-// TestConfig_configureProviders_EchoEmptyHeaderDropped pins design
-// decision for the non-failing empty case: $(echo) exits 0 with
-// empty output, resolves cleanly to "", and must be dropped the same
-// way an unset bare $VAR is.
 func TestConfig_configureProviders_EchoEmptyHeaderDropped(t *testing.T) {
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
@@ -1825,10 +1761,6 @@ func TestConfig_configureProviders_EchoEmptyHeaderDropped(t *testing.T) {
 	require.Equal(t, "present", pc.ExtraHeaders["X-Kept"])
 }
 
-// TestConfig_configureProviders_UnsetAPIKeySkipsProvider verifies that
-// under the lenient-nounset shell resolver, $UNSET_API_KEY expands to
-// ("", nil) rather than ("", err), and the existing
-// `v == "" || err != nil` skip path still drops the provider.
 func TestConfig_configureProviders_UnsetAPIKeySkipsProvider(t *testing.T) {
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
@@ -1882,10 +1814,6 @@ func TestConfig_configureProviders_KeylessWithBaseURLKept(t *testing.T) {
 	require.True(t, exists)
 }
 
-// TestConfig_configureProviders_FailingAPIKeyCmdSkipsProvider pins
-// that the two failure modes for APIKey — ("", nil) from an unset var
-// under lenient nounset and ("", err) from a failing $(cmd) — are
-// equivalent for the skip outcome.
 func TestConfig_configureProviders_FailingAPIKeyCmdSkipsProvider(t *testing.T) {
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
@@ -1910,10 +1838,6 @@ func TestConfig_configureProviders_FailingAPIKeyCmdSkipsProvider(t *testing.T) {
 	require.False(t, exists)
 }
 
-// TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider pins
-// the same contract on the Azure path — APIEndpoint is
-// the field that gates Azure and goes through the same
-// `v == "" || err != nil` skip check.
 func TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider(t *testing.T) {
 	cfg := &Config{
 		Providers: csync.NewMapFrom(map[string]ProviderConfig{
@@ -1970,11 +1894,9 @@ func TestRemoveLegacyWorkDirectories_DeletesField(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 
-	// 历史字段必须消失
 	require.False(t, gjson.GetBytes(data, "options.work_directories").Exists(),
 		"options.work_directories 必须被清除")
 
-	// 其它字段一个都不能动
 	require.True(t, gjson.GetBytes(data, "agent_proxy.enabled").Bool(), "agent_proxy 必须保留")
 	require.Equal(t, "http://127.0.0.1:10809", gjson.GetBytes(data, "agent_proxy.url").String())
 	require.True(t, gjson.GetBytes(data, "options.tui.compact_mode").Bool(), "options.tui 必须保留")

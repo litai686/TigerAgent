@@ -58,10 +58,6 @@ func TestShellVariableResolver_DelegatesToExpander(t *testing.T) {
 func TestShellVariableResolver_LoneDollarIsError(t *testing.T) {
 	t.Parallel()
 
-	// Lone "$" must short-circuit before reaching the expander: the
-	// underlying shell parser would accept it as a literal, but this
-	// resolver has historically rejected it and callers depend on
-	// that early-fail behaviour.
 	fe := &fakeExpander{}
 	r := NewShellVariableResolver(env.NewFromMap(nil), WithExpander(fe.Expand))
 
@@ -130,10 +126,6 @@ func TestSanitizeResolveError(t *testing.T) {
 
 	t.Run("truncates over-budget inner message", func(t *testing.T) {
 		t.Parallel()
-		// Inner message holds far more than the budget. After
-		// sanitization the rendered inner portion must not exceed
-		// maxResolveErrBytes, and the characters beyond the budget
-		// (marked by a distinct tail sentinel) must be gone.
 		const tailSentinel = "TAIL_SENTINEL_BEYOND_BUDGET"
 		body := strings.Repeat("x", maxResolveErrBytes)
 		inner := errors.New(body + tailSentinel)
@@ -165,9 +157,6 @@ func TestSanitizeResolveError(t *testing.T) {
 
 	t.Run("replaces non-printable bytes", func(t *testing.T) {
 		t.Parallel()
-		// NUL, BEL, ESC, DEL, and a UTF-8 high byte should all be
-		// scrubbed to '?'. Tab and newline are preserved because
-		// they show up legitimately in command stderr.
 		inner := errors.New("ok\x00bad\x07\x1b\x7f\xffend\ttab\nline")
 		got := sanitizeResolveError("$T", inner)
 		rendered := got.Error()
@@ -182,9 +171,6 @@ func TestSanitizeResolveError(t *testing.T) {
 
 	t.Run("scrubbing does not depend on shell.ExpandValue upstream", func(t *testing.T) {
 		t.Parallel()
-		// A custom Expander can inject arbitrary error text. The
-		// config-layer helper is the single chokepoint; it must
-		// bound + scrub regardless of the error source.
 		nasty := strings.Repeat("A", maxResolveErrBytes+64) + "\x00BEYOND"
 		fe := &fakeExpander{
 			expand: func(_ context.Context, _ string, _ []string) (string, error) {

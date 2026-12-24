@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	fantasy "github.com/tigerAgent/tigerAgent/internal/llm/agent"
+	"github.com/tigerAgent/tigerAgent/internal/llm"
 )
 
 // A provider that sends no title used to be stored as a bare "Provider Error"
@@ -15,31 +15,31 @@ func TestProviderErrorHeadlineAndDetail(t *testing.T) {
 	t.Parallel()
 
 	t.Run("silent provider falls back", func(t *testing.T) {
-		err := &fantasy.ProviderError{StatusCode: 500}
+		err := &llm.Error{StatusCode: 500}
 		require.Equal(t, "Provider Error", providerErrorHeadline(err, "Provider Error"))
 		require.Equal(t, "HTTP 500", providerErrorDetail(err))
 	})
 
 	t.Run("message becomes the headline", func(t *testing.T) {
-		err := &fantasy.ProviderError{StatusCode: 400, Message: "  {\"model\":\"deepseek-v4.1-flash\"}  "}
+		err := &llm.Error{StatusCode: 400, Message: "  {\"model\":\"deepseek-v4.1-flash\"}  "}
 		require.Equal(t, `{"model":"deepseek-v4.1-flash"}`, providerErrorHeadline(err, "Provider Error"))
 		require.Equal(t, `HTTP 400: {"model":"deepseek-v4.1-flash"}`, providerErrorDetail(err))
 	})
 
 	t.Run("title keeps precedence and is tidy", func(t *testing.T) {
-		err := &fantasy.ProviderError{StatusCode: 429, Title: "rate limited", Message: "slow down"}
+		err := &llm.Error{StatusCode: 429, Title: "rate limited", Message: "slow down"}
 		require.Equal(t, "Rate Limited", providerErrorHeadline(err, "Provider Error"))
 		require.Equal(t, "HTTP 429: slow down", providerErrorDetail(err))
 	})
 
 	t.Run("multi-line messages collapse", func(t *testing.T) {
-		err := &fantasy.ProviderError{Message: "first line\n\n   second   line"}
+		err := &llm.Error{Message: "first line\n\n   second   line"}
 		require.Equal(t, "first line second line", providerErrorHeadline(err, "Provider Error"))
 		require.Equal(t, "first line\n\n   second   line", providerErrorDetail(err))
 	})
 
 	t.Run("long messages are bounded", func(t *testing.T) {
-		err := &fantasy.ProviderError{Message: strings.Repeat("x", 400)}
+		err := &llm.Error{Message: strings.Repeat("x", 400)}
 		headline := providerErrorHeadline(err, "Provider Error")
 		require.Len(t, []rune(headline), 161)
 		require.True(t, strings.HasSuffix(headline, "…"))

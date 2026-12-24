@@ -2,14 +2,12 @@ package diffdetect
 
 import "strings"
 
-// Signal describes which unified-diff markers were found while scanning text.
 type Signal struct {
 	HasHunk       bool
 	HasFileHeader bool
 	HasGitHeader  bool
 }
 
-// Inspect scans content for unified-diff markers.
 func Inspect(content string) Signal {
 	var signal Signal
 	for line := range strings.SplitSeq(content, "\n") {
@@ -26,7 +24,6 @@ func Inspect(content string) Signal {
 	return signal
 }
 
-// IsUnifiedDiff reports whether content appears to be a unified diff.
 func IsUnifiedDiff(content string) bool {
 	signal := Inspect(content)
 	if signal.HasGitHeader && signal.HasFileHeader {

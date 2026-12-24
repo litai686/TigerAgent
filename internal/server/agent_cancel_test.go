@@ -34,7 +34,7 @@ type runCoordinator struct {
 	mu         sync.Mutex
 	gotCtx     context.Context
 	ranCount   atomic.Int32
-	entered    chan struct{} // closed exactly once when Run is first entered.
+	entered    chan struct{}
 	enteredOne sync.Once
 }
 
@@ -55,7 +55,6 @@ func (s *runCoordinator) Run(ctx context.Context, sessionID, prompt string, atta
 	select {
 	case <-s.release:
 	case <-ctx.Done():
-		// Only fires if the run is actually cancellable.
 	}
 	return nil, s.returnFn(ctx)
 }
@@ -95,10 +94,6 @@ func (s *runCoordinator) capturedCtx() context.Context {
 	return s.gotCtx
 }
 
-// buildAgentWorkspace returns a controller wired to a backend whose
-// single workspace exposes the given coordinator. The workspace
-// shutdown hook is overridden to avoid driving a real [app.App]
-// through teardown when the test exits.
 func buildAgentWorkspace(t *testing.T, coord agent.Coordinator) (*controllerV1, string) {
 	t.Helper()
 	b := backend.New(context.Background(), nil, nil)
@@ -128,13 +123,6 @@ func postAgent(t *testing.T, c *controllerV1, ctx context.Context, wsID, session
 	return rec
 }
 
-// TestPostAgent_ReturnsOKOnContextCanceled verifies that when another
-// client cancels the session mid-turn, the prompting client's POST is
-// unaffected: SendMessage is fire-and-forget, so the handler returns
-// 200 immediately without waiting for the turn. A run that later
-// returns context.Canceled never surfaces as a 500 to the prompter;
-// the FinishReasonCanceled marker reaches SSE subscribers via the
-// assistant message instead.
 func TestPostAgent_ReturnsOKOnContextCanceled(t *testing.T) {
 	t.Parallel()
 
@@ -143,14 +131,9 @@ func TestPostAgent_ReturnsOKOnContextCanceled(t *testing.T) {
 	})
 	c, wsID := buildAgentWorkspace(t, coord)
 
-	// The handler returns immediately, before the dispatched run is
-	// released, because the run no longer owns the HTTP response.
 	rec := postAgent(t, c, t.Context(), wsID, "S1")
 	require.Equal(t, http.StatusAccepted, rec.Code, "fire-and-forget SendMessage must return 202 without waiting for the run")
 
-	// The run is dispatched on a goroutine; let it return
-	// context.Canceled. Nothing from that path reaches the (already
-	// returned) handler.
 	select {
 	case <-coord.entered:
 	case <-time.After(2 * time.Second):
@@ -158,25 +141,11 @@ func TestPostAgent_ReturnsOKOnContextCanceled(t *testing.T) {
 	}
 	close(coord.release)
 
-	// Wait for the dispatched run to fully return. Backend.runAgent
-	// swallows context.Canceled, so it must not publish a
-	// notify.TypeAgentError. Publishing would dereference the synthetic
-	// workspace's nil notification broker and crash this goroutine,
-	// which is the explicit guard that a cancel produces no top-level
-	// error event.
 	require.Eventually(t, func() bool {
 		return coord.ranCount.Load() == 1
 	}, 2*time.Second, 10*time.Millisecond)
 }
 
-// TestHandleError_ContextCanceledFallsThroughTo500 documents the step 8
-// cleanup: the old context.Canceled special case in handleError was
-// removed because runtime cancellation of an agent run can no longer
-// reach handleError. The agent-prompt handler returns 202 before the run
-// starts (fire-and-forget SendMessage) and Backend.runAgent swallows
-// context.Canceled. Any context.Canceled that still reaches handleError
-// is therefore an unexpected synchronous error and falls through to the
-// default 500 like any other.
 func TestHandleError_ContextCanceledFallsThroughTo500(t *testing.T) {
 	t.Parallel()
 
@@ -189,10 +158,6 @@ func TestHandleError_ContextCanceledFallsThroughTo500(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
-// TestPostAgent_DetachesRequestContext verifies that the dispatched run
-// is bound to the workspace context, not the prompting client's HTTP
-// request context. Canceling the request context must neither cancel
-// the run nor be observed by the coordinator.
 func TestPostAgent_DetachesRequestContext(t *testing.T) {
 	t.Parallel()
 
@@ -203,8 +168,6 @@ func TestPostAgent_DetachesRequestContext(t *testing.T) {
 
 	reqCtx, cancelReq := context.WithCancel(context.Background())
 
-	// The handler returns immediately; the run keeps executing on its
-	// own goroutine bound to the workspace context.
 	rec := postAgent(t, c, reqCtx, wsID, "S1")
 	require.Equal(t, http.StatusAccepted, rec.Code)
 
@@ -214,18 +177,13 @@ func TestPostAgent_DetachesRequestContext(t *testing.T) {
 		t.Fatal("dispatched run was never entered")
 	}
 
-	// Drop the prompting client. This must not reach the run.
 	cancelReq()
 
 	got := coord.capturedCtx()
 	require.NotNil(t, got)
-	// Compare by identity (pointer), not reflect.DeepEqual: deep
-	// comparison would traverse context internals that the runtime
-	// mutates concurrently.
 	require.False(t, got == reqCtx, "run ctx must not be the request ctx")
 	require.NoError(t, got.Err(), "run ctx must not inherit cancellation from the dropped request")
 
-	// Release the run so it returns cleanly.
 	close(coord.release)
 	require.Eventually(t, func() bool {
 		return coord.ranCount.Load() == 1

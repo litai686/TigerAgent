@@ -29,10 +29,6 @@ func TestDecisionPartReplaysIntoContext(t *testing.T) {
 	require.Len(t, ai[0].Content, 1)
 	text, ok := fantasy.AsMessagePart[fantasy.TextPart](ai[0].Content[0])
 	require.True(t, ok)
-	// The note must read as a plain footnote, never as an output template:
-	// models copy the shape of what they read in their own history, and every
-	// schema-like form tried so far (bare marker, marker + JSON) came back
-	// verbatim in later normal-mode answers.
 	require.Contains(t, text.Text, "Note on my earlier reply:")
 	require.Contains(t, text.Text, "yes")
 	require.Contains(t, text.Text, "robot")
@@ -74,8 +70,6 @@ func TestDecisionPartReplaysScoreBounds(t *testing.T) {
 	}
 }
 
-// A long justification must be clipped, so the note cannot grow without bound
-// across a long conversation.
 func TestDecisionPartReplaysTruncatesLongReason(t *testing.T) {
 	t.Parallel()
 
@@ -96,8 +90,6 @@ func TestDecisionPartReplaysTruncatesLongReason(t *testing.T) {
 	require.Contains(t, text.Text, "…")
 }
 
-// A choice decision must name the picked option (and its siblings) in prose, so
-// a follow-up like "go with the other one" can be resolved without the JSON.
 func TestDecisionPartReplaysChoiceInProse(t *testing.T) {
 	t.Parallel()
 
@@ -157,13 +149,11 @@ func TestSetDecisionResultReplacesTextAndKeepsFinishLast(t *testing.T) {
 	require.NotNil(t, part.Value)
 	require.True(t, *part.Value)
 	require.True(t, msg.IsFinished())
-	// Reasoning stays, and the decision part is inserted before the finish part.
 	require.Len(t, msg.Parts, 3)
 	require.IsType(t, ReasoningContent{}, msg.Parts[0])
 	require.IsType(t, DecisionContent{}, msg.Parts[1])
 	require.IsType(t, Finish{}, msg.Parts[2])
 
-	// Idempotent: a second call replaces rather than duplicates.
 	msg.SetDecisionResult(DecisionContent{Kind: "bool", Value: &value}, "")
 	require.Len(t, msg.Parts, 3)
 }
@@ -188,8 +178,6 @@ func TestSetDecisionResultKeepsSurroundingProse(t *testing.T) {
 	require.IsType(t, DecisionContent{}, msg.Parts[1])
 }
 
-// The decision part must survive the persisted JSON round trip so restoring a
-// session keeps rendering cards instead of raw JSON.
 func TestDecisionPartSerializationRoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -233,7 +221,6 @@ func TestDecisionPartSerializationRoundTrip(t *testing.T) {
 	require.NotNil(t, part.Value)
 	require.True(t, *part.Value)
 
-	// A hand-written payload (older/newer writer) still decodes.
 	var wire struct {
 		Type string          `json:"type"`
 		Data json.RawMessage `json:"data"`

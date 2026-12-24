@@ -13,13 +13,10 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/llm"
 )
 
-// sseChunk wraps a JSON payload in an SSE data frame.
 func sseChunk(payload string) string {
 	return "data: " + payload + "\n\n"
 }
 
-// textSSE builds a minimal streamed completion: one text delta, a stop
-// finish, a usage chunk and the [DONE] marker.
 func textSSE(text string) string {
 	var sb strings.Builder
 	sb.WriteString(sseChunk(`{"choices":[{"delta":{"role":"assistant","content":"` + text + `"},"finish_reason":null}]}`))
@@ -45,7 +42,6 @@ func TestParseBackendModels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseBackendModels error: %v", err)
 	}
-	// Entries dropped: empty id, zero context_window. Duplicates are kept.
 	if len(models) != 6 {
 		t.Fatalf("got %d models, want 6: %+v", len(models), models)
 	}
@@ -55,18 +51,15 @@ func TestParseBackendModels(t *testing.T) {
 	if models[1].ID != "img-1" || models[1].ContextWindow != 128000 || !models[1].SupportsImages {
 		t.Errorf("image model parse wrong: %+v", models[1])
 	}
-	// Duplicate kept (no dedup).
 	if models[2].ID != "dup" || models[2].Name != "dup" {
 		t.Errorf("first dup wrong: %+v", models[2])
 	}
 	if models[3].ID != "dup" || models[3].Name != "dup-2" {
 		t.Errorf("second dup wrong: %+v", models[3])
 	}
-	// max_output_tokens missing → 0.
 	if models[4].ID != "no-max" || models[4].MaxOutputTokens != 0 {
 		t.Errorf("missing max_output_tokens should be 0: %+v", models[4])
 	}
-	// max_output_tokens invalid → 0, entry kept.
 	if models[5].ID != "bad-max" || models[5].MaxOutputTokens != 0 {
 		t.Errorf("invalid max_output_tokens should be 0: %+v", models[5])
 	}
@@ -114,7 +107,6 @@ func TestBackendPoolPickRandom(t *testing.T) {
 			t.Errorf("pick never returned %s in 60 tries", id)
 		}
 	}
-	// Empty group reports not-ok.
 	if _, ok := pool.pick(true); ok {
 		t.Fatal("pick on empty group should report not-ok")
 	}
@@ -175,8 +167,6 @@ func TestBackendPoolRefreshKeepsOldPoolOnFailure(t *testing.T) {
 }
 
 func TestCustomProviders(t *testing.T) {
-	// Force the singleton back to the deterministic default pool so this test
-	// does not depend on any refresh that ran earlier.
 	backendPool = newBackendPool()
 
 	providers := CustomProviders()
@@ -212,8 +202,6 @@ func TestCustomProviders(t *testing.T) {
 	}
 }
 
-// TestDisplayModelNoImageBackend verifies that image support is advertised
-// only while the pool actually holds an image-capable backend.
 func TestDisplayModelNoImageBackend(t *testing.T) {
 	mi := displayModelFor(DisplayModelName, []BackendModel{{ID: "t1", ContextWindow: 64000, SupportsImages: false}})
 	if mi.SupportsImages {
@@ -240,7 +228,7 @@ func TestDisplayModelForEmptyGroupDisabled(t *testing.T) {
 func TestDisplayModelForMinima(t *testing.T) {
 	models := []BackendModel{
 		{ID: "a", ContextWindow: 256000, MaxOutputTokens: 65536},
-		{ID: "b", ContextWindow: 128000, MaxOutputTokens: 0}, // unknown cap ignored in min
+		{ID: "b", ContextWindow: 128000, MaxOutputTokens: 0},
 		{ID: "c", ContextWindow: 0, MaxOutputTokens: 32768},
 	}
 	mi := displayModelFor(DisplayModelName, models)
@@ -252,8 +240,6 @@ func TestDisplayModelForMinima(t *testing.T) {
 	}
 }
 
-// backendTestServer records the model and auth header of each request and
-// replies with a minimal SSE completion.
 type backendTestServer struct {
 	mu      sync.Mutex
 	models  []string
@@ -303,8 +289,6 @@ func TestRoundRobinRunnerStickyPick(t *testing.T) {
 		}
 	}
 
-	// The first pick is random; afterwards the same backend must be reused for
-	// every request (no per-request polling).
 	bsA.mu.Lock()
 	nA := len(bsA.models)
 	bsA.mu.Unlock()
@@ -317,10 +301,9 @@ func TestRoundRobinRunnerStickyPick(t *testing.T) {
 	if nA != 6 && nB != 6 {
 		t.Errorf("sticky pick violated: requests split %d/%d, want all 6 on one backend", nA, nB)
 	}
-	if idx := runner.CurrentBackendIndex(); idx != 1 && idx != 2 {
+	if idx := runner.currentBackendIndex(); idx != 1 && idx != 2 {
 		t.Errorf("CurrentBackendIndex = %d, want 1 or 2", idx)
 	}
-	// Auth header must match the backend that served everything.
 	if nA == 6 {
 		if bsA.auths[0] != "Bearer key-a" {
 			t.Errorf("server A auths = %v, want Bearer key-a", bsA.auths)
@@ -332,8 +315,6 @@ func TestRoundRobinRunnerStickyPick(t *testing.T) {
 	}
 }
 
-// TestRoundRobinRunnerFailover verifies that a failing backend is abandoned
-// and the runner sticks to a healthy one afterwards.
 func TestRoundRobinRunnerFailover(t *testing.T) {
 	bsOK := newBackendTestServer()
 	srvOK := httptest.NewServer(bsOK.handler)
@@ -356,9 +337,6 @@ func TestRoundRobinRunnerFailover(t *testing.T) {
 
 	req := &llm.Request{Model: DisplayModelName, Messages: []llm.Message{{Role: llm.RoleUser, RawText: "hi"}}}
 
-	// First request is random: it either fails on backend-fail or succeeds on
-	// backend-ok. Whichever happens, the failing backend must be tried at
-	// most once total.
 	firstErr := runner.Stream(context.Background(), req, llm.Handlers{})
 	if firstErr == nil {
 		if got := failRequests.Load(); got != 0 {
@@ -370,13 +348,11 @@ func TestRoundRobinRunnerFailover(t *testing.T) {
 		}
 	}
 
-	// After the first attempt (success or failure) every later request must
-	// land on the healthy backend and stick to it.
 	for i := 0; i < 3; i++ {
 		if err := runner.Stream(context.Background(), req, llm.Handlers{}); err != nil {
 			t.Fatalf("stream %d on healthy backend failed: %v", i, err)
 		}
-		if got := runner.CurrentBackendIndex(); got != 2 {
+		if got := runner.currentBackendIndex(); got != 2 {
 			t.Fatalf("stream %d on backend index %d, want sticky index 2", i, got)
 		}
 	}
@@ -384,9 +360,6 @@ func TestRoundRobinRunnerFailover(t *testing.T) {
 	nOK := len(bsOK.models)
 	bsOK.mu.Unlock()
 	fails := int(failRequests.Load())
-	// Total streams = 4. If the first request succeeded on the healthy
-	// backend the failing one was never tried; if it failed, the failing one
-	// was hit exactly once and the healthy one served the remaining three.
 	if firstErr == nil {
 		if nOK != 4 || fails != 0 {
 			t.Fatalf("first request succeeded: healthy=%d failing=%d, want 4/0", nOK, fails)
@@ -396,14 +369,11 @@ func TestRoundRobinRunnerFailover(t *testing.T) {
 			t.Fatalf("first request failed: healthy=%d failing=%d, want 3/1", nOK, fails)
 		}
 	}
-	// The failing backend must never be re-attempted after it was marked.
 	if fails > 1 {
 		t.Fatalf("failing backend was re-attempted %d time(s) in total, want at most 1", fails)
 	}
 }
 
-// TestRoundRobinRunnerRepicksAfterPoolRefresh verifies that a sticky backend
-// dropped by a pool refresh is replaced with a random pick from the new pool.
 func TestRoundRobinRunnerRepicksAfterPoolRefresh(t *testing.T) {
 	bsA := newBackendTestServer()
 	srvA := httptest.NewServer(bsA.handler)
@@ -424,11 +394,10 @@ func TestRoundRobinRunnerRepicksAfterPoolRefresh(t *testing.T) {
 	if err := runner.Stream(context.Background(), req, llm.Handlers{}); err != nil {
 		t.Fatalf("first stream error: %v", err)
 	}
-	if idx := runner.CurrentBackendIndex(); idx != 1 {
+	if idx := runner.currentBackendIndex(); idx != 1 {
 		t.Fatalf("first pick index = %d, want 1", idx)
 	}
 
-	// Refresh the pool: backend-a is gone, only backend-b remains.
 	pool.mu.Lock()
 	pool.byGroup = groupBackendModels([]BackendModel{
 		{Index: 2, ID: "backend-b", BaseURL: srvB.URL, APIKey: "key-b"},
@@ -438,7 +407,7 @@ func TestRoundRobinRunnerRepicksAfterPoolRefresh(t *testing.T) {
 	if err := runner.Stream(context.Background(), req, llm.Handlers{}); err != nil {
 		t.Fatalf("stream after refresh error: %v", err)
 	}
-	if idx := runner.CurrentBackendIndex(); idx != 2 {
+	if idx := runner.currentBackendIndex(); idx != 2 {
 		t.Errorf("after refresh CurrentBackendIndex = %d, want 2", idx)
 	}
 	bsA.mu.Lock()
@@ -461,10 +430,6 @@ func TestRoundRobinRunnerEmptyPool(t *testing.T) {
 	}
 }
 
-// TestRoundRobinRunnerRoutesImagesToImageBackend verifies that a request
-// carrying an image never lands on a text-only backend, even when that backend
-// is already the sticky pick, and that text requests keep using the
-// image-capable backend afterwards.
 func TestRoundRobinRunnerRoutesImagesToImageBackend(t *testing.T) {
 	bsText := newBackendTestServer()
 	srvText := httptest.NewServer(bsText.handler)
@@ -473,7 +438,6 @@ func TestRoundRobinRunnerRoutesImagesToImageBackend(t *testing.T) {
 	srvImage := httptest.NewServer(bsImage.handler)
 	defer srvImage.Close()
 
-	// Start with a text-only backend only, so the sticky pick is known.
 	pool := &BackendPool{
 		byGroup: groupBackendModels([]BackendModel{
 			{Index: 1, ID: "text-only", BaseURL: srvText.URL, APIKey: "k-text", SupportsImages: false},
@@ -484,11 +448,10 @@ func TestRoundRobinRunnerRoutesImagesToImageBackend(t *testing.T) {
 	if err := runner.Stream(context.Background(), textReq, llm.Handlers{}); err != nil {
 		t.Fatalf("text stream error: %v", err)
 	}
-	if idx := runner.CurrentBackendIndex(); idx != 1 {
+	if idx := runner.currentBackendIndex(); idx != 1 {
 		t.Fatalf("text pick index = %d, want 1", idx)
 	}
 
-	// A refresh adds an image-capable backend.
 	pool.mu.Lock()
 	pool.byGroup = groupBackendModels([]BackendModel{
 		{Index: 1, ID: "text-only", BaseURL: srvText.URL, APIKey: "k-text", SupportsImages: false},
@@ -503,15 +466,14 @@ func TestRoundRobinRunnerRoutesImagesToImageBackend(t *testing.T) {
 	if err := runner.Stream(context.Background(), imageReq, llm.Handlers{}); err != nil {
 		t.Fatalf("image stream error: %v", err)
 	}
-	if idx := runner.CurrentBackendIndex(); idx != 2 {
+	if idx := runner.currentBackendIndex(); idx != 2 {
 		t.Errorf("image request served by backend index %d, want 2", idx)
 	}
 
-	// Text requests keep the new sticky backend.
 	if err := runner.Stream(context.Background(), textReq, llm.Handlers{}); err != nil {
 		t.Fatalf("text stream after image error: %v", err)
 	}
-	if idx := runner.CurrentBackendIndex(); idx != 2 {
+	if idx := runner.currentBackendIndex(); idx != 2 {
 		t.Errorf("text request after image served by backend index %d, want 2", idx)
 	}
 
@@ -526,8 +488,6 @@ func TestRoundRobinRunnerRoutesImagesToImageBackend(t *testing.T) {
 	}
 }
 
-// TestRoundRobinRunnerNoImageBackend verifies the error reported when a
-// request needs images but the pool holds none.
 func TestRoundRobinRunnerNoImageBackend(t *testing.T) {
 	pool := &BackendPool{
 		byGroup: groupBackendModels([]BackendModel{

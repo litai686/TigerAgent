@@ -43,7 +43,6 @@ func writeBigPNG(t *testing.T, path string, w, h int) {
 	require.Greater(t, fi.Size(), int64(MaxViewSize), "test PNG must exceed MaxViewSize to exercise downscale")
 }
 
-// writeSmallPNG 生成一张小尺寸 PNG（不超过 MaxViewSize，用于图片响应测试）。
 func writeSmallPNG(t *testing.T, path string, w, h int) {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -136,7 +135,7 @@ func TestReadTextFileLineExceeding1MB(t *testing.T) {
 	tmpDir := t.TempDir()
 	filePath := filepath.Join(tmpDir, "huge_line.txt")
 
-	hugeLine := strings.Repeat("A", 2*1024*1024) // 2MB — exceeds bufio.Scanner max
+	hugeLine := strings.Repeat("A", 2*1024*1024)
 	require.NoError(t, os.WriteFile(filePath, []byte(hugeLine), 0o644))
 
 	content, hasMore, err := readTextFile(filePath, 0, 1, 0)
@@ -204,7 +203,6 @@ func TestViewToolReturnsImageForVisionModel(t *testing.T) {
 		FilePath: filePath,
 	})
 
-	// 支持图片的主模型：直接拿到图片本体（media），不再是错误文本。
 	require.False(t, resp.IsError)
 	require.Equal(t, "image", resp.Type)
 	require.Equal(t, "image/png", resp.MediaType)
@@ -228,7 +226,6 @@ func TestViewToolDescribesImageForTextOnlyModel(t *testing.T) {
 		FilePath: filePath,
 	})
 
-	// 纯文本主模型：走 vision bridge，拿回文字描述。
 	require.False(t, resp.IsError)
 	require.Equal(t, filePath, gotPath)
 	require.Contains(t, resp.Content, "一张 8x8 的随机噪声图")
@@ -259,7 +256,6 @@ func TestViewToolRejectsImagesOver20MB(t *testing.T) {
 
 	workingDir := t.TempDir()
 	filePath := filepath.Join(workingDir, "huge.png")
-	// 构造 >20MB 的文件（大小检查在解码前，内容不必是合法图片）
 	require.NoError(t, os.WriteFile(filePath, make([]byte, vision.MaxImageBytes+1), 0o644))
 
 	tool := newViewToolForTest(workingDir)
@@ -396,8 +392,6 @@ func TestViewToolSuggestsRealFileWhenWrongNameGuessed(t *testing.T) {
 	t.Run("auto-corrects service.go -> session.go", func(t *testing.T) {
 		t.Parallel()
 		resp := runViewTool(t, tool, ctx, ViewParams{FilePath: "service.go"})
-		// Weak local models often guess "service.go"; the tool should now
-		// auto-correct to the closest real file instead of erroring.
 		require.False(t, resp.IsError)
 		require.Contains(t, resp.Content, "Note: the requested path")
 		require.Contains(t, resp.Content, "session.go")
@@ -421,10 +415,6 @@ func TestViewToolAutoCorrectsCloseFilename(t *testing.T) {
 	tool := newViewToolForTest(tmpDir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 
-	// "sesion.go" is a one-character typo of "session.go"; the tool should
-	// auto-correct to the closest real file instead of dead-ending on a
-	// "File not found" error. This is what keeps weak local models (which
-	// guess plausible-but-wrong filenames) from stalling the agent loop.
 	resp := runViewTool(t, tool, ctx, ViewParams{FilePath: "sesion.go"})
 	require.False(t, resp.IsError)
 	require.Contains(t, resp.Content, "real content")
@@ -489,7 +479,6 @@ func TestSniffImageMimeType(t *testing.T) {
 	jpegMagic := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
 	pngMagic := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
 	gifMagic := []byte("GIF89a")
-	// Minimal RIFF/WEBP header.
 	webpMagic := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8 "), make([]byte, 16)...)
 	random := []byte("not an image at all, just text")
 
@@ -516,9 +505,6 @@ func TestSniffImageMimeType(t *testing.T) {
 	}
 }
 
-// TestViewDescriptionAdvertisesImageSupport guards the description: view now
-// hands images to vision models, so the description must say so (and must not
-// claim images are unreadable).
 func TestViewDescriptionAdvertisesImageSupport(t *testing.T) {
 	t.Parallel()
 

@@ -72,7 +72,6 @@ func TestValue_ConcurrentAccess(t *testing.T) {
 	v := NewValue(0)
 	var wg sync.WaitGroup
 
-	// Concurrent writers.
 	for i := range 100 {
 		wg.Add(1)
 		go func(val int) {
@@ -81,7 +80,6 @@ func TestValue_ConcurrentAccess(t *testing.T) {
 		}(i)
 	}
 
-	// Concurrent readers.
 	for range 100 {
 		wg.Go(func() {
 			_ = v.Get()
@@ -90,7 +88,6 @@ func TestValue_ConcurrentAccess(t *testing.T) {
 
 	wg.Wait()
 
-	// Value should be one of the set values (0-99).
 	got := v.Get()
 	require.GreaterOrEqual(t, got, 0)
 	require.Less(t, got, 100)

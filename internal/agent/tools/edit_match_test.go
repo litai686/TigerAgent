@@ -38,12 +38,10 @@ func TestMatchOldStringWhitespaceTolerant(t *testing.T) {
 	t.Parallel()
 
 	content := "package main\n\nfunc main() {\n\tx := 1\n}\n"
-	// Model used 4-space indent instead of the file's tab.
 	oldString := "func main() {\n    x := 1\n}"
 	matched, _, tolerant, status := matchOldString(content, oldString, "func main() {\n    x := 2\n}", false)
 	require.Equal(t, matchOK, status)
 	require.True(t, tolerant, "whitespace drift must be reported as tolerant")
-	// Returns the verbatim file block (with the original tab), not the model's drifted string.
 	require.Equal(t, "func main() {\n\tx := 1\n}", matched)
 }
 
@@ -51,7 +49,6 @@ func TestMatchOldStringWhitespaceTolerantAmbiguous(t *testing.T) {
 	t.Parallel()
 
 	content := "  a\n  b\n  a\n  b"
-	// No indent in old_string; whitespace-normalized block appears twice.
 	_, _, _, status := matchOldString(content, "a\nb\n", "a\nB\n", false)
 	require.Equal(t, matchAmbiguous, status)
 }
@@ -60,7 +57,6 @@ func TestMatchOldStringFuzzy(t *testing.T) {
 	t.Parallel()
 
 	content := "alpha\nbeta\ngamma\ndelta\n"
-	// Single character typo: "betta" instead of "beta".
 	oldString := "alpha\nbetta\ngamma\ndelta\n"
 	matched, _, tolerant, status := matchOldString(content, oldString, "ALPHA\nbeta\ngamma\ndelta\n", false)
 	require.Equal(t, matchOK, status)
@@ -72,7 +68,6 @@ func TestMatchOldStringFuzzyTooDifferent(t *testing.T) {
 	t.Parallel()
 
 	content := "alpha\nbeta\ngamma\ndelta\n"
-	// Half the block is wrong; should not fuzzy-match.
 	_, _, _, status := matchOldString(content, "alpha\nXXXX\nYYYY\ndelta\n", "nope", false)
 	require.Equal(t, matchNotFound, status)
 }
@@ -116,7 +111,6 @@ func TestLevenshteinBasic(t *testing.T) {
 func TestBuildOldStringAmbiguousErrorReportsLines(t *testing.T) {
 	t.Parallel()
 
-	// "  return null" appears on lines 2 and 6.
 	content := "func a() {\n  return null\n}\n\nfunc b() {\n  return null\n}\n"
 	resp := buildOldStringAmbiguousError(content, "  return null")
 	require.True(t, resp.IsError)
@@ -127,8 +121,6 @@ func TestBuildOldStringAmbiguousErrorReportsLines(t *testing.T) {
 func TestBuildOldStringAmbiguousErrorFallsBackWhenNoLines(t *testing.T) {
 	t.Parallel()
 
-	// old_string that never matches exactly and has no anchor line falls
-	// back to the static guidance message.
 	content := "alpha\nbeta\n"
 	resp := buildOldStringAmbiguousError(content, "zzz-not-present")
 	require.True(t, resp.IsError)
@@ -192,7 +184,6 @@ func TestOldStringVariantsOrderAndDedup(t *testing.T) {
 	require.Equal(t, "block", variants[1].text, "trailing-newline-free form comes next")
 	require.Len(t, variants, 2)
 
-	// A plain old_string (no trailing newline, no view artifacts) has one form.
 	require.Len(t, oldStringVariants("plain"), 1)
 }
 
@@ -208,9 +199,6 @@ func TestExtendTrailingNewlines(t *testing.T) {
 	require.Equal(t, "tasks done", extendTrailingNewlines(noNewline, "tasks done", 1))
 }
 
-// Regression for a real failure: old_string was a fragment in the middle of a
-// 482-character line and ended with a blank line ("…tasks\n\n"). Every match
-// strategy failed and the tool reported "old_string not found".
 func TestMatchOldStringMidLineFragmentWithTrailingNewline(t *testing.T) {
 	t.Parallel()
 
@@ -241,7 +229,6 @@ func TestMatchOldStringNormalizedSubstringInternalWhitespace(t *testing.T) {
 	t.Parallel()
 
 	content := "deploy host must sync  config, otherwise only old tasks run\n"
-	// Model collapsed the double space and added a trailing newline.
 	oldS, _ := sanitizeEditStrings("must sync config, otherwise only old tasks run\n", "")
 	matched, _, tolerant, status := matchOldString(content, oldS, "MUST SYNC CONFIG", false)
 	require.Equal(t, matchOK, status)
@@ -269,9 +256,6 @@ func TestLocateNgramFallbackUnique(t *testing.T) {
 	require.Equal(t, "alpha\nbeta\ngamma", matched)
 }
 
-// A near-tie between windows is ambiguity, not absence: when old_string is a
-// fragment of one very long line, every window containing that line scores the
-// same. Reporting "not found" made the model retry the same old_string.
 func TestLocateNgramFallbackReportsAmbiguous(t *testing.T) {
 	t.Parallel()
 

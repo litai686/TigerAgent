@@ -7,9 +7,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/agent/tools/mcp"
 )
 
-// recursiveToolSchema mirrors the shape emitted for a recursive input type by
-// schema generators such as zod or pydantic: the properties reference a shared
-// definition that lives outside them.
 func recursiveToolSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
@@ -40,11 +37,6 @@ func newMCPTool(name string, schema any) *Tool {
 	}
 }
 
-// TestMCPToolInfoKeepsSchemaDefinitions locks the fix for MCP tools whose
-// parameters reference shared definitions: the server's own document must reach
-// the wire, otherwise the reference dangles and strict upstreams reject the
-// whole request ("Invalid schema for function ...: Pointer
-// '/$defs/__schema2' does not exist").
 func TestMCPToolInfoKeepsSchemaDefinitions(t *testing.T) {
 	info := newMCPTool("address_name", recursiveToolSchema()).Info()
 
@@ -69,8 +61,6 @@ func TestMCPToolInfoKeepsSchemaDefinitions(t *testing.T) {
 	assertRefsResolvable(t, info.Schema)
 }
 
-// TestMCPToolInfoKeepsDraft07Definitions covers servers that still emit the
-// draft-07 keyword.
 func TestMCPToolInfoKeepsDraft07Definitions(t *testing.T) {
 	schema := map[string]any{
 		"type": "object",
@@ -90,9 +80,6 @@ func TestMCPToolInfoKeepsDraft07Definitions(t *testing.T) {
 	assertRefsResolvable(t, info.Schema)
 }
 
-// TestMCPToolInfoResolvesRootRef covers schemas that wrap the whole parameter
-// object in a single reference: the reference itself travels and the properties
-// are read through it.
 func TestMCPToolInfoResolvesRootRef(t *testing.T) {
 	schema := map[string]any{
 		"$ref": "#/$defs/Wrapper",
@@ -121,10 +108,6 @@ func TestMCPToolInfoResolvesRootRef(t *testing.T) {
 	assertRefsResolvable(t, info.Schema)
 }
 
-// TestMCPToolInfoKeepsRootComposition covers servers whose parameter object is
-// expressed through a composition keyword instead of "properties" (pydantic
-// "RootModel[Union[...]]", zod ".and()" / "union"). Rebuilding such a schema
-// used to advertise a tool that takes no arguments at all.
 func TestMCPToolInfoKeepsRootComposition(t *testing.T) {
 	schemas := map[string]map[string]any{
 		"allOf": {
@@ -164,9 +147,6 @@ func TestMCPToolInfoKeepsRootComposition(t *testing.T) {
 	}
 }
 
-// TestMCPToolInfoAddsObjectType covers servers that leave the type out: weak
-// local models treat a typeless schema as unstructured, so the object type is
-// filled in — without touching the schema the server owns.
 func TestMCPToolInfoAddsObjectType(t *testing.T) {
 	schema := map[string]any{
 		"properties": map[string]any{"street": map[string]any{"type": "string"}},
@@ -182,8 +162,6 @@ func TestMCPToolInfoAddsObjectType(t *testing.T) {
 	}
 }
 
-// TestMCPToolInfoIgnoresUnusableSchemas keeps the fallback path for servers
-// that do not send a JSON object schema.
 func TestMCPToolInfoIgnoresUnusableSchemas(t *testing.T) {
 	for name, schema := range map[string]any{
 		"nil":     nil,
@@ -203,8 +181,6 @@ func TestMCPToolInfoIgnoresUnusableSchemas(t *testing.T) {
 	}
 }
 
-// TestMCPToolInfoSurvivesCyclicRootRef guards against a runaway loop when a
-// schema references itself at the root.
 func TestMCPToolInfoSurvivesCyclicRootRef(t *testing.T) {
 	schema := map[string]any{
 		"$ref": "#/$defs/Loop",
@@ -221,8 +197,6 @@ func TestMCPToolInfoSurvivesCyclicRootRef(t *testing.T) {
 	assertRefsResolvable(t, info.Schema)
 }
 
-// assertRefsResolvable fails when any local reference inside the advertised
-// schema cannot be resolved there — which is what strict upstreams require.
 func assertRefsResolvable(t *testing.T, schema map[string]any) {
 	t.Helper()
 

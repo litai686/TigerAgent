@@ -14,40 +14,21 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/shell"
 )
 
-// abandonGrace is how long runOne waits after ctx cancellation for the
-// shell goroutine to yield before returning control to the caller and
-// letting the goroutine finish on its own. Mirrors the historical
-// cmd.WaitDelay = time.Second behavior of the previous os/exec path.
 const abandonGrace = time.Second
 
-// runShell is the shell executor used by runOne. It is a package-level
-// variable so tests can substitute a blocking or non-yielding
-// implementation to exercise the abandon-on-timeout path without
-// depending on the scheduling behavior of the real interpreter.
 var runShell = shell.Run
 
-// compiledHook pairs a HookConfig with its compiled matcher regex. A nil
-// matcher means "match every tool".
 type compiledHook struct {
 	cfg     config.HookConfig
 	matcher *regexp.Regexp
 }
 
-// Runner executes hook commands and aggregates their results.
 type Runner struct {
 	hooks      []compiledHook
 	cwd        string
 	projectDir string
 }
 
-// NewRunner creates a Runner from the given hook configs. Each hook's
-// Matcher is compiled here so the Runner is self-sufficient; callers do
-// not have to pre-compile matchers on the config, and reloads or merges
-// that rebuild HookConfig values can't silently strip compiled state.
-//
-// Hooks whose matcher fails to compile are skipped with a warning rather
-// than treated as match-everything. ValidateHooks is expected to have
-// caught syntax errors earlier, so this is defense in depth.
 func NewRunner(hooks []config.HookConfig, cwd, projectDir string) *Runner {
 	compiled := make([]compiledHook, 0, len(hooks))
 	for _, h := range hooks {
@@ -74,10 +55,6 @@ func NewRunner(hooks []config.HookConfig, cwd, projectDir string) *Runner {
 	}
 }
 
-// Hooks returns the hook configs the runner was created with, in config
-// order. Hooks whose matcher failed to compile at construction are
-// omitted. Intended for diagnostics; callers should not rely on ordering
-// or identity beyond that.
 func (r *Runner) Hooks() []config.HookConfig {
 	out := make([]config.HookConfig, len(r.hooks))
 	for i, h := range r.hooks {
@@ -86,8 +63,6 @@ func (r *Runner) Hooks() []config.HookConfig {
 	return out
 }
 
-// Run executes all matching hooks for the given event and tool, returning
-// an aggregated result.
 func (r *Runner) Run(ctx context.Context, eventName, sessionID, toolName, toolInputJSON string) (AggregateResult, error) {
 	start := time.Now()
 	matching := r.matchingHooks(toolName)
@@ -95,7 +70,6 @@ func (r *Runner) Run(ctx context.Context, eventName, sessionID, toolName, toolIn
 		return AggregateResult{Decision: DecisionNone}, nil
 	}
 
-	// Deduplicate by command string.
 	seen := make(map[string]bool, len(matching))
 	var deduped []config.HookConfig
 	for _, h := range matching {
@@ -150,8 +124,6 @@ func (r *Runner) Run(ctx context.Context, eventName, sessionID, toolName, toolIn
 	return agg, nil
 }
 
-// matchingHooks returns hooks whose matcher matches the tool name (or has
-// no matcher, which matches everything).
 func (r *Runner) matchingHooks(toolName string) []config.HookConfig {
 	var matched []config.HookConfig
 	for _, h := range r.hooks {
@@ -199,25 +171,20 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 	var err error
 	select {
 	case err = <-done:
-		// Normal path: goroutine has finished, buffers are safe to read.
 	case <-ctx.Done():
 		select {
 		case err = <-done:
-			// Interpreter yielded within the grace period; safe to read.
 		case <-time.After(abandonGrace):
 			slog.Warn(
 				"Hook did not yield after cancel; abandoning goroutine",
 				"command", hook.Command,
 				"timeout", timeout,
 			)
-			// The goroutine may still be writing to stdout/stderr; do
-			// not read either buffer below this point.
 			return HookResult{Decision: DecisionNone}
 		}
 	}
 
 	if shell.IsInterrupt(err) {
-		// Distinguish timeout from parent cancellation.
 		if parentCtx.Err() != nil {
 			slog.Debug("Hook cancelled by parent context", "command", hook.Command)
 		} else {
@@ -230,7 +197,6 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 		exitCode := shell.ExitCode(err)
 		switch exitCode {
 		case 2:
-			// Exit code 2 = block this tool call. Stderr is the reason.
 			reason := strings.TrimSpace(stderr.String())
 			if reason == "" {
 				reason = "blocked by hook"
@@ -240,7 +206,6 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 				Reason:   reason,
 			}
 		case HaltExitCode:
-			// Exit code 49 = halt the whole turn. Stderr is the reason.
 			reason := strings.TrimSpace(stderr.String())
 			if reason == "" {
 				reason = "turn halted by hook"
@@ -251,7 +216,6 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 				Reason:   reason,
 			}
 		default:
-			// Other non-zero exits are non-blocking errors.
 			slog.Warn(
 				"Hook failed with non-blocking error",
 				"command", hook.Command,
@@ -263,7 +227,6 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 		}
 	}
 
-	// Exit code 0 — parse stdout JSON.
 	result := parseStdout(stdout.String())
 	slog.Debug(
 		"Hook executed",

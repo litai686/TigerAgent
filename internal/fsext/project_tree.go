@@ -7,17 +7,6 @@ import (
 	"strings"
 )
 
-// BuildProjectTree returns a depth-limited, human-readable tree of the
-// directory rooted at root. It reuses ListDirectory, which honours
-// .gitignore, the common ignore patterns (node_modules, build artifacts,
-// etc.) and build-artifact directories, so the snapshot stays focused on
-// source files.
-//
-// The result is meant to be injected into an agent's system prompt so the
-// model knows the real file layout and stops guessing non-existent paths.
-// maxDepth bounds how many directory levels are walked; maxFiles bounds the
-// total number of entries (the walk stops early once reached). Both exist to
-// keep the snapshot small enough for limited context windows.
 func BuildProjectTree(root string, maxDepth, maxFiles int) (string, error) {
 	files, truncated, err := ListDirectory(root, nil, maxDepth, maxFiles)
 	if err != nil {
@@ -28,9 +17,6 @@ func BuildProjectTree(root string, maxDepth, maxFiles int) (string, error) {
 	for _, f := range files {
 		rel := strings.TrimPrefix(filepath.ToSlash(f), filepath.ToSlash(root)+"/")
 		rel = strings.TrimPrefix(rel, "/")
-		// Detect the directory marker on the slash-normalized path:
-		// ListDirectory appends the OS separator ("\\" on Windows), which
-		// ToSlash above has already converted to "/".
 		isDir := strings.HasSuffix(rel, "/")
 		rel = strings.TrimSuffix(rel, "/")
 		if rel == "" {
@@ -52,9 +38,6 @@ func BuildProjectTree(root string, maxDepth, maxFiles int) (string, error) {
 		}
 	}
 
-	// Any node that has children is a directory, even if its own entry was
-	// only ever seen as an intermediate path (e.g. when a parent dir is
-	// listed before its contents).
 	var markDirs func(n *treeNode)
 	markDirs = func(n *treeNode) {
 		if len(n.children) > 0 {
@@ -89,7 +72,6 @@ func renderTree(nodes map[string]*treeNode, prefix string, sb *strings.Builder) 
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		a, b := nodes[keys[i]], nodes[keys[j]]
-		// Directories first, then alphabetical.
 		if a.isDir != b.isDir {
 			return a.isDir
 		}

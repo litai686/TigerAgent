@@ -7,18 +7,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/proto"
 )
 
-// handlePostWorkspaceConfigSet sets a configuration field.
-//
-//	@Summary		Set a config field
-//	@Tags			config
-//	@Accept			json
-//	@Param			id		path	string					true	"Workspace ID"
-//	@Param			request	body	proto.ConfigSetRequest	true	"Config set request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/config/set [post]
 func (c *controllerV1) handlePostWorkspaceConfigSet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -36,18 +24,6 @@ func (c *controllerV1) handlePostWorkspaceConfigSet(w http.ResponseWriter, r *ht
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceConfigRemove removes a configuration field.
-//
-//	@Summary		Remove a config field
-//	@Tags			config
-//	@Accept			json
-//	@Param			id		path	string						true	"Workspace ID"
-//	@Param			request	body	proto.ConfigRemoveRequest	true	"Config remove request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/config/remove [post]
 func (c *controllerV1) handlePostWorkspaceConfigRemove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -65,15 +41,6 @@ func (c *controllerV1) handlePostWorkspaceConfigRemove(w http.ResponseWriter, r 
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceConfigReload re-reads the workspace config from disk.
-//
-//	@Summary		Reload config from disk
-//	@Tags			config
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/config/reload [post]
 func (c *controllerV1) handlePostWorkspaceConfigReload(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := c.backend.ReloadConfig(r.Context(), id); err != nil {
@@ -83,18 +50,6 @@ func (c *controllerV1) handlePostWorkspaceConfigReload(w http.ResponseWriter, r 
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceConfigModel updates the preferred model.
-//
-//	@Summary		Set the preferred model
-//	@Tags			config
-//	@Accept			json
-//	@Param			id		path	string						true	"Workspace ID"
-//	@Param			request	body	proto.ConfigModelRequest	true	"Config model request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/config/model [post]
 func (c *controllerV1) handlePostWorkspaceConfigModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -112,18 +67,6 @@ func (c *controllerV1) handlePostWorkspaceConfigModel(w http.ResponseWriter, r *
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceConfigCompact sets compact mode.
-//
-//	@Summary		Set compact mode
-//	@Tags			config
-//	@Accept			json
-//	@Param			id		path	string						true	"Workspace ID"
-//	@Param			request	body	proto.ConfigCompactRequest	true	"Config compact request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/config/compact [post]
 func (c *controllerV1) handlePostWorkspaceConfigCompact(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -141,18 +84,6 @@ func (c *controllerV1) handlePostWorkspaceConfigCompact(w http.ResponseWriter, r
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceConfigProviderKey sets a provider API key.
-//
-//	@Summary		Set provider API key
-//	@Tags			config
-//	@Accept			json
-//	@Param			id		path	string							true	"Workspace ID"
-//	@Param			request	body	proto.ConfigProviderKeyRequest	true	"Config provider key request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/config/provider-key [post]
 func (c *controllerV1) handlePostWorkspaceConfigProviderKey(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -177,16 +108,6 @@ func (c *controllerV1) handlePostWorkspaceConfigProviderKey(w http.ResponseWrite
 	w.WriteHeader(http.StatusOK)
 }
 
-// handleGetWorkspaceProjectNeedsInit reports whether a project needs initialization.
-//
-//	@Summary		Check if project needs initialization
-//	@Tags			project
-//	@Produce		json
-//	@Param			id	path		string							true	"Workspace ID"
-//	@Success		200	{object}	proto.ProjectNeedsInitResponse
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/project/needs-init [get]
 func (c *controllerV1) handleGetWorkspaceProjectNeedsInit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	needs, err := c.backend.ProjectNeedsInitialization(id)
@@ -197,15 +118,6 @@ func (c *controllerV1) handleGetWorkspaceProjectNeedsInit(w http.ResponseWriter,
 	jsonEncode(w, proto.ProjectNeedsInitResponse{NeedsInit: needs})
 }
 
-// handlePostWorkspaceProjectInit marks the project as initialized.
-//
-//	@Summary		Mark project as initialized
-//	@Tags			project
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/project/init [post]
 func (c *controllerV1) handlePostWorkspaceProjectInit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := c.backend.MarkProjectInitialized(id); err != nil {
@@ -215,16 +127,6 @@ func (c *controllerV1) handlePostWorkspaceProjectInit(w http.ResponseWriter, r *
 	w.WriteHeader(http.StatusOK)
 }
 
-// handleGetWorkspaceProjectInitPrompt returns the project initialization prompt.
-//
-//	@Summary		Get project initialization prompt
-//	@Tags			project
-//	@Produce		json
-//	@Param			id	path		string							true	"Workspace ID"
-//	@Success		200	{object}	proto.ProjectInitPromptResponse
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/project/init-prompt [get]
 func (c *controllerV1) handleGetWorkspaceProjectInitPrompt(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	prompt, err := c.backend.InitializePrompt(id)
@@ -235,16 +137,6 @@ func (c *controllerV1) handleGetWorkspaceProjectInitPrompt(w http.ResponseWriter
 	jsonEncode(w, proto.ProjectInitPromptResponse{Prompt: prompt})
 }
 
-// handleGetWorkspaceSkills returns the effective visible skills for a workspace.
-//
-//	@Summary		List visible skills
-//	@Tags			skills
-//	@Produce		json
-//	@Param			id	path		string				true	"Workspace ID"
-//	@Success		200	{array}		proto.SkillInfo
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/skills [get]
 func (c *controllerV1) handleGetWorkspaceSkills(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	skills, err := c.backend.ListSkills(id)
@@ -255,17 +147,6 @@ func (c *controllerV1) handleGetWorkspaceSkills(w http.ResponseWriter, r *http.R
 	jsonEncode(w, skills)
 }
 
-// handlePostWorkspaceSkillsReload re-runs skill discovery for the
-// workspace so skills installed/removed out-of-band (e.g. by the
-// desktop skill manager) are reflected immediately.
-//
-//	@Summary		Reload skills
-//	@Tags			skills
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/skills/reload [post]
 func (c *controllerV1) handlePostWorkspaceSkillsReload(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := c.backend.ReloadSkills(id); err != nil {
@@ -275,19 +156,6 @@ func (c *controllerV1) handlePostWorkspaceSkillsReload(w http.ResponseWriter, r 
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceSkillRead reads a skill's content by ID.
-//
-//	@Summary		Read skill content
-//	@Tags			skills
-//	@Accept			json
-//	@Produce		json
-//	@Param			id		path		string						true	"Workspace ID"
-//	@Param			request	body		proto.ReadSkillRequest		true	"Read skill request"
-//	@Success		200		{object}	proto.ReadSkillResponse
-//	@Failure		400		{object}	proto.Error
-//	@Failure		404		{object}	proto.Error
-//	@Failure		500		{object}	proto.Error
-//	@Router			/workspaces/{id}/skills/read [post]
 func (c *controllerV1) handlePostWorkspaceSkillRead(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -306,15 +174,6 @@ func (c *controllerV1) handlePostWorkspaceSkillRead(w http.ResponseWriter, r *ht
 	jsonEncode(w, proto.ReadSkillResponse{Content: content, Result: result})
 }
 
-// handlePostWorkspaceMCPEnableDocker enables the Docker MCP server.
-//
-//	@Summary		Enable Docker MCP
-//	@Tags			mcp
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/mcp/docker/enable [post]
 func (c *controllerV1) handlePostWorkspaceMCPEnableDocker(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := c.backend.EnableDockerMCP(r.Context(), id); err != nil {
@@ -324,15 +183,6 @@ func (c *controllerV1) handlePostWorkspaceMCPEnableDocker(w http.ResponseWriter,
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceMCPDisableDocker disables the Docker MCP server.
-//
-//	@Summary		Disable Docker MCP
-//	@Tags			mcp
-//	@Param			id	path	string	true	"Workspace ID"
-//	@Success		200
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/mcp/docker/disable [post]
 func (c *controllerV1) handlePostWorkspaceMCPDisableDocker(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := c.backend.DisableDockerMCP(id); err != nil {
@@ -342,18 +192,6 @@ func (c *controllerV1) handlePostWorkspaceMCPDisableDocker(w http.ResponseWriter
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceMCPRefreshTools refreshes tools for a named MCP server.
-//
-//	@Summary		Refresh MCP tools
-//	@Tags			mcp
-//	@Accept			json
-//	@Param			id		path	string					true	"Workspace ID"
-//	@Param			request	body	proto.MCPNameRequest	true	"MCP name request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/mcp/refresh-tools [post]
 func (c *controllerV1) handlePostWorkspaceMCPRefreshTools(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -371,19 +209,6 @@ func (c *controllerV1) handlePostWorkspaceMCPRefreshTools(w http.ResponseWriter,
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceMCPReadResource reads a resource from an MCP server.
-//
-//	@Summary		Read MCP resource
-//	@Tags			mcp
-//	@Accept			json
-//	@Produce		json
-//	@Param			id		path		string						true	"Workspace ID"
-//	@Param			request	body		proto.MCPReadResourceRequest	true	"MCP read resource request"
-//	@Success		200		{object}	object
-//	@Failure		400		{object}	proto.Error
-//	@Failure		404		{object}	proto.Error
-//	@Failure		500		{object}	proto.Error
-//	@Router			/workspaces/{id}/mcp/read-resource [post]
 func (c *controllerV1) handlePostWorkspaceMCPReadResource(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -402,19 +227,6 @@ func (c *controllerV1) handlePostWorkspaceMCPReadResource(w http.ResponseWriter,
 	jsonEncode(w, contents)
 }
 
-// handlePostWorkspaceMCPGetPrompt retrieves a prompt from an MCP server.
-//
-//	@Summary		Get MCP prompt
-//	@Tags			mcp
-//	@Accept			json
-//	@Produce		json
-//	@Param			id		path		string						true	"Workspace ID"
-//	@Param			request	body		proto.MCPGetPromptRequest	true	"MCP get prompt request"
-//	@Success		200		{object}	proto.MCPGetPromptResponse
-//	@Failure		400		{object}	proto.Error
-//	@Failure		404		{object}	proto.Error
-//	@Failure		500		{object}	proto.Error
-//	@Router			/workspaces/{id}/mcp/get-prompt [post]
 func (c *controllerV1) handlePostWorkspaceMCPGetPrompt(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -433,16 +245,6 @@ func (c *controllerV1) handlePostWorkspaceMCPGetPrompt(w http.ResponseWriter, r 
 	jsonEncode(w, proto.MCPGetPromptResponse{Prompt: prompt})
 }
 
-// handleGetWorkspaceMCPStates returns the state of all MCP clients.
-//
-//	@Summary		Get MCP client states
-//	@Tags			mcp
-//	@Produce		json
-//	@Param			id	path		string						true	"Workspace ID"
-//	@Success		200	{object}	map[string]proto.MCPClientInfo
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/mcp/states [get]
 func (c *controllerV1) handleGetWorkspaceMCPStates(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	states := c.backend.MCPGetStates(id)
@@ -461,18 +263,6 @@ func (c *controllerV1) handleGetWorkspaceMCPStates(w http.ResponseWriter, r *htt
 	jsonEncode(w, result)
 }
 
-// handlePostWorkspaceMCPRefreshPrompts refreshes prompts for a named MCP server.
-//
-//	@Summary		Refresh MCP prompts
-//	@Tags			mcp
-//	@Accept			json
-//	@Param			id		path	string					true	"Workspace ID"
-//	@Param			request	body	proto.MCPNameRequest	true	"MCP name request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/mcp/refresh-prompts [post]
 func (c *controllerV1) handlePostWorkspaceMCPRefreshPrompts(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
@@ -487,18 +277,6 @@ func (c *controllerV1) handlePostWorkspaceMCPRefreshPrompts(w http.ResponseWrite
 	w.WriteHeader(http.StatusOK)
 }
 
-// handlePostWorkspaceMCPRefreshResources refreshes resources for a named MCP server.
-//
-//	@Summary		Refresh MCP resources
-//	@Tags			mcp
-//	@Accept			json
-//	@Param			id		path	string					true	"Workspace ID"
-//	@Param			request	body	proto.MCPNameRequest	true	"MCP name request"
-//	@Success		200
-//	@Failure		400	{object}	proto.Error
-//	@Failure		404	{object}	proto.Error
-//	@Failure		500	{object}	proto.Error
-//	@Router			/workspaces/{id}/mcp/refresh-resources [post]
 func (c *controllerV1) handlePostWorkspaceMCPRefreshResources(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 

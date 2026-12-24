@@ -36,8 +36,6 @@ func TestRecoverHandler_PanicReturns500(t *testing.T) {
 	require.NotEmpty(t, perr.Message)
 }
 
-// TestRecoverHandler_NoPanicPassthrough verifies that the middleware
-// does not interfere with successful responses.
 func TestRecoverHandler_NoPanicPassthrough(t *testing.T) {
 	t.Parallel()
 
@@ -55,11 +53,6 @@ func TestRecoverHandler_NoPanicPassthrough(t *testing.T) {
 	require.Equal(t, "ok", rec.Body.String())
 }
 
-// TestRecoverHandler_PanicAfterWriteHeader verifies that if a handler
-// panics after it has already started writing the response, the
-// middleware does not attempt to overwrite the status (which would
-// trigger a superfluous WriteHeader warning) but still logs and
-// recovers.
 func TestRecoverHandler_PanicAfterWriteHeader(t *testing.T) {
 	t.Parallel()
 
@@ -77,9 +70,6 @@ func TestRecoverHandler_PanicAfterWriteHeader(t *testing.T) {
 	require.Equal(t, "partial", rec.Body.String())
 }
 
-// TestRecoverHandler_AbortHandlerPropagates verifies that the documented
-// http.ErrAbortHandler sentinel is re-panicked so the net/http server
-// can handle it normally (suppress logging, close connection).
 func TestRecoverHandler_AbortHandlerPropagates(t *testing.T) {
 	t.Parallel()
 

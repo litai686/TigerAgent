@@ -76,7 +76,7 @@ func TestSummarizeIntoDoesNotDeleteOrphanedMessagesFromStore(t *testing.T) {
 	require.NoError(t, err)
 
 	var totalUsage fantasy.Usage
-	require.NoError(t, agent.summarizeInto(ctx, &summaryMsg, []message.Message{orphanMsg}, 1.0, 3000, "summarize", &totalUsage))
+	require.NoError(t, agent.summarizeInto(ctx, &summaryMsg, []message.Message{orphanMsg}, 1.0, 3000, string(summaryPrompt), "summarize", &totalUsage))
 	stored, err := env.messages.Get(ctx, orphanMsg.ID)
 	require.NoError(t, err)
 	require.Len(t, stored.ToolCalls(), 1)

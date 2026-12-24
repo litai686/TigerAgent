@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -195,14 +194,5 @@ func IsLevelAtLeast(actual, minimum string) bool {
 	rank := map[string]int{"debug": 0, "info": 1, "warn": 2, "error": 3}
 	return rank[actual] >= rank[minimum]
 }
-func IntValue(v any) int { return intValue(v) }
-func StringValue(v any) string {
-	if v == nil {
-		return ""
-	}
-	return fmt.Sprint(v)
-}
 
 var ErrPartialLine = errors.New("partial log line")
-
-func ParseTimestamp(v string) int64 { n, _ := strconv.ParseInt(v, 10, 64); return n }

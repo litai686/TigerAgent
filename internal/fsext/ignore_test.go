@@ -29,10 +29,8 @@ func TestTigerAgentIgnore(t *testing.T) {
 func TestShouldExcludeFile(t *testing.T) {
 	t.Parallel()
 
-	// Create a temporary directory structure for testing
 	tempDir := t.TempDir()
 
-	// Create directories that should be ignored
 	nodeModules := filepath.Join(tempDir, "node_modules")
 	target := filepath.Join(tempDir, "target")
 	customIgnored := filepath.Join(tempDir, "custom_ignored")
@@ -100,7 +98,6 @@ func TestShouldExcludeFileCommonPatterns(t *testing.T) {
 
 	tempDir := t.TempDir()
 
-	// Create directories that should be ignored by common patterns
 	commonIgnored := []string{
 		filepath.Join(tempDir, ".git"),
 		filepath.Join(tempDir, "node_modules"),
@@ -115,7 +112,6 @@ func TestShouldExcludeFileCommonPatterns(t *testing.T) {
 		}
 	}
 
-	// Test that common patterns are ignored even without explicit ignore files
 	for _, dir := range commonIgnored {
 		require.True(t, ShouldExcludeFile(tempDir, dir), "Expected %s to be ignored by common patterns", filepath.Base(dir))
 	}

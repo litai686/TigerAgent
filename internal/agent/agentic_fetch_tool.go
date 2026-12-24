@@ -19,13 +19,11 @@ import (
 //go:embed templates/agentic_fetch.md
 var agenticFetchToolDescription string
 
-// agenticFetchValidationResult holds the validated parameters from the tool call context.
 type agenticFetchValidationResult struct {
 	SessionID      string
 	AgentMessageID string
 }
 
-// validateAgenticFetchParams validates the tool call parameters and extracts required context values.
 func validateAgenticFetchParams(ctx context.Context, params tools.AgenticFetchParams) (agenticFetchValidationResult, error) {
 	if params.Prompt == "" {
 		return agenticFetchValidationResult{}, errors.New("prompt is required")
@@ -67,7 +65,6 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
 
-			// Determine description based on mode.
 			var description string
 			if params.URL != "" {
 				description = fmt.Sprintf("Fetch and analyze content from URL: %s", params.URL)
@@ -103,7 +100,6 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 			var fullPrompt string
 
 			if params.URL != "" {
-				// URL mode: fetch the URL content first.
 				content, err := tools.FetchURLAndConvert(ctx, client, params.URL)
 				if err != nil {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to fetch URL: %s", err)), nil
@@ -129,7 +125,6 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 					fullPrompt = fmt.Sprintf("%s\n\nWeb page URL: %s\n\n<webpage_content>\n%s\n</webpage_content>", params.Prompt, params.URL, content)
 				}
 			} else {
-				// Search mode: let the sub-agent search and fetch as needed.
 				fullPrompt = fmt.Sprintf("%s\n\nUse the web_search tool to find relevant information. Break down the question into smaller, focused searches if needed. After searching, use web_fetch to get detailed content from the most relevant results.", params.Prompt)
 			}
 
@@ -169,13 +164,8 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 					model.ModelInfo.SupportsImages, visionDescriber(c.cfg)),
 			}
 
-			// Sub-agent tools run without hook interception. The top-level
-			// `agentic_fetch` call itself is already wrapped from the coder's
-			// side; firing hooks again for every inner tool call would run
-			// the user's hooks N times per delegated turn.
-
 			agent := NewSessionAgent(SessionAgentOptions{
-				Model:              model, // Use single active model for fetch
+				Model:              model,
 				SystemPromptPrefix: smallProviderCfg.SystemPromptPrefix,
 				SystemPrompt:       systemPrompt,
 				IsYolo:             c.permissions.SkipRequests(),

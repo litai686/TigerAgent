@@ -18,23 +18,14 @@ import (
 )
 
 const (
-	// DefaultRuns is how many times each task runs when neither the task nor
-	// the command line overrides it.
-	DefaultRuns = 3
-	// DefaultMaxSeconds bounds a single run when the task has no budget.
+	DefaultRuns       = 3
 	DefaultMaxSeconds = 300
 )
 
-// cancelGrace is how long a timed-out run may take to unwind after AgentCancel
-// before the runner gives up on it. A variable so tests can shorten it.
 var cancelGrace = 30 * time.Second
 
-// errRunTimeout marks a run that hit its budget, so the caller classifies it by
-// identity instead of by matching text in the error message.
 var errRunTimeout = errors.New("eval: run exceeded its time budget")
 
-// Workspace is the slice of workspace.Workspace the runner needs. Kept narrow
-// so a test can drive the runner with a fake.
 type Workspace interface {
 	CreateSession(ctx context.Context, title string) (session.Session, error)
 	GetSession(ctx context.Context, sessionID string) (session.Session, error)
@@ -43,29 +34,17 @@ type Workspace interface {
 	AgentCancel(sessionID string)
 }
 
-// PrefixReporter is optionally implemented by a Workspace that can report the
-// fixed per-request prefix its agent carries: the system prompt plus the tool
-// JSON schemas, and how many tools that catalogue holds. The eval reports the
-// numbers as metrics (they are charged on every step of every run) instead of
-// grading them, so a workspace that cannot answer simply leaves them zero.
 type PrefixReporter interface {
 	PrefixStats() (prefixTokens int64, toolCount int)
 }
 
-// WorkspaceFactory builds a workspace rooted at workingDir with its own data
-// directory. Production callers pass the same bootstrap the TUI uses, which is
-// what makes the eval exercise the real assembly instead of a mock.
 type WorkspaceFactory func(ctx context.Context, workingDir, dataDir string) (Workspace, func(), error)
 
-// Options configures one suite run.
 type Options struct {
 	Tasks    []Task
 	Fixtures Fixtures
-	// Runs overrides every task's own runs value when > 0.
-	Runs int
-	// TempRoot hosts the per-run working trees and data directories.
+	Runs     int
 	TempRoot string
-	// KeepTemp leaves the per-run trees on disk for inspection.
 	KeepTemp bool
 
 	Model  ModelRef
@@ -75,7 +54,6 @@ type Options struct {
 	Out          io.Writer
 }
 
-// RunResult is one task run: the trace plus the graded verdict.
 type RunResult struct {
 	TaskID       string           `json:"task_id"`
 	Tier         string           `json:"tier,omitempty"`
@@ -89,23 +67,18 @@ type RunResult struct {
 	Tools        []ToolCallRecord `json:"tools,omitempty"`
 	FilesChanged []string         `json:"files_changed,omitempty"`
 	Answer       string           `json:"answer,omitempty"`
-	// PrefixTokens / ToolCount are the fixed per-request prefix the run's
-	// agent carried and how many tools it sent (see PrefixReporter). They are
-	// context-cost metrics, not graded assertions.
-	PrefixTokens int64  `json:"prefix_tokens,omitempty"`
-	ToolCount    int    `json:"tool_count,omitempty"`
-	Error        string `json:"error,omitempty"`
-	TimedOut     bool   `json:"timed_out,omitempty"`
-	WorkDir      string `json:"work_dir,omitempty"`
+	PrefixTokens int64            `json:"prefix_tokens,omitempty"`
+	ToolCount    int              `json:"tool_count,omitempty"`
+	Error        string           `json:"error,omitempty"`
+	TimedOut     bool             `json:"timed_out,omitempty"`
+	WorkDir      string           `json:"work_dir,omitempty"`
 }
 
-// Runner executes a task set. One Runner owns one temporary root.
 type Runner struct {
 	opts Options
 	out  io.Writer
 }
 
-// NewRunner validates the task set and prepares the temporary root.
 func NewRunner(opts Options) (*Runner, error) {
 	if opts.NewWorkspace == nil {
 		return nil, fmt.Errorf("eval: workspace factory is required")
@@ -131,10 +104,6 @@ func NewRunner(opts Options) (*Runner, error) {
 	return &Runner{opts: opts, out: opts.Out}, nil
 }
 
-// TempRoot reports the directory holding the per-run trees.
-func (r *Runner) TempRoot() string { return r.opts.TempRoot }
-
-// Close removes the temporary root unless KeepTemp is set.
 func (r *Runner) Close() error {
 	if r.opts.KeepTemp {
 		return nil
@@ -142,7 +111,6 @@ func (r *Runner) Close() error {
 	return os.RemoveAll(r.opts.TempRoot)
 }
 
-// Run executes every task the configured number of times.
 func (r *Runner) Run(ctx context.Context) []RunResult {
 	var results []RunResult
 	for _, task := range r.opts.Tasks {
@@ -159,8 +127,6 @@ func (r *Runner) Run(ctx context.Context) []RunResult {
 	return results
 }
 
-// runsFor resolves how many times a task runs: an explicit Options.Runs (from
-// --runs) wins, then the task's own value, then DefaultRuns.
 func (r *Runner) runsFor(task Task) int {
 	if r.opts.Runs > 0 {
 		return r.opts.Runs
@@ -249,13 +215,9 @@ func (r *Runner) prepare(baseDir, workDir, dataDir string, task Task) error {
 	return nil
 }
 
-// drive boots the workspace, sends the prompt and collects the trace.
 func (r *Runner) drive(ctx context.Context, task Task, workDir, dataDir string) (*RunTrace, error) {
 	ws, cleanup, err := r.opts.NewWorkspace(ctx, workDir, dataDir)
 
-	// A run that never unwinds after cancel must not be torn down: Shutdown
-	// and the message reads below would race the still-live turn. Leaking one
-	// app instance is the cheaper failure.
 	unwound := true
 	if cleanup != nil {
 		defer func() {
@@ -305,9 +267,6 @@ func (r *Runner) drive(ctx context.Context, task Task, workDir, dataDir string) 
 		Seconds: elapsed,
 	}
 
-	// The fixed prefix is a property of the agent the workspace hosts, not of
-	// this particular run: read it once so every run of a suite reports the
-	// same context cost.
 	if reporter, ok := ws.(PrefixReporter); ok {
 		trace.PrefixTokens, trace.ToolCount = reporter.PrefixStats()
 	}
@@ -388,9 +347,6 @@ func failedGraders(graders []Grader, err error) []GraderResult {
 	return results
 }
 
-// changedSince lists working-tree paths that differ from the baseline commit,
-// including untracked files. Diffing against the recorded commit (instead of
-// HEAD) keeps the count correct even when the run commits on its own.
 func changedSince(ctx context.Context, dir, baseline string) ([]string, error) {
 	diff, err := gitRun(ctx, dir, "diff", "--name-only", baseline)
 	if err != nil {
@@ -417,9 +373,6 @@ func changedSince(ctx context.Context, dir, baseline string) ([]string, error) {
 	return changed, nil
 }
 
-// gitRun runs git in dir and returns stdout only. Stderr is folded into the
-// error: git prints advice there (CRLF warnings, detached-HEAD hints) and that
-// text must never leak into path lists parsed by the graders.
 func gitRun(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir

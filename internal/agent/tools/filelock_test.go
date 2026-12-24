@@ -9,11 +9,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/filetracker"
 )
 
-// TestFileWriteLockSerializesSamePath verifies that two holders of the same
-// path never overlap. That is the property edit / multiedit / write rely on to
-// keep their mtime-guarded read-check-write atomic: with the lock in place a
-// second session cannot slip a write between another session's check and its
-// own write, so its changes are never silently overwritten.
 func TestFileWriteLockSerializesSamePath(t *testing.T) {
 	t.Parallel()
 
@@ -45,9 +40,6 @@ func TestFileWriteLockSerializesSamePath(t *testing.T) {
 	}
 }
 
-// TestFileWriteLockDifferentPathsRunConcurrently pins the other half of the
-// contract: the lock is per path, so parallel sessions editing unrelated files
-// never wait on each other. Both holders must be able to hold at once.
 func TestFileWriteLockDifferentPathsRunConcurrently(t *testing.T) {
 	t.Parallel()
 
@@ -78,8 +70,6 @@ func TestFileWriteLockDifferentPathsRunConcurrently(t *testing.T) {
 	wg.Wait()
 }
 
-// TestFileWriteLockDropsEntryOnRelease guards the refcount cleanup: a long
-// session must not accumulate one map entry per file it ever touched.
 func TestFileWriteLockDropsEntryOnRelease(t *testing.T) {
 	t.Parallel()
 
@@ -102,18 +92,11 @@ func TestFileWriteLockDropsEntryOnRelease(t *testing.T) {
 	}
 }
 
-// TestFileWriteLockKeysByTrackerIdentity pins the key derivation: the lock must
-// use the same file identity as the read-after-write guard
-// (filetracker.ReadKey, case-folded on case-insensitive volumes). A raw
-// absolute path would hand a different lock to "C:\ws\A.go" and "c:\ws\a.go" on
-// Windows, reopening the check-then-write window the lock exists to close.
 func TestFileWriteLockKeysByTrackerIdentity(t *testing.T) {
 	t.Parallel()
 
 	const path = "dir/Mixed.Case.txt"
 	unlock := lockFileWrite(path)
-	// Released explicitly before the second half of the test; the defer only
-	// covers the early exits (t.Fatal / t.Skip).
 	released := false
 	defer func() {
 		if !released {
@@ -128,10 +111,6 @@ func TestFileWriteLockKeysByTrackerIdentity(t *testing.T) {
 		t.Fatal("the lock must be registered under filetracker.ReadKey(path)")
 	}
 
-	// On a case-insensitive volume a differently-cased spelling must resolve to
-	// the same lock, i.e. block while the first holder is inside. On a
-	// case-sensitive volume the two spellings are genuinely different files and
-	// there is nothing to assert.
 	const other = "DIR/MIXED.CASE.TXT"
 	if filetracker.ReadKey(other) != filetracker.ReadKey(path) {
 		t.Skip("case-sensitive filesystem: differently-cased spellings are distinct files")

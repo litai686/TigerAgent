@@ -8,9 +8,6 @@ import (
 	"github.com/tigerAgent/tigerAgent/internal/llm"
 )
 
-// fakeRunner is a minimal llm.ModelRunner stub that captures the request and
-// emits a fixed string via the TextDelta handler. It lets us exercise the
-// expansion completion closure without a live model.
 type fakeRunner struct {
 	resp     string
 	gotModel string
@@ -28,10 +25,6 @@ func (f *fakeRunner) Stream(_ context.Context, req *llm.Request, h llm.Handlers)
 	return nil
 }
 
-// TestNewExpanderCompletion verifies the production recall-expansion seam:
-// the closure forwards the right model id, keeps the side-task cheap
-// (low token cap, cool temperature), and returns the model's text so the
-// LLMExpander can parse variants.
 func TestNewExpanderCompletion(t *testing.T) {
 	runner := &fakeRunner{resp: "revert HEAD~1\ncheckout the previous commit"}
 	fn := newExpanderCompletion(runner, "local-model-x")

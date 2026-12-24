@@ -28,17 +28,11 @@ CREATE TABLE IF NOT EXISTS read_files (
 
 ALTER TABLE read_files ADD COLUMN path_key TEXT;
 
--- Backfill only rows that are already absolute: a relative key cannot be
--- resolved after the fact (the working directory that produced it is unknown),
--- so those rows stay key-less and age out on their own.
 UPDATE read_files
    SET path_key = lower(path)
  WHERE path_key IS NULL
    AND (path GLOB '[A-Za-z]:*' OR substr(path, 1, 1) = '/');
 
--- Two spellings of one file (differing only in case) collapse onto the same
--- key; keep the most recent read of each so the unique index below can be
--- created on databases that recorded both.
 DELETE FROM read_files
  WHERE path_key IS NOT NULL
    AND rowid NOT IN (

@@ -7,10 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCreateFileTreeMixedSeparators mirrors the Windows runtime shape: fastwalk
-// returns slash-form paths while the supplied rootPath uses the native
-// backslash separator. The tree must nest correctly instead of collapsing into
-// a single flat node.
 func TestCreateFileTreeMixedSeparators(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -22,7 +18,7 @@ func TestCreateFileTreeMixedSeparators(t *testing.T) {
 
 	files := []string{
 		`C:/Users/dev/project/regular.txt`,
-		`C:/Users/dev/project/subdir/`, // directory entry carries a trailing slash
+		`C:/Users/dev/project/subdir/`,
 		`C:/Users/dev/project/subdir/file.go`,
 	}
 
@@ -50,8 +46,6 @@ func TestCreateFileTreeMixedSeparators(t *testing.T) {
 	}
 }
 
-// TestCreateFileTreeEmptyRelative guards the root-only / untrimmed case so the
-// loop never emits a node holding the entire absolute path.
 func TestCreateFileTreeEmptyRelative(t *testing.T) {
 	tree := createFileTree([]string{`C:/Users/dev/project/`}, `C:\Users\dev\project`)
 	assert.Empty(t, tree, "a bare root path must not produce a node")

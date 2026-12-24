@@ -14,22 +14,10 @@ import (
 const (
 	JobOutputToolName = "job_output"
 
-	// jobOutputDefaultWait is how long a single job_output call with wait=true
-	// blocks for the background shell by default. Most builds, test suites and
-	// installs finish within this window, so the model gets the completion in
-	// one step instead of chaining 30s polls, each of which costs a full LLM
-	// round-trip (and a re-sent prompt) just to learn "still running".
 	jobOutputDefaultWait = 120 * time.Second
 
-	// jobOutputMaxTimeout caps the model-supplied timeout_seconds. A longer
-	// block would hold a whole step (and the turn behind it) on a process that
-	// may never exit, such as a dev server or watcher.
 	jobOutputMaxTimeout = 300 * time.Second
 
-	// jobOutputLongRunningAfter marks a still-running job as almost certainly
-	// a long-lived process (server, watcher, REPL). It is compared against the
-	// job's age *before* the current wait started, so one long wait does not by
-	// itself push a healthy build over the line.
 	jobOutputLongRunningAfter = 5 * time.Minute
 )
 
@@ -51,9 +39,6 @@ type JobOutputResponseMetadata struct {
 	WorkingDirectory string `json:"working_directory"`
 }
 
-// jobOutputWaitTimeout resolves the per-call wait budget: unset or negative
-// means the default, anything above the cap is clamped so one tool call can
-// never hold a step longer than jobOutputMaxTimeout.
 func jobOutputWaitTimeout(seconds int) time.Duration {
 	if seconds <= 0 {
 		return jobOutputDefaultWait
@@ -61,9 +46,6 @@ func jobOutputWaitTimeout(seconds int) time.Duration {
 	return min(time.Duration(seconds)*time.Second, jobOutputMaxTimeout)
 }
 
-// jobOutputStillRunningHint tells the model what to do now that the wait
-// expired. longRunning is decided from the job's age before this wait began:
-// a single long wait must not label a healthy build a dev server.
 func jobOutputStillRunningHint(waitFor, runningFor time.Duration, longRunning bool) string {
 	if longRunning {
 		return fmt.Sprintf("(job has been running for %s; this is probably a long-running process such as a dev server or watcher. Do not keep waiting blindly: work on something else and check back with wait=false, or job_kill it when done - wait=true again is only worth it if you have nothing else to do and need its result)", runningFor.Round(time.Second))
@@ -93,9 +75,6 @@ func NewJobOutputTool() fantasy.AgentTool {
 				waitCtx, waitCancel := context.WithTimeout(ctx, waitFor)
 				completed := bgShell.WaitContext(waitCtx)
 				waitCancel()
-				// If the parent context was cancelled (e.g. user interrupted
-				// the turn), bail out immediately rather than returning stale
-				// output that the model might act on.
 				if ctx.Err() != nil {
 					return fantasy.NewTextErrorResponse("job_output cancelled"), nil
 				}

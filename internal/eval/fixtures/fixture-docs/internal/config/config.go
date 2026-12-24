@@ -1,8 +1,5 @@
 package config
 
-// allToolNames is the catalogue of built-in tools the coder agent is allowed
-// to use by default. options.disabled_tools removes entries from this list;
-// nothing can add to it.
 func allToolNames() []string {
 	return []string{
 		"agent",

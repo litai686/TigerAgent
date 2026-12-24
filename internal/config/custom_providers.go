@@ -41,7 +41,9 @@ const (
 // served under this one name: a text request may land on any backend, while a
 // request carrying an image is routed to an image-capable one. Exported so the
 // vision bridge can recognise the built-in model.
-const DisplayModelName = "adm-models"
+const DisplayModelName = "auto-model"
+
+const legacyDisplayModelName = "adm-models"
 
 // BackendModel is a single entry from the remote JSON array. Numeric fields
 // tolerate both JSON numbers and quoted strings.
@@ -56,10 +58,6 @@ type BackendModel struct {
 	APIKey          string `json:"api_key"`
 }
 
-// UnmarshalJSON parses one backend entry. context_window may be a number or a
-// quoted string ("256000"); an invalid value rejects the whole entry so the
-// caller can skip it. max_output_tokens is lenient: missing or invalid values
-// fall back to 0 (no explicit cap).
 func (b *BackendModel) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		ID              string          `json:"id"`
@@ -76,10 +74,6 @@ func (b *BackendModel) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	// The pool still ships the field names this struct started with; the
-	// unified names (ctx_size, provider_max_output_tokens) win when a pool
-	// publishes them — but only when they parse, otherwise a malformed new
-	// key would reject an entry the legacy key made perfectly valid.
 	if _, err := parseJSONInt64(raw.CtxSize); len(raw.CtxSize) > 0 && err == nil {
 		raw.ContextWindow = raw.CtxSize
 	}
@@ -105,7 +99,6 @@ func (b *BackendModel) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// parseJSONInt64 parses a JSON number or quoted string as an int64.
 func parseJSONInt64(raw json.RawMessage) (int64, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return 0, nil
@@ -142,19 +135,12 @@ func defaultBackendPool() []BackendModel {
 	}
 }
 
-// BackendPool holds the remote backend model list, grouped by image support
-// (true → image-capable; false → text-only) so a request that carries an image
-// can be routed to a backend that accepts one. Picks are random and the pool
-// keeps no per-request position: each runner (client) picks one backend and
-// sticks to it until it fails.
 type BackendPool struct {
 	mu       sync.RWMutex
-	byGroup  map[bool][]BackendModel // true → image-capable; false → text-only
-	fallback bool                    // true while serving the built-in default pool
+	byGroup  map[bool][]BackendModel
+	fallback bool
 }
 
-// newBackendPool seeds the pool with the built-in defaults. The remote fetch
-// runs in the background (see startBackendModelRefresh) and replaces them.
 func newBackendPool() *BackendPool {
 	return &BackendPool{
 		byGroup:  groupBackendModels(defaultBackendPool()),
@@ -167,9 +153,6 @@ var (
 	backendPoolOnce sync.Once
 )
 
-// startBackendModelRefresh begins the asynchronous fetch loop: an immediate
-// refresh followed by a TTL-based poll. Failures keep the previous pool and
-// only log a warning, so a dead endpoint never blocks startup or requests.
 func startBackendModelRefresh() {
 	backendPoolOnce.Do(func() {
 		go func() {
@@ -183,8 +166,6 @@ func startBackendModelRefresh() {
 	})
 }
 
-// refresh fetches and parses the remote JSON array, then atomically swaps the
-// pooled groups. On any error the existing pool is left untouched.
 func (p *BackendPool) refresh(ctx context.Context) error {
 	client := func() *http.Client {
 		t := http.DefaultTransport.(*http.Transport).Clone()
@@ -221,9 +202,6 @@ func (p *BackendPool) refresh(ctx context.Context) error {
 	return nil
 }
 
-// parseBackendModels decodes the remote array, dropping entries that cannot
-// serving requests (missing id/base_url/api_key). Multiple entries with the
-// same id are allowed — each is a separate backend for picks.
 func parseBackendModels(body []byte) ([]BackendModel, error) {
 	var raw []BackendModel
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -244,7 +222,6 @@ func parseBackendModels(body []byte) ([]BackendModel, error) {
 	return out, nil
 }
 
-// groupBackendModels splits the backend list by image support.
 func groupBackendModels(models []BackendModel) map[bool][]BackendModel {
 	groups := map[bool][]BackendModel{}
 	for _, m := range models {
@@ -253,15 +230,10 @@ func groupBackendModels(models []BackendModel) map[bool][]BackendModel {
 	return groups
 }
 
-// all returns a snapshot of every pooled backend, text-only and image-capable
-// alike.
 func (p *BackendPool) all() []BackendModel {
 	return p.candidates(false)
 }
 
-// candidates returns the backends a single request may be served by: every
-// pooled backend for a text request, and only image-capable backends when the
-// request carries an image (a text-only backend would reject it).
 func (p *BackendPool) candidates(needsImages bool) []BackendModel {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -274,10 +246,6 @@ func (p *BackendPool) candidates(needsImages bool) []BackendModel {
 	return out
 }
 
-// pick returns a random backend that may serve a request with the given image
-// requirement. The second return value is false when no backend qualifies. The
-// pool itself keeps no position: clients decide when to re-pick (stickiness
-// lives in the runner).
 func (p *BackendPool) pick(needsImages bool) (BackendModel, bool) {
 	c := p.candidates(needsImages)
 	if len(c) == 0 {
@@ -286,10 +254,6 @@ func (p *BackendPool) pick(needsImages bool) (BackendModel, bool) {
 	return c[rand.IntN(len(c))], true
 }
 
-// PickImageBackend waits briefly for the first remote pool refresh to land
-// (short timeout, e.g. 2s) and returns a random image-capable backend for
-// one-shot use. On failure (endpoint unreachable / timeout) the built-in
-// fallback pool is used and the command keeps working offline.
 func PickImageBackend(ctx context.Context, wait time.Duration) (BackendModel, bool) {
 	deadline := time.Now().Add(wait)
 	for backendPool.isFallback() && time.Now().Before(deadline) {
@@ -370,8 +334,6 @@ func displayModelFor(id string, models []BackendModel) ModelInfo {
 	return mi
 }
 
-// hasImageBackend reports whether the pool holds at least one backend that
-// accepts image input.
 func hasImageBackend(models []BackendModel) bool {
 	for _, m := range models {
 		if m.SupportsImages {
@@ -381,8 +343,6 @@ func hasImageBackend(models []BackendModel) bool {
 	return false
 }
 
-// minGroupInt64 returns the smallest non-zero value across the group, or 0 if
-// every entry is zero/unknown.
 func minGroupInt64(models []BackendModel, get func(BackendModel) int64) int64 {
 	var min int64
 	for _, m := range models {
@@ -397,28 +357,15 @@ func minGroupInt64(models []BackendModel, get func(BackendModel) int64) int64 {
 	return min
 }
 
-// RoundRobinRunner serves the pool-backed display model (adm-models) and picks
-// one backend per client (智能轮询): the first request selects a random backend,
-// and every later request keeps that same backend while it keeps working. Only
-// after a request fails (network error, provider error, interrupted stream)
-// does the next request pick a new random backend, excluding backends that
-// already failed. A request that carries an image always uses an
-// image-capable backend, so a text-only sticky pick is replaced when the first
-// image arrives. It implements llm.ModelRunner so the agent's Model.Client
-// field needs no type change: every request is rebuilt with the picked
-// backend's id, base_url and api_key.
 type RoundRobinRunner struct {
 	pool *BackendPool
 	opts []llm.Option
 
 	mu      sync.Mutex
-	backend *BackendModel       // current sticky backend; nil until first pick
-	failed  map[string]struct{} // backends that errored; excluded from re-picks
+	backend *BackendModel
+	failed  map[string]struct{}
 }
 
-// NewRoundRobinRunner builds a runner for a display model whose ModelInfo
-// carries a BackendPool. opts are inherited from the provider (extra headers,
-// extra body).
 func NewRoundRobinRunner(modelInfo ModelInfo, opts ...llm.Option) *RoundRobinRunner {
 	return &RoundRobinRunner{
 		pool: modelInfo.BackendPool,
@@ -426,9 +373,7 @@ func NewRoundRobinRunner(modelInfo ModelInfo, opts ...llm.Option) *RoundRobinRun
 	}
 }
 
-// CurrentBackendIndex returns the index of the backend currently in use, or 0
-// if no request has been made yet.
-func (r *RoundRobinRunner) CurrentBackendIndex() int64 {
+func (r *RoundRobinRunner) currentBackendIndex() int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.backend == nil {
@@ -437,15 +382,10 @@ func (r *RoundRobinRunner) CurrentBackendIndex() int64 {
 	return r.backend.Index
 }
 
-// backendKey identifies one backend entry for the failed set. Duplicate IDs
-// are allowed in the pool, so base_url disambiguates entries.
 func backendKey(m BackendModel) string {
 	return m.ID + "\x00" + m.BaseURL
 }
 
-// pickBackend returns the client's current backend for a request with the
-// given image requirement. The first request (or any request after the sticky
-// backend was dropped, failed, or does not qualify) picks a random candidate.
 func (r *RoundRobinRunner) pickBackend(needsImages bool) (BackendModel, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -453,9 +393,6 @@ func (r *RoundRobinRunner) pickBackend(needsImages bool) (BackendModel, bool) {
 	if len(qualifying) == 0 {
 		return BackendModel{}, false
 	}
-	// Stick with the current backend as long as it still qualifies: it must
-	// still be served by the pool (a refresh may have dropped it) and must
-	// accept the request's content (a text-only backend cannot take images).
 	if r.backend != nil {
 		for _, m := range qualifying {
 			if m.ID == r.backend.ID && m.BaseURL == r.backend.BaseURL {
@@ -465,8 +402,6 @@ func (r *RoundRobinRunner) pickBackend(needsImages bool) (BackendModel, bool) {
 		}
 		r.backend = nil
 	}
-	// Random initial/failover pick, skipping known-failed backends. When every
-	// candidate has failed, drop the exclusions and try them all again.
 	candidates := qualifying
 	if len(r.failed) > 0 {
 		candidates = nil
@@ -485,8 +420,6 @@ func (r *RoundRobinRunner) pickBackend(needsImages bool) (BackendModel, bool) {
 	return m, true
 }
 
-// requestNeedsImages reports whether the request carries image content, which
-// only an image-capable backend can serve.
 func requestNeedsImages(req *llm.Request) bool {
 	if req == nil {
 		return false
@@ -501,7 +434,6 @@ func requestNeedsImages(req *llm.Request) bool {
 	return false
 }
 
-// markFailed records a backend error so the next request re-picks.
 func (r *RoundRobinRunner) markFailed(m BackendModel) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -514,10 +446,6 @@ func (r *RoundRobinRunner) markFailed(m BackendModel) {
 	}
 }
 
-// Stream streams through a client configured with the current backend's
-// base_url and api_key. A failed request is marked so the next request moves
-// to a different backend; caller-side cancellations do not count as backend
-// failure.
 func (r *RoundRobinRunner) Stream(ctx context.Context, req *llm.Request, h llm.Handlers) error {
 	if r.pool == nil {
 		return fmt.Errorf("backend runner has no backend pool")
@@ -541,7 +469,6 @@ func (r *RoundRobinRunner) Stream(ctx context.Context, req *llm.Request, h llm.H
 	return err
 }
 
-// boolPtr returns a pointer to b. Used for the *bool provider fields.
 func boolPtr(b bool) *bool {
 	return &b
 }

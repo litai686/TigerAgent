@@ -185,6 +185,10 @@
         "agent_proxy": {
           "$ref": "#/$defs/AgentProxyConfig"
         },
+        "desktop": {
+          "$ref": "#/$defs/DesktopSettings",
+          "description": "Desktop client settings shared by ADM and ADM-Go (managed through /v1/settings)"
+        },
         "work_directories": {
           "items": {
             "$ref": "#/$defs/WorkDirEntry"
@@ -198,6 +202,170 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "DesktopLaunchParams": {
+      "properties": {
+        "ctx_size": {
+          "type": "integer",
+          "description": "Context size for the local model",
+          "default": 25600
+        },
+        "port": {
+          "type": "integer",
+          "description": "Local model server port (legacy compatibility field)",
+          "default": 5678
+        },
+        "host": {
+          "type": "string",
+          "description": "Local model bind address",
+          "default": "127.0.0.1"
+        },
+        "multi_gpu": {
+          "type": "boolean",
+          "description": "Enable multi-GPU splitting",
+          "default": false
+        },
+        "split_mode": {
+          "type": "string",
+          "description": "llama.cpp --split-mode (none/layer/row/tensor)",
+          "default": "layer"
+        },
+        "tensor_split": {
+          "type": "string",
+          "description": "Comma separated GPU split ratios (llama.cpp --tensor-split)"
+        },
+        "main_gpu": {
+          "type": "integer",
+          "description": "Main GPU index (llama.cpp --main-gpu)",
+          "default": 0
+        },
+        "device": {
+          "type": "string",
+          "description": "Device list for offload (llama.cpp --device)"
+        },
+        "exclude_integrated": {
+          "type": "boolean",
+          "description": "Exclude integrated GPUs when selecting devices",
+          "default": false
+        },
+        "reasoning": {
+          "type": "string",
+          "description": "Reasoning mode passed to llama.cpp (auto/on/off)",
+          "default": "auto"
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Sampling temperature (llama.cpp --temp); null uses the server default"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "DesktopSettings": {
+      "properties": {
+        "workdirs": {
+          "items": {
+            "$ref": "#/$defs/DesktopWorkdir"
+          },
+          "type": "array",
+          "description": "Desktop working directories. The default entry is unique and cannot be removed directly"
+        },
+        "launch_params": {
+          "$ref": "#/$defs/DesktopLaunchParams",
+          "description": "Local model launch parameters shared by desktop clients"
+        },
+        "ui": {
+          "$ref": "#/$defs/DesktopUISettings",
+          "description": "Desktop UI preferences shared by desktop clients"
+        },
+        "debug_logging": {
+          "type": "boolean",
+          "description": "Enable desktop debug logging (adm-desktop.jsonl). Default false"
+        },
+        "migrated_sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Legacy desktop config sources already imported (adm / adm-go)"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "DesktopSkillMeta": {
+      "properties": {
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Skill source scopes (global/project)"
+        },
+        "store_name": {
+          "type": "string",
+          "description": "Original skill directory/store name"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "DesktopUISettings": {
+      "properties": {
+        "theme": {
+          "type": "string",
+          "description": "Desktop theme name",
+          "default": "vscode"
+        },
+        "language": {
+          "type": "string",
+          "description": "UI language (zh/en)",
+          "default": "zh"
+        },
+        "live_reasoning": {
+          "type": "boolean",
+          "description": "Render reasoning tokens live instead of on expand",
+          "default": false
+        },
+        "stats_sort": {
+          "type": "string",
+          "description": "Stats page sort key",
+          "default": "tokens"
+        },
+        "decision_modes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Per-session decision output modes"
+        },
+        "skills": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DesktopSkillMeta"
+          },
+          "type": "object",
+          "description": "Desktop skill bookkeeping keyed by skill real name"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "DesktopWorkdir": {
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Working directory path"
+        },
+        "is_default": {
+          "type": "boolean",
+          "description": "Whether this entry is the default working directory"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "path"
+      ]
     },
     "HookConfig": {
       "properties": {

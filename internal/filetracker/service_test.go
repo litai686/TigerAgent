@@ -127,12 +127,6 @@ func TestService_KeyStableAcrossCwd(t *testing.T) {
 	sessionID := "test-session-cwd"
 	env.createSession(t, sessionID)
 
-	// The read key used to be the path relative to the server process working
-	// directory. That directory differs between launch modes (the binary
-	// directory on Windows, the --cwd workspace after os.Chdir, another
-	// instance's directory), so a file read under one of them was invisible
-	// from another and edit/multiedit rejected files the agent had already
-	// viewed.
 	file := filepath.Join(t.TempDir(), "file.go")
 	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
 
@@ -144,9 +138,6 @@ func TestService_KeyStableAcrossCwd(t *testing.T) {
 	require.False(t, lastRead.IsZero(), "a read must be found regardless of the process working directory")
 }
 
-// TestFilesystemIgnoresCase_MatchesFilesystem pins the probe to reality: the
-// answer decides whether two spellings of one path share a read key, so folding
-// a case-sensitive volume would let a read of one file cover another.
 func TestFilesystemIgnoresCase_MatchesFilesystem(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file.go")
 	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
@@ -181,9 +172,6 @@ func TestService_CaseInsensitiveLookup(t *testing.T) {
 		"paths that differ only in case must share one key")
 }
 
-// fsIgnoresCase reports how the volume holding path really behaves, by asking
-// the file system for a case-flipped spelling of a directory this helper creates
-// next to it (t.TempDir's own leaf name has no letter to flip on Windows).
 func fsIgnoresCase(t *testing.T, path string) bool {
 	t.Helper()
 
@@ -233,9 +221,6 @@ func TestService_ListReadFiles_AbsolutePaths(t *testing.T) {
 	require.Equal(t, []string{filepath.Clean(file)}, paths)
 }
 
-// TestService_ListReadFiles_SkipsKeylessLegacyRows keeps the displayed list in
-// sync with the reads the guard honours: rows without a key are invisible to
-// LastReadTime, so listing them would show one file twice.
 func TestService_ListReadFiles_SkipsKeylessLegacyRows(t *testing.T) {
 	env := setupTest(t)
 
@@ -249,10 +234,6 @@ func TestService_ListReadFiles_SkipsKeylessLegacyRows(t *testing.T) {
 	require.Empty(t, paths, "key-less rows are not reads the guard can honour")
 }
 
-// TestService_AdoptsKeylessLegacyRow covers the compatibility contract with
-// older binaries and pre-existing databases: a row without a path_key (the
-// column is new) must not break the new keyed lookup, and the next read of that
-// file replaces it instead of leaving a duplicate behind.
 func TestService_AdoptsKeylessLegacyRow(t *testing.T) {
 	env := setupTest(t)
 
@@ -275,7 +256,6 @@ func TestService_AdoptsKeylessLegacyRow(t *testing.T) {
 		"the key-less row must be replaced rather than duplicated")
 }
 
-// insertKeylessRead writes a row the way an older binary does: no path_key.
 func (e *testEnv) insertKeylessRead(t *testing.T, sessionID, path string, readAt int64) {
 	t.Helper()
 
@@ -285,15 +265,11 @@ func (e *testEnv) insertKeylessRead(t *testing.T, sessionID, path string, readAt
 	require.NoError(t, err)
 }
 
-// TestService_RecordWrite covers the tracker used by the parallel-sessions
-// hint: a write by one session must be visible to another session looking up
-// the same file, while each session's own write is not an "other session".
 func TestService_RecordWrite(t *testing.T) {
 	env := setupTest(t)
 	file := filepath.Join(t.TempDir(), "shared.go")
 	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
 
-	// Unknown path: nothing recorded yet.
 	_, _, ok := env.svc.LastWriteBy(file)
 	require.False(t, ok)
 
@@ -303,14 +279,11 @@ func TestService_RecordWrite(t *testing.T) {
 	require.Equal(t, "session-1", other)
 	require.False(t, at.IsZero())
 
-	// A later write by another session replaces the mark.
 	env.svc.RecordWrite("session-2", file)
 	other, _, ok = env.svc.LastWriteBy(file)
 	require.True(t, ok)
 	require.Equal(t, "session-2", other)
 
-	// Paths are matched by the same identity as reads (absolute, cleaned), so a
-	// relative spelling of the same file sees the mark.
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	require.NoError(t, os.Chdir(filepath.Dir(file)))
@@ -319,8 +292,6 @@ func TestService_RecordWrite(t *testing.T) {
 	require.True(t, ok, "relative spelling must resolve to the same write mark")
 }
 
-// TestService_LastWriteByExpires verifies old marks stop being reported, so a
-// stale write from earlier in the session never triggers a misleading hint.
 func TestService_LastWriteByExpires(t *testing.T) {
 	env := setupTest(t)
 	file := filepath.Join(t.TempDir(), "old.go")
@@ -338,8 +309,6 @@ func TestService_LastWriteByExpires(t *testing.T) {
 	})
 }
 
-// TestService_RecordWriteIgnoresEmptyInput keeps the tracker clean when the
-// session or path is unknown (tool call without a session context).
 func TestService_RecordWriteIgnoresEmptyInput(t *testing.T) {
 	env := setupTest(t)
 	file := filepath.Join(t.TempDir(), "empty-input.go")

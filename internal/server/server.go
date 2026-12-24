@@ -13,6 +13,7 @@ import (
 
 	"github.com/tigerAgent/tigerAgent/internal/backend"
 	"github.com/tigerAgent/tigerAgent/internal/config"
+	"github.com/tigerAgent/tigerAgent/internal/stats"
 )
 
 // ErrServerClosed is returned when the server is closed.
@@ -61,8 +62,9 @@ type Server struct {
 	// Close/Shutdown.
 	lnMu sync.Mutex
 
-	backend *backend.Backend
-	logger  *slog.Logger
+	backend  *backend.Backend
+	statsSvc *stats.Service
+	logger   *slog.Logger
 
 	// authStore holds the web login token. Nil means authentication is disabled.
 	authStore *AuthStore
@@ -78,6 +80,17 @@ type Server struct {
 }
 
 // SetLogger sets the logger for the server.
+func (s *Server) PrewarmStats(ctx context.Context) {
+	if s == nil || s.statsSvc == nil || s.backend == nil || s.backend.Config() == nil {
+		return
+	}
+	view, err := s.backend.Config().ReadDesktopSettingsView()
+	if err != nil {
+		return
+	}
+	_, _ = s.statsSvc.Overview(ctx, view.Workdirs, stats.Options{})
+}
+
 func (s *Server) SetLogger(logger *slog.Logger) {
 	s.logger = logger
 }
@@ -94,15 +107,6 @@ func (s *Server) SetAutoExitOnIdle(enabled bool) {
 // HTTP surface.
 func (s *Server) Backend() *backend.Backend {
 	return s.backend
-}
-
-// DefaultServer returns a new [Server] with the default address.
-func DefaultServer(cfg *config.ConfigStore) *Server {
-	hostURL, err := ParseHostURL(DefaultHost())
-	if err != nil {
-		panic("invalid default host")
-	}
-	return NewServer(cfg, hostURL.Scheme, hostURL.Host)
 }
 
 // NewServer creates a new [Server] with the given network and address.
@@ -140,14 +144,34 @@ func (s *Server) installHandler() {
 	p.SetHTTP1(true)
 	p.SetHTTP2(true)
 	p.SetUnencryptedHTTP2(true)
-	c := &controllerV1{backend: s.backend, server: s}
+	s.statsSvc = stats.NewService()
+	c := &controllerV1{backend: s.backend, server: s, stats: s.statsSvc}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", c.handleGetHealth)
 	mux.HandleFunc("GET /v1/version", c.handleGetVersion)
 	mux.HandleFunc("GET /v1/config", c.handleGetConfig)
 	mux.HandleFunc("GET /v1/settings", c.handleGetSettings)
 	mux.HandleFunc("POST /v1/settings", c.handlePostSettings)
+	mux.HandleFunc("PATCH /v1/settings", c.handlePatchSettings)
+	mux.HandleFunc("POST /v1/settings/import", c.handlePostSettingsImport)
+	mux.HandleFunc("GET /v1/settings/workdirs", c.handleGetSettingsWorkdirs)
+	mux.HandleFunc("POST /v1/settings/workdirs", c.handlePostSettingsWorkdir)
+	mux.HandleFunc("POST /v1/settings/workdirs/remove", c.handlePostSettingsWorkdirRemove)
+	mux.HandleFunc("POST /v1/settings/workdirs/default", c.handlePostSettingsWorkdirDefault)
+	mux.HandleFunc("POST /v1/settings/workdirs/validate", c.handlePostSettingsWorkdirsValidate)
+	mux.HandleFunc("GET /v1/stats/overview", c.handleGetStatsOverview)
 	mux.HandleFunc("POST /v1/settings/proxy/test", c.handlePostSettingsProxyTest)
+	mux.HandleFunc("GET /v1/config/desktop", c.handleGetConfigDesktop)
+	mux.HandleFunc("PATCH /v1/config/desktop", c.handlePatchConfigDesktop)
+	mux.HandleFunc("GET /v1/config/browser", c.handleGetConfigBrowser)
+	mux.HandleFunc("PATCH /v1/config/browser", c.handlePatchConfigBrowser)
+	mux.HandleFunc("PUT /v1/config/model", c.handlePutConfigModel)
+	mux.HandleFunc("GET /v1/config/providers", c.handleGetConfigProviders)
+	mux.HandleFunc("PUT /v1/config/providers/{key}", c.handlePutConfigProvider)
+	mux.HandleFunc("DELETE /v1/config/providers/{key}", c.handleDeleteConfigProvider)
+	mux.HandleFunc("GET /v1/config/mcp", c.handleGetConfigMCP)
+	mux.HandleFunc("PUT /v1/config/mcp", c.handlePutConfigMCP)
+	mux.HandleFunc("POST /v1/config/mcp/remove", c.handlePostConfigMCPRemove)
 	mux.HandleFunc("GET /v1/system/info", c.handleGetSystemInfo)
 	mux.HandleFunc("GET /v1/logs", c.handleGetLogs)
 	mux.HandleFunc("GET /v1/logs/{name}", c.handleGetLogFile)
@@ -160,6 +184,7 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("POST /v1/skills/install-zip", c.handlePostSkillsInstallZip)
 	mux.HandleFunc("POST /v1/skills/uninstall", c.handlePostSkillsUninstall)
 	mux.HandleFunc("POST /v1/control", c.handlePostControl)
+	mux.HandleFunc("PUT /v1/clients/{client_id}/lease", c.handlePutClientLease)
 	mux.HandleFunc("DELETE /v1/clients/{client_id}", c.handleDeleteClient)
 	mux.HandleFunc("GET /v1/workspaces", c.handleGetWorkspaces)
 	mux.HandleFunc("POST /v1/workspaces", c.handlePostWorkspaces)
@@ -350,6 +375,18 @@ func (s *Server) Close() error {
 func (s *Server) Shutdown(ctx context.Context) error {
 	defer func() { s.closeListeners() }()
 	return s.h.Shutdown(ctx)
+}
+
+func (s *Server) localRequest(r *http.Request) bool {
+	if s.network != "tcp" {
+		return true
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (s *Server) logDebug(r *http.Request, msg string, args ...any) {

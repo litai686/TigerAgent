@@ -42,8 +42,6 @@ func TestRun_ExitCode(t *testing.T) {
 }
 
 func TestRun_Stdin(t *testing.T) {
-	// Use the `read` shell builtin so the test doesn't depend on any
-	// external binary being on PATH (we pass an empty Env here).
 	var stdout bytes.Buffer
 	err := Run(t.Context(), RunOptions{
 		Command: "read line; echo got:$line",
@@ -86,8 +84,6 @@ func TestRun_Cwd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run returned error: %v", err)
 	}
-	// mvdan's pwd builtin resolves symlinks (e.g. /var -> /private/var on
-	// macOS). Compare against a suffix so we don't get bitten by that.
 	got := strings.TrimRight(stdout.String(), "\n")
 	if !strings.HasSuffix(got, dir) && !strings.HasSuffix(dir, got) {
 		t.Fatalf("pwd = %q, want it to match %q", got, dir)
@@ -143,10 +139,6 @@ func TestRun_ParallelIsolation(t *testing.T) {
 	}
 }
 
-// TestRun_CtxCancel_BusyLoop verifies that a pure-shell loop respects ctx
-// cancellation. mvdan's interpreter checks ctx between statements, so this
-// should return quickly even without any external command. The test bounds
-// its own wait via a select so a regression can't hang CI.
 func TestRun_CtxCancel_BusyLoop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	t.Cleanup(cancel)
@@ -169,9 +161,6 @@ func TestRun_CtxCancel_BusyLoop(t *testing.T) {
 	}
 }
 
-// TestRun_CtxCancel_ExternalSleep verifies ctx cancellation reaches an
-// external process via mvdan's default exec. Uses sleep, which lives in
-// coreutils on Windows and /bin on Unix.
 func TestRun_CtxCancel_ExternalSleep(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	t.Cleanup(cancel)
@@ -244,7 +233,6 @@ func TestRun_RequiresCwd(t *testing.T) {
 func TestWithNonInteractiveEnv_Empty(t *testing.T) {
 	t.Parallel()
 	result := withNonInteractiveEnv(nil)
-	// All defaults must be present.
 	for _, want := range nonInteractiveEnvVars {
 		if !slices.Contains(result, want) {
 			t.Errorf("missing default %q in result", want)
@@ -257,7 +245,6 @@ func TestWithNonInteractiveEnv_OverridesExisting(t *testing.T) {
 	env := []string{"EDITOR=nvim", "PAGER=less", "FOO=bar"}
 	result := withNonInteractiveEnv(env)
 
-	// EDITOR and PAGER must be overridden, not preserved.
 	for _, e := range result {
 		if e == "EDITOR=nvim" {
 			t.Error("EDITOR=nvim should have been overridden")
@@ -266,7 +253,6 @@ func TestWithNonInteractiveEnv_OverridesExisting(t *testing.T) {
 			t.Error("PAGER=less should have been overridden")
 		}
 	}
-	// FOO must survive.
 	if !slices.Contains(result, "FOO=bar") {
 		t.Error("FOO=bar should be preserved")
 	}
@@ -274,7 +260,6 @@ func TestWithNonInteractiveEnv_OverridesExisting(t *testing.T) {
 
 func TestWithNonInteractiveEnv_NoPrefixCollision(t *testing.T) {
 	t.Parallel()
-	// EDITORIAL should NOT match EDITOR.
 	env := []string{"EDITORIAL=yes", "GITHUB_TOKEN=secret"}
 	result := withNonInteractiveEnv(env)
 
@@ -300,7 +285,6 @@ func TestWithNonInteractiveEnv_SliceIndependence(t *testing.T) {
 	t.Parallel()
 	env := []string{"FOO=bar"}
 	result := withNonInteractiveEnv(env)
-	// Mutating the input must not affect the result.
 	env[0] = "FOO=baz"
 	for _, e := range result {
 		if e == "FOO=baz" {
@@ -353,7 +337,6 @@ func TestWithoutHerdrEnv_SliceIndependence(t *testing.T) {
 }
 
 func TestRun_DiscardsNilWriters(t *testing.T) {
-	// No panic when Stdout/Stderr are nil.
 	err := Run(t.Context(), RunOptions{
 		Command: "echo hi; echo err >&2",
 		Cwd:     t.TempDir(),
