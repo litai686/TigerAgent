@@ -61,10 +61,10 @@ git apply .adm-sync/<clean>.patch
 
 ### 4. 冲突补丁：3-way 应用
 
-`git apply -3` 需要 pre-image blob。把上游对象取进本仓库（顺便带进 tags）：
+`git apply -3` 需要 pre-image blob。把上游对象取进本仓库（**不带 tags**，见 `AGENTS.md`「不同步上游 tag」）：
 
 ```bash
-git fetch F:/trae/adm/admAgent HEAD:refs/adm-upstream
+git fetch --no-tags F:/trae/adm/admAgent HEAD:refs/adm-upstream
 git apply -3 .adm-sync/<sha>.patch
 ```
 
@@ -183,7 +183,7 @@ differs 时确认差异只包含本次新增字段（顺带修补旧遗漏也可
 ### 10. 清理
 
 ```bash
-git tag -d <fetch 带进来的新 tag>        # fetch 上游会顺带拉 tags
+git tag -d <误带入的本地上游 tag>        # 只为清理，正常不应有（fetch 用 --no-tags，不同步上游 tag）
 git update-ref -d refs/adm-upstream
 rm -rf .adm-sync
 git reset -q                             # 取消 -3 留下的暂存状态
