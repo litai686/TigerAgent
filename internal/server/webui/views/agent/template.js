@@ -1018,21 +1018,6 @@ export const template = `
   }
 
 
-    background: rgba(255,255,255,0.08);
-    border: none;
-    color: var(--c-text-2);
-    padding: 4px 10px;
-    border-radius: 6px;
-    font-size: 13px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    transition: all 0.15s;
-    white-space: nowrap;
-  }
-
-
   .toolbar-compact-btn {
     background: rgba(255,255,255,0.08);
     border: none;

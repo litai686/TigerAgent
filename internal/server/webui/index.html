@@ -146,17 +146,20 @@
       gap: 1px;
     }
 
+    .btn-icon {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 22px;
+      line-height: 1;
+      position: relative;
+    }
+
     .agent-icon { display: inline-block; vertical-align: -0.14em; flex-shrink: 0; overflow: visible; }
     .agent-icon.success { color: #3fb950; }
     .agent-icon.error { color: #f85149; }
     .agent-icon.warn { color: #d29922; }
     .agent-icon.accent { color: var(--c-accent); }
-    .btn-icon {
-      font-size: 20px;
-      line-height: 1;
-      position: relative;
-      display: inline-block;
-    }
 
     /* Agent 导航忙碌/完成角标：运行中脉冲点，运行期间切到其它页面并在后台完成时
        显示未读点，回到 Agent 页清除（见壳层 agent-busy-changed 监听） */
@@ -364,27 +367,27 @@
     <div id="view-root"></div>
     <div id="hardware-bar">
       <div id="agent-btn" onclick="goAgent()">
-        <span class="btn-icon">&#129302;</span>
+        <span class="btn-icon" data-agent-icon="bot" data-agent-icon-size="20"></span>
         <span class="btn-text" data-i18n="Agent">Agent</span>
       </div>
       <div id="models-btn" onclick="navigateTo('/models')">
-        <span class="btn-icon">&#9729;&#65039;</span>
+        <span class="btn-icon" data-agent-icon="cloud" data-agent-icon-size="20"></span>
         <span class="btn-text" data-i18n="模型管理">模型管理</span>
       </div>
       <div id="projects-btn" onclick="navigateTo('/projects')">
-        <span class="btn-icon">📁</span>
+        <span class="btn-icon" data-agent-icon="folder" data-agent-icon-size="20"></span>
         <span class="btn-text" data-i18n="项目管理">项目管理</span>
       </div>
       <div id="skills-btn" onclick="navigateTo('/skills')">
-        <span class="btn-icon">🧩</span>
+        <span class="btn-icon" data-agent-icon="puzzle" data-agent-icon-size="20"></span>
         <span class="btn-text" data-i18n="技能管理">技能管理</span>
       </div>
       <div id="stats-btn" onclick="navigateTo('/stats')">
-        <span class="btn-icon">📊</span>
+        <span class="btn-icon" data-agent-icon="chart" data-agent-icon-size="20"></span>
         <span class="btn-text" data-i18n="统计">统计</span>
       </div>
       <div id="settings-btn" onclick="navigateTo('/settings')">
-        <span class="btn-icon">&#9881;</span>
+        <span class="btn-icon" data-agent-icon="settings" data-agent-icon-size="20"></span>
         <span class="btn-text" data-i18n="设置">设置</span>
       </div>
       <div id="hw-items" title="以下为服务端硬件信息（每 5 秒自动刷新）">
@@ -437,6 +440,10 @@
 
   <script type="module">
     import { installWebIpc } from "./platform/web-ipc.js";
+    import { icon } from "./icons.js";
+    document.querySelectorAll("[data-agent-icon]").forEach(function (el) {
+      el.innerHTML = icon(el.getAttribute("data-agent-icon"), Number(el.getAttribute("data-agent-icon-size")) || 16);
+    });
     installWebIpc();
     const invoke = window.__agent_invoke;
     const listen = window.__agent_listen;
