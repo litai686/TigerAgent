@@ -3,9 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Tiger Agent — 浏览器即可管理 Agent、模型、项目、技能与设置；单个 Go 二进制内置服务端与 Web UI，一条命令完成部署。">
+  <meta name="description" content="Tiger Agent — 服务端 CLI 模式 + Web 管理：单个 Go 二进制跑在任意机器，浏览器打开 /app/ 即可管理 Agent、模型、项目、技能、统计与设置。">
   <meta name="theme-color" content="#0b0d1a">
-  <title>Tiger Agent — Web 可视化管理，一条命令完成部署</title>
+  <title>Tiger Agent — 服务端 CLI 启动，浏览器里管理</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -21,14 +22,14 @@
     <div class="wrap header-inner">
       <a class="brand" href="#top" aria-label="Tiger Agent 首页">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 40 40" fill="none"><path d="M9 7.5 13 14 20 10l7 4 4-6.5-1.5 10.2c1.9 2.4 3 5.4 3 8.6 0 7.2-5.6 12.7-12.5 12.7S8 33.5 8 26.3c0-3.2 1.1-6.2 3-8.6L9 7.5Z" fill="url(#bg1)"/><path d="M14.5 25.5h2.2M23.3 25.5h2.2M17.2 30.2c1.7 1.2 4 1.2 5.7 0" stroke="#0b0d1a" stroke-width="2" stroke-linecap="round"/><defs><linearGradient id="bg1" x1="6" y1="6" x2="34" y2="36"><stop stop-color="#a99bff"/><stop offset="1" stop-color="#5ad1ff"/></linearGradient></defs></svg>
+          <img src="favicon.svg" alt="" width="27" height="27">
         </span>
         <span class="brand-text">Tiger<span>Agent</span></span>
       </a>
       <nav class="nav" id="nav" aria-label="主导航">
+        <a href="#mode">模式</a>
+        <a href="#flexibility">灵活性</a>
         <a href="#features">核心能力</a>
-        <a href="#workflow">工作方式</a>
-        <a href="#models">模型自由</a>
         <a href="#architecture">架构</a>
         <a href="#quickstart">快速开始</a>
         <a href="#security">安全</a>
@@ -50,77 +51,204 @@
     <section class="hero">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <div class="eyebrow" data-reveal><span class="pulse-dot"></span> v0.0.8 · Web 管理 · 一条命令部署</div>
-          <h1 data-reveal>浏览器即控制台<br><span class="gradient-text">一条命令完成部署</span></h1>
-          <p class="hero-lead" data-reveal>单个 Go 二进制内置服务端与 Web UI：打开 <code>/app/</code> 即可管理 Agent、模型、项目、技能与设置。部署脚本自动下载、校验 sha256 并后台启动，模型由你决定。</p>
+          <div class="eyebrow" data-reveal><span class="pulse-dot"></span> v0.1.2 · 服务端 CLI 模式 · Web 管理</div>
+          <h1 data-reveal>服务端 CLI 启动<br><span class="gradient-text">浏览器里管理</span></h1>
+          <p class="hero-lead" data-reveal>单个 Go 二进制就能跑起完整的 Agent 服务端：终端里一条命令启动，浏览器打开 <code>/app/</code> 管理 Agent、模型、项目、技能、统计与设置。运行在哪台机器、由谁来操作，都可以自由决定。</p>
           <div class="hero-actions" data-reveal>
             <a class="btn btn-primary" href="#quickstart">快速开始 <span aria-hidden="true">→</span></a>
             <a class="btn btn-ghost" href="https://github.com/litai686/TigerAgent" target="_blank" rel="noopener">查看源码</a>
           </div>
           <div class="hero-stats" data-reveal>
             <div class="stat"><strong data-count="1">1</strong><span>Go 二进制</span></div>
-            <div class="stat"><strong data-count="5">5</strong><span>Web 视图</span></div>
+            <div class="stat"><strong data-count="6">6</strong><span>Web 视图</span></div>
             <div class="stat"><strong data-count="20" data-suffix="+">20+</strong><span>内置工具</span></div>
-            <div class="stat"><strong data-count="3">3</strong><span>并行会话</span></div>
+            <div class="stat"><strong data-count="0">0</strong><span>客户端安装</span></div>
           </div>
         </div>
 
         <div class="hero-visual" data-reveal>
           <div class="float-chip chip-top glass">
-            <span class="chip-icon">⚡</span>
-            <span><b>回合循环</b><small>观察 → 规划 → 执行 → 校验</small></span>
+            <span class="chip-icon">⌘</span>
+            <span><b>CLI 负责运行</b><small>启动 · 参数 · 守护 · 轮换 token</small></span>
           </div>
           <div class="terminal panel">
             <div class="terminal-bar">
               <span class="dots"><i></i><i></i><i></i></span>
-              <span class="terminal-title">tigerAgent — bash</span>
+              <span class="terminal-title">tigerAgent — server</span>
               <span class="terminal-tag">HTTP · 6464</span>
             </div>
+            <div class="term-tabs" role="tablist" aria-label="运行方式示例">
+              <button class="term-tab active" type="button" role="tab" aria-selected="true" data-term="start">本机启动</button>
+              <button class="term-tab" type="button" role="tab" aria-selected="false" data-term="web">Web 管理</button>
+              <button class="term-tab" type="button" role="tab" aria-selected="false" data-term="service">作为服务</button>
+            </div>
             <div class="terminal-body">
-              <p><span class="prompt">$</span> tigerAgent</p>
-              <p class="dim">Web UI: http://127.0.0.1:6464/app/</p>
-              <p class="dim">Web token: <span class="token">••••••••••••••••</span></p>
-              <p class="warn">WARNING: HTTP is unencrypted; bind loopback or use an external TLS tunnel.</p>
-              <p><span class="prompt">$</span> <span class="typed" id="typedLine"></span><span class="caret"></span></p>
-              <div class="terminal-reply">
-                <span class="tag">agent</span> 已读取 12 个文件，修改 3 处，测试全部通过。
+              <div class="term-panel active" data-panel="start">
+                <p><span class="prompt">$</span> tigerAgent</p>
+                <p class="dim">Web UI: http://127.0.0.1:6464/app/</p>
+                <p class="dim">Web token: <span class="token">••••••••••••••••</span></p>
+                <p class="warn">WARNING: HTTP is unencrypted; bind loopback or use an external TLS tunnel.</p>
+                <p><span class="prompt">$</span> <span class="typed" id="typedLine"></span><span class="caret"></span></p>
+                <div class="terminal-reply">
+                  <span class="tag">ready</span> 服务端已就绪，等待浏览器接入。
+                </div>
+              </div>
+              <div class="term-panel" data-panel="web">
+                <p><span class="prompt">›</span> 登录 <span class="dim">/app/</span> · HttpOnly cookie 会话</p>
+                <p class="view-line"><span class="tag">Agent</span> 对话 · 工具调用 · 撤销 · 子代理</p>
+                <p class="view-line"><span class="tag">模型</span> 内置池 / OpenAI 兼容 / 云端协议</p>
+                <p class="view-line"><span class="tag">项目</span> 工作区 · 文件树 · Git diff</p>
+                <p class="view-line"><span class="tag">技能</span> 内置 · 项目级 · 商店 / zip 上传</p>
+                <p class="view-line"><span class="tag">统计</span> 轮次 · Token · 近 30 天趋势</p>
+                <p class="view-line"><span class="tag">设置</span> 工作目录 · 代理 · 日志 · 服务端</p>
+              </div>
+              <div class="term-panel" data-panel="service">
+                <p><span class="prompt">$</span> install.sh <span class="dim"># 一键 systemd 部署</span></p>
+                <p class="dim">→ 下载最新 Release · 校验 sha256</p>
+                <p class="dim">→ 安装 tiger.service · 开机自启 · 崩溃拉起</p>
+                <p><span class="prompt">$</span> tigerAgent --host tcp://:6464</p>
+                <p class="dim">→ 监听全部网卡，远程浏览器可访问</p>
+                <p><span class="prompt">$</span> tigerAgent --rotate-token</p>
+                <p class="dim">→ 作废旧 token，生成新 token 并打印</p>
+                <div class="terminal-reply">
+                  <span class="tag">flex</span> 前台、nohup、systemd 或 --auto-exit，按需选择。
+                </div>
               </div>
             </div>
           </div>
           <div class="float-chip chip-bottom glass">
-            <span class="chip-icon">🛡</span>
-            <span><b>本地优先</b><small>HttpOnly cookie · CSRF 防护</small></span>
+            <span class="chip-icon">◍</span>
+            <span><b>Web 负责管理</b><small>任意浏览器 · 任意设备 · 同一份会话</small></span>
           </div>
         </div>
       </div>
-      <a class="scroll-hint" href="#features" aria-label="向下滚动"><span></span></a>
+      <a class="scroll-hint" href="#mode" aria-label="向下滚动"><span></span></a>
     </section>
 
-    <section class="section" id="features">
+    <section class="section section-alt" id="mode">
+      <div class="wrap">
+        <div class="section-head" data-reveal>
+          <span class="section-kicker">CLI + WEB</span>
+          <h2>两种界面，同一条链路</h2>
+          <p>把「运行服务端」和「操作 Agent」解耦：CLI 负责进程生命周期与脚本化，Web 负责可视化与日常管理，二者共享同一进程、同一数据目录、同一 token 会话。</p>
+        </div>
+        <div class="duo">
+          <article class="duo-card panel" data-reveal>
+            <div class="duo-head">
+              <span class="duo-tag">服务端 CLI</span>
+              <h3>一条命令，把 Agent 跑起来</h3>
+              <p>没有安装向导、没有本地子命令迷宫：<code>tigerAgent</code> 直接启动 Web 服务，其余能力都通过参数与 HTTP API 暴露，方便写进脚本和守护进程。</p>
+            </div>
+            <div class="code-block"><button class="copy-btn" type="button" aria-label="复制命令">复制</button><pre><code>tigerAgent --host tcp://:6464 --data-dir /var/lib/tigerAgent --debug</code></pre></div>
+            <ul class="check-list">
+              <li><code>--host</code> 指定监听地址，默认仅本机 <code>127.0.0.1:6464</code></li>
+              <li><code>--data-dir</code> / <code>--debug</code> 控制数据目录与调试日志</li>
+              <li><code>--rotate-token</code> 作废旧登录 token 并生成新的</li>
+              <li><code>--auto-exit</code> 移除最后一个工作区后退出（默认常驻）</li>
+            </ul>
+          </article>
+          <article class="duo-card panel" data-reveal>
+            <div class="duo-head">
+              <span class="duo-tag">WEB 管理</span>
+              <h3>打开浏览器，就是完整控制台</h3>
+              <p>Web UI 由 <code>go:embed</code> 内嵌在二进制里，与版本同分发；原生 HTML/CSS/JS 无构建步骤，登录后一个页面覆盖全部管理工作。</p>
+            </div>
+            <div class="view-grid">
+              <div class="view-pill"><b>Agent</b><small>对话 · 工具 · 撤销</small></div>
+              <div class="view-pill"><b>模型</b><small>Provider · 视觉模型</small></div>
+              <div class="view-pill"><b>项目</b><small>工作区 · Git</small></div>
+              <div class="view-pill"><b>技能</b><small>内置 · 商店 · 上传</small></div>
+              <div class="view-pill"><b>统计</b><small>轮次 · Token · 趋势</small></div>
+              <div class="view-pill"><b>设置</b><small>工作目录 · 代理 · 日志</small></div>
+            </div>
+            <ul class="check-list">
+              <li>登录态保存在 <code>tiger_web</code> HttpOnly cookie，刷新浏览器不丢</li>
+              <li>写操作校验 <code>X-Requested-With</code> 与同源 Origin</li>
+              <li>所有视图都基于同一套 <code>/v1/*</code> REST + SSE 接口</li>
+            </ul>
+          </article>
+        </div>
+        <div class="bridge glass" data-reveal>
+          <span class="bridge-node"><b>CLI</b><small>启动 · 参数 · 守护 · 令牌</small></span>
+          <span class="bridge-link" aria-hidden="true"><em>同一进程 / 同一数据目录 / 同一会话</em></span>
+          <span class="bridge-node"><b>Web UI</b><small>管理 · 对话 · 模型 · 项目 · 统计</small></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="flexibility">
+      <div class="wrap">
+        <div class="section-head" data-reveal>
+          <span class="section-kicker">FLEXIBILITY</span>
+          <h2>灵活性来自解耦</h2>
+          <p>运行位置、访问终端、启动方式、配置入口、模型后端与集成协议，每一层都能单独选择，不需要为换一种用法重新搭一套环境。</p>
+        </div>
+        <div class="flex-grid">
+          <article class="flex-card panel" data-reveal>
+            <span class="flex-num">01</span>
+            <h3>部署位置自由</h3>
+            <p>单二进制、无运行时依赖：本机开发机、内网服务器、云主机都能直接跑，数据目录与配置文件都可改路径。</p>
+            <span class="flex-meta">本机 · 服务器 · 云主机</span>
+          </article>
+          <article class="flex-card panel" data-reveal>
+            <span class="flex-num">02</span>
+            <h3>访问终端自由</h3>
+            <p>服务端只讲 HTTP：同一台机器上开浏览器，或从另一台电脑、平板访问 <code>/app/</code>，视图与登录态完全一致。</p>
+            <span class="flex-meta">任意浏览器 · 任意设备</span>
+          </article>
+          <article class="flex-card panel" data-reveal>
+            <span class="flex-num">03</span>
+            <h3>启动方式自由</h3>
+            <p>前台调试、nohup 后台、系统级 / 用户级 systemd 常驻，或用 <code>--auto-exit</code> 按需拉起，自己决定生命周期。</p>
+            <span class="flex-meta">前台 · nohup · systemd</span>
+          </article>
+          <article class="flex-card panel" data-reveal>
+            <span class="flex-num">04</span>
+            <h3>配置入口自由</h3>
+            <p>CLI 参数管启动与路径，环境变量覆盖目录，<code>tigerAgent.json</code> 与 Web 设置页管行为；统一设置接口 <code>/v1/settings</code> 可一次读写。</p>
+            <span class="flex-meta">参数 · 环境变量 · 文件 · Web</span>
+          </article>
+          <article class="flex-card panel" data-reveal>
+            <span class="flex-num">05</span>
+            <h3>模型后端自由</h3>
+            <p>默认内置池模型 <code>tigerAgent/auto-model</code> 开箱可用，也可切换任意 OpenAI 兼容接口或 Anthropic / Google / Vertex / Bedrock / OpenRouter / Vercel / Azure，随时在 Web 里切换。</p>
+            <span class="flex-meta">内置池 · 云端 · 本机推理</span>
+          </article>
+          <article class="flex-card panel" data-reveal>
+            <span class="flex-num">06</span>
+            <h3>集成方式自由</h3>
+            <p>Web UI 背后就是 <code>/v1/*</code> REST 与 SSE 事件流：工作区、会话、文件、Git、技能、MCP、统计都可被脚本或其他前端复用，token 支持多个与轮换。</p>
+            <span class="flex-meta">REST · SSE · 多 token</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="features">
       <div class="wrap">
         <div class="section-head" data-reveal>
           <span class="section-kicker">CORE CAPABILITIES</span>
-          <h2>为真实工程而生的能力</h2>
-          <p>不是聊天窗口，而是能独立完成一轮开发任务的 Agent 运行时。</p>
+          <h2>服务端里的 Agent 运行时</h2>
+          <p>不是聊天窗口，而是能独立完成一轮开发任务的 Agent 回合循环，全部能力通过 CLI 与 Web 共用同一入口。</p>
         </div>
         <div class="feature-grid">
           <article class="feature-card panel" data-reveal>
             <div class="feature-icon">↻</div>
             <h3>自主回合循环</h3>
-            <p>观察 → 规划 → 执行 → 校验。输出退化与流中断自动重试，未完成 todo 自动推进，连续无进展即停，假完成会被检测并纠偏。</p>
-            <span class="feature-meta">自动重试 · 纠偏 · todo 推进</span>
+            <p>观察 → 规划 → 执行 → 校验；输出退化与流中断自动重试，复读 / 空转闸门跨轮持久，正文停止即终稿，未完成 todo 如实上报。</p>
+            <span class="feature-meta">自动重试 · 复读闸门</span>
           </article>
           <article class="feature-card panel" data-reveal>
             <div class="feature-icon">⌘</div>
             <h3>内置工具集</h3>
-            <p><code>bash</code>、<code>view</code> / <code>edit</code> / <code>write</code>、<code>grep</code> / <code>glob</code>、<code>todos</code>、<code>job_output</code>、<code>fetch</code> / <code>web_search</code>、<code>agent</code> 子代理等开箱即用。</p>
+            <p><code>bash</code>、<code>view</code> / <code>edit</code> / <code>multiedit</code> / <code>write</code>、<code>grep</code> / <code>glob</code>、<code>todos</code>、<code>job_output</code>、<code>fetch</code> / <code>web_search</code>、<code>agent</code> 子代理、可选 <code>browser</code>。</p>
             <span class="feature-meta">MCP 工具按配置动态追加</span>
           </article>
           <article class="feature-card panel" data-reveal>
             <div class="feature-icon">✦</div>
             <h3>Skills 按需加载</h3>
-            <p>内置 <code>git-commit</code>、<code>jq</code>、<code>tigerAgent-config</code>、<code>tigerAgent-hooks</code> 随二进制分发；仓库技能放在 <code>.agents/skills/</code>，支持商店安装与 zip 上传。</p>
-            <span class="feature-meta">内置 4 个 · 可扩展</span>
+            <p>内置 <code>git-commit</code>、<code>jq</code>、<code>tigerAgent-config</code> 随二进制分发；项目技能放在 <code>.agents/skills/</code>，Web 技能页支持商店安装与 zip 上传。</p>
+            <span class="feature-meta">内置 3 个 · 项目级可扩展</span>
           </article>
           <article class="feature-card panel" data-reveal>
             <div class="feature-icon">⇄</div>
@@ -131,7 +259,7 @@
           <article class="feature-card panel" data-reveal>
             <div class="feature-icon">∞</div>
             <h3>长上下文不崩</h3>
-            <p>按上下文窗口 62% / 70% 阈值自动压缩，生成 <code>[Session Facts]</code> 事实块与 <code>#N</code> 归档编号，需要细节时用 <code>recall</code> 取回。</p>
+            <p>按上下文窗口 62% / 70% 阈值自动压缩，生成六小节摘要、<code>[Session Facts]</code> 事实块与 <code>#N</code> 归档编号，需要细节时用 <code>recall</code> 取回。</p>
             <span class="feature-meta">自动压缩 · 事实记忆</span>
           </article>
           <article class="feature-card panel" data-reveal>
@@ -144,44 +272,22 @@
       </div>
     </section>
 
-    <section class="section section-alt" id="workflow">
+    <section class="section" id="workflow">
       <div class="wrap">
         <div class="section-head" data-reveal>
           <span class="section-kicker">HOW IT WORKS</span>
           <h2>一轮任务，四步闭环</h2>
-          <p>从浏览器提交消息到 SSE 事件流回传，每一步都在服务端可观测。</p>
+          <p>浏览器提交消息后，服务端驱动回合循环，并通过 SSE 把每一步事件实时推回页面。</p>
         </div>
         <div class="flow">
           <div class="flow-line" aria-hidden="true"></div>
           <div class="flow-step panel" data-reveal><span class="step-num">01</span><h3>观察</h3><p>读取工作区文件、Git 状态与会话上下文，建立当前任务的完整视图。</p></div>
-          <div class="flow-step panel" data-reveal><span class="step-num">02</span><h3>规划</h3><p>拆解为 todo，决策模式可请求用户选择，权限请求由浏览器即时回答。</p></div>
-          <div class="flow-step panel" data-reveal><span class="step-num">03</span><h3>执行</h3><p>调用工具读写文件、运行命令、安装技能；危险命令进入 deny-list 拦截。</p></div>
-          <div class="flow-step panel" data-reveal><span class="step-num">04</span><h3>校验</h3><p>跑测试、检查 diff、检测假完成；结果通过 SSE 实时推送到 Web UI。</p></div>
+          <div class="flow-step panel" data-reveal><span class="step-num">02</span><h3>规划</h3><p>拆解为 todo；决策模式可在 Web 中请求用户选择，过程事件全量可观测。</p></div>
+          <div class="flow-step panel" data-reveal><span class="step-num">03</span><h3>执行</h3><p>调用工具读写文件、运行命令、加载技能；危险命令进入 deny-list，hooks 可拦截或改写。</p></div>
+          <div class="flow-step panel" data-reveal><span class="step-num">04</span><h3>校验</h3><p>跑测试、检查 diff；结果通过 SSE 实时推送到 Web UI，可随时跨轮撤销。</p></div>
         </div>
         <div class="tool-cloud glass" data-reveal>
           <span>bash</span><span>view</span><span>edit</span><span>multiedit</span><span>write</span><span>grep</span><span>glob</span><span>ls</span><span>todos</span><span>job_output</span><span>job_kill</span><span>fetch</span><span>web_fetch</span><span>web_search</span><span>agentic_fetch</span><span>download</span><span>sourcegraph</span><span>agent</span><span>recall</span><span>tigerAgent_info</span><span>tigerAgent_logs</span><span>MCP tools</span>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="models">
-      <div class="wrap models-grid">
-        <div class="models-copy" data-reveal>
-          <span class="section-kicker">MODEL FREEDOM</span>
-          <h2>模型由你决定</h2>
-          <p>单一 ActiveModel 驱动全部 Agent 工作。默认使用内置池模型 <code>tigerAgent/adm-models</code>：在远端后端池中粘性随机选一个后端，失败自动切换，图片请求路由到支持图片的后端，无需自备推理服务。</p>
-          <p>也可以接入任意 OpenAI 兼容 API，或切换到云端协议；可选视觉模型为纯文本模型转述图片，支持推理强度与 thinking 开关，PDF 自动按页分批发送。</p>
-          <a class="text-link" href="https://github.com/litai686/TigerAgent" target="_blank" rel="noopener">阅读配置说明 →</a>
-        </div>
-        <div class="provider-grid" data-reveal>
-          <div class="provider-card panel"><span class="provider-dot"></span><b>内置池</b><small>tigerAgent/adm-models</small></div>
-          <div class="provider-card panel"><span class="provider-dot"></span><b>OpenAI 兼容</b><small>任意 base_url</small></div>
-          <div class="provider-card panel"><span class="provider-dot"></span><b>Anthropic</b><small>thinking 支持</small></div>
-          <div class="provider-card panel"><span class="provider-dot"></span><b>Google / Vertex</b><small>云端协议</small></div>
-          <div class="provider-card panel"><span class="provider-dot"></span><b>Bedrock</b><small>AWS 凭据</small></div>
-          <div class="provider-card panel"><span class="provider-dot"></span><b>OpenRouter</b><small>模型聚合</small></div>
-          <div class="provider-card panel"><span class="provider-dot"></span><b>Vercel</b><small>AI Gateway</small></div>
-          <div class="provider-card panel"><span class="provider-dot"></span><b>Azure</b><small>企业接入</small></div>
         </div>
       </div>
     </section>
@@ -196,8 +302,8 @@
         <div class="architecture panel" data-reveal>
           <div class="arch-node">
             <span class="arch-icon">◈</span>
-            <b>浏览器</b>
-            <small>同源请求 · HttpOnly cookie · CSRF 头</small>
+            <b>浏览器 / 终端</b>
+            <small>Web UI · CLI 参数 · 部署脚本</small>
           </div>
           <div class="arch-arrow"><span></span><em>HTTP / SSE</em></div>
           <div class="arch-node arch-core">
@@ -214,8 +320,8 @@
           </div>
         </div>
         <div class="arch-notes" data-reveal>
-          <div class="note glass"><b>5 个视图</b><span>Agent · 模型 · 项目 · 技能 · 设置</span></div>
-          <div class="note glass"><b>REST + SSE</b><span>工作区 / 会话 / 文件 / Git / 技能 / MCP</span></div>
+          <div class="note glass"><b>6 个视图</b><span>Agent · 模型 · 项目 · 技能 · 统计 · 设置</span></div>
+          <div class="note glass"><b>REST + SSE</b><span>工作区 / 会话 / 文件 / Git / 技能 / MCP / 统计</span></div>
           <div class="note glass"><b>多会话</b><span>默认关闭；开启后同目录最多 3 个并行</span></div>
         </div>
       </div>
@@ -231,29 +337,30 @@
         <div class="steps">
           <div class="step-card panel" data-reveal>
             <span class="step-badge">01</span>
-            <h3>启动服务端</h3>
-            <p>默认只监听本机 <code>127.0.0.1:6464</code>。</p>
+            <h3>启动服务端 CLI</h3>
+            <p>默认只监听本机 <code>127.0.0.1:6464</code>，终端会打印 Web UI 地址与登录 token。</p>
             <div class="code-block"><button class="copy-btn" type="button" aria-label="复制命令">复制</button><pre><code>tigerAgent</code></pre></div>
             <p class="hint">远程访问：<code>tigerAgent --host tcp://:6464</code>（请配合防火墙 / VPN）</p>
           </div>
           <div class="step-card panel" data-reveal>
             <span class="step-badge">02</span>
-            <h3>打开 Web UI</h3>
-            <p>浏览器访问启动日志打印的地址，输入 token 登录。</p>
+            <h3>浏览器登录 Web 管理</h3>
+            <p>访问启动日志打印的地址，输入 token 登录，进入 6 个管理视图。</p>
             <div class="code-block"><button class="copy-btn" type="button" aria-label="复制地址">复制</button><pre><code>http://127.0.0.1:6464/app/</code></pre></div>
-            <p class="hint">token 只保存在 HttpOnly cookie 中，重启后需重新输入。</p>
+            <p class="hint">token 只保存在 HttpOnly cookie 中，重启服务端后需重新输入。</p>
           </div>
           <div class="step-card panel" data-reveal>
             <span class="step-badge">03</span>
-            <h3>配置模型</h3>
-            <p>首次启动写入 <code>tigerAgent.json</code>，默认使用内置池模型。</p>
-            <div class="code-block"><button class="copy-btn" type="button" aria-label="复制命令">复制</button><pre><code>bash scripts/install-server.sh</code></pre></div>
-            <p class="hint">部署脚本校验 sha256 后安装到 <code>~/.local/bin</code>，重复执行即升级。</p>
+            <h3>部署为常驻服务</h3>
+            <p>Linux 上一条命令下载最新 Release、校验 sha256 并安装 <code>tiger.service</code>。</p>
+            <div class="code-block"><button class="copy-btn" type="button" aria-label="复制命令">复制</button><pre><code>curl -fsSL https://raw.githubusercontent.com/litai686/TigerAgent/main/install.sh | sudo bash</code></pre></div>
+            <p class="hint">重复执行自动检测最新版本，有更新才下载并重启。</p>
           </div>
         </div>
         <div class="install-strip glass" data-reveal>
-          <div><b>Linux 开机自启</b><span><code>bash scripts/install-server-systemd.sh</code></span></div>
-          <div><b>本地构建</b><span><code>go build ./...</code> · <code>.\build.ps1</code></span></div>
+          <div><b>用户目录安装</b><span><code>bash scripts/install-server.sh</code>（nohup 后台）</span></div>
+          <div><b>systemd 单元</b><span><code>bash scripts/install-server-systemd.sh</code>（用户级 / 系统级）</span></div>
+          <div><b>本地构建</b><span><code>go build ./...</code> · <code>.\build.ps1</code> · <code>./build.sh</code></span></div>
           <div><b>仓库</b><span><code>litai686/TigerAgent</code></span></div>
         </div>
       </div>
@@ -263,7 +370,7 @@
       <div class="wrap security-grid">
         <div class="security-copy" data-reveal>
           <span class="section-kicker">SECURITY BOUNDARY</span>
-          <h2>边界清晰，权限可控</h2>
+          <h2>边界清晰，凭据唯一</h2>
           <p>token 就是全部凭据：服务端没有多用户账号体系，任何持有 token 的人登录后都是完整权限。请只监听环回或可信内网，跨机访问使用 VPN、SSH 隧道或前置 TLS 反向代理。</p>
           <div class="warning glass"><span>!</span><div><b>HTTP 是明文传输</b><small>服务端自身不管理证书，远程访问请在反向代理 / 隧道后终止 TLS。</small></div></div>
         </div>
@@ -271,8 +378,8 @@
           <div class="security-item panel" data-reveal><span class="tick">✓</span><div><b>会话鉴权</b><small><code>tiger_web</code> HttpOnly cookie，SameSite=Strict，有效期 1 年</small></div></div>
           <div class="security-item panel" data-reveal><span class="tick">✓</span><div><b>写请求保护</b><small>需携带 <code>X-Requested-With: tigerAgent-web</code>，跨域 Origin 返回 403</small></div></div>
           <div class="security-item panel" data-reveal><span class="tick">✓</span><div><b>登录限流</b><small>按 IP 每分钟最多 8 次失败尝试</small></div></div>
-          <div class="security-item panel" data-reveal><span class="tick">✓</span><div><b>凭据落盘</b><small><code>web/tokens.json</code> 权限 0600，支持多个 token 与轮换</small></div></div>
-          <div class="security-item panel" data-reveal><span class="tick">✓</span><div><b>工具边界</b><small>权限请求、只读命令放行、危险命令 deny-list、hooks 拦截</small></div></div>
+          <div class="security-item panel" data-reveal><span class="tick">✓</span><div><b>凭据落盘</b><small><code>web/tokens.json</code> 权限 0600，支持多个 token 与 <code>--rotate-token</code> 轮换</small></div></div>
+          <div class="security-item panel" data-reveal><span class="tick">✓</span><div><b>工具边界</b><small>服务端固定 YOLO 自动放行；bash 危险命令 deny-list、hooks 拦截</small></div></div>
           <div class="security-item panel" data-reveal><span class="tick">✓</span><div><b>工作区校验</b><small>包含性校验与符号链接防护</small></div></div>
         </div>
       </div>
@@ -285,9 +392,10 @@
           <h2>常见问题</h2>
         </div>
         <div class="faq-list glass" data-reveal>
-          <details><summary>需要桌面客户端吗？<span class="plus"></span></summary><p>不需要。项目只提供服务端与内嵌 Web UI，浏览器访问 <code>/app/</code> 即可；没有桌面安装包、Admin 页面或连接串模式。</p></details>
-          <details><summary>支持哪些平台？<span class="plus"></span></summary><p>CI 为 Windows x86_64、macOS x86_64 / arm64、Linux x86_64 构建发布包；源码构建需要 Go 1.26.4+。</p></details>
-          <details><summary>数据保存在哪里？<span class="plus"></span></summary><p>全局配置在 <code>~/.config/tigerAgent/tigerAgent.json</code>，项目状态默认在工作目录的 <code>.tigerAgent</code>，日志在缓存目录下，均可通过环境变量或启动参数覆盖。</p></details>
+          <details><summary>「服务端 CLI 模式 + Web 管理」具体指什么？<span class="plus"></span></summary><p>服务端是唯一的可执行文件：终端里用 <code>tigerAgent</code> 启动并管理进程与监听，浏览器打开 <code>/app/</code> 完成全部日常管理。两者操作同一个进程、同一份数据与同一套 API，不依赖桌面客户端。</p></details>
+          <details><summary>能部署到服务器上远程使用吗？<span class="plus"></span></summary><p>可以。用 <code>--host tcp://:6464</code> 监听内网地址或安装为 systemd 服务，再通过 VPN、SSH 隧道或 Nginx 等反向代理访问；TLS 由前置代理或隧道终止，服务端自身不管理证书。</p></details>
+          <details><summary>需要桌面客户端或独立前端仓库吗？<span class="plus"></span></summary><p>都不需要。项目只提供服务端与内嵌 Web UI，没有桌面安装包、Admin 页面或连接串模式；Web UI 是原生 HTML/CSS/JS，无构建步骤，与二进制同版本分发。</p></details>
+          <details><summary>支持哪些平台？数据保存在哪里？<span class="plus"></span></summary><p>CI 为 Windows x86_64、macOS x86_64 / arm64、Linux x86_64 构建发布包；源码构建需要 Go 1.26.4+。全局配置在 <code>~/.config/tigerAgent/tigerAgent.json</code>，项目状态默认在工作目录的 <code>.tigerAgent</code>，日志在缓存目录下，均可通过参数或环境变量覆盖。</p></details>
           <details><summary>许可证是什么？<span class="plus"></span></summary><p>FSL-1.1-MIT（Functional Source License 1.1），每个版本在发布两年后自动转为 MIT。</p></details>
         </div>
       </div>
@@ -298,8 +406,8 @@
         <div class="cta-panel panel" data-reveal>
           <div class="cta-glow" aria-hidden="true"></div>
           <span class="section-kicker">READY WHEN YOU ARE</span>
-          <h2>打开浏览器，开始管理你的 Agent</h2>
-          <p>一个二进制，一条命令，Web UI 开箱即用。</p>
+          <h2>终端里启动，浏览器里管理</h2>
+          <p>一个二进制，一条命令，Agent 服务端与 Web 控制台同时就位。</p>
           <div class="hero-actions"><a class="btn btn-primary" href="#quickstart">立即开始 <span aria-hidden="true">→</span></a><a class="btn btn-ghost" href="https://github.com/litai686/TigerAgent/releases" target="_blank" rel="noopener">下载预编译包</a></div>
         </div>
       </div>
@@ -308,7 +416,7 @@
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <div class="footer-brand"><span class="brand-mark small" aria-hidden="true"><svg viewBox="0 0 40 40" fill="none"><path d="M9 7.5 13 14 20 10l7 4 4-6.5-1.5 10.2c1.9 2.4 3 5.4 3 8.6 0 7.2-5.6 12.7-12.5 12.7S8 33.5 8 26.3c0-3.2 1.1-6.2 3-8.6L9 7.5Z" fill="url(#bg2)"/><defs><linearGradient id="bg2" x1="6" y1="6" x2="34" y2="36"><stop stop-color="#a99bff"/><stop offset="1" stop-color="#5ad1ff"/></linearGradient></defs></svg></span><b>TigerAgent</b><span>本地优先 · 模型自由</span></div>
+      <div class="footer-brand"><span class="brand-mark small" aria-hidden="true"><img src="favicon.svg" alt="" width="21" height="21"></span><b>TigerAgent</b><span>服务端 CLI · Web 管理 · 模型自由</span></div>
       <nav aria-label="页脚导航"><a href="https://github.com/litai686/TigerAgent" target="_blank" rel="noopener">源码</a><a href="https://github.com/litai686/TigerAgent/releases" target="_blank" rel="noopener">Releases</a><a href="https://github.com/litai686/TigerAgent/blob/main/docs/server-api.md" target="_blank" rel="noopener">API 文档</a><a href="https://github.com/litai686/TigerAgent/blob/main/LICENSE.md" target="_blank" rel="noopener">许可证</a></nav>
       <small>FSL-1.1-MIT · 两年后转为 MIT</small>
     </div>

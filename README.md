@@ -246,7 +246,7 @@ node --check internal/server/webui/views/<改动的>.js    # 改前端后至少�
 | --- | --- |
 | `main.go`、`internal/` | Go 服务端 + CLI + 内嵌 Web UI（cobra 入口 `internal/cmd`，API 实现 `internal/server`，Agent 与工具 `internal/agent`） |
 | `internal/server/webui/` | Web UI 源码与静态资源（`go:embed`） |
-| `website/` | 官方网站静态页（`index.html` / `styles.css` / `app.js`），无构建步骤 |
+| `website/` | 官方网站静态页（`index.html` / `styles.css` / `app.js` / `favicon.svg`），无构建步骤 |
 | `internal/skills/builtin/` | 嵌入二进制的内置 skill |
 | `docs/` | 服务端 API、hooks、项目管理、云电脑等协议 / 设计文档 |
 | `.agents/skills/` | 仓库级 skill（`builtin-skills`、`shell-builtins`、`upstream-sync`） |

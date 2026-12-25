@@ -130,18 +130,34 @@
     stats.forEach(function (el) { statObserver.observe(el); });
   }
 
+  var termTabs = Array.prototype.slice.call(document.querySelectorAll('.term-tab'));
+  var termPanels = Array.prototype.slice.call(document.querySelectorAll('.term-panel'));
+  termTabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      var key = tab.dataset.term;
+      termTabs.forEach(function (t) {
+        var active = t === tab;
+        t.classList.toggle('active', active);
+        t.setAttribute('aria-selected', String(active));
+      });
+      termPanels.forEach(function (panel) {
+        panel.classList.toggle('active', panel.dataset.panel === key);
+      });
+    });
+  });
+
   var typed = document.getElementById('typedLine');
   if (typed && !reduceMotion) {
-    var line = 'tigerAgent --debug';
+    var line = 'tigerAgent --host tcp://:6464';
     var i = 0;
     function typeNext() {
       if (i <= line.length) {
         typed.textContent = line.slice(0, i++);
-        setTimeout(typeNext, 85);
+        setTimeout(typeNext, 70);
       }
     }
-    setTimeout(typeNext, 900);
+    setTimeout(typeNext, 700);
   } else if (typed) {
-    typed.textContent = 'tigerAgent --debug';
+    typed.textContent = 'tigerAgent --host tcp://:6464';
   }
 })();
